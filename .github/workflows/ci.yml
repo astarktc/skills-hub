@@ -1,15 +1,25 @@
 name: CI
 
 on:
+  # Nothing under .scratch/ (work tracking) is built or tested, so a change only there runs no CI.
   pull_request:
+    paths-ignore: ['.scratch/**']
   push:
     branches: [main]
+    paths-ignore: ['.scratch/**']
+  # Every third day, on main. GitHub evicts a cache nobody has read for 7 days, and main often goes longer
+  # without a CI run: the nightly featured-skills commit is pushed with GITHUB_TOKEN, which starts no workflow.
+  # This run keeps the Rust caches alive and pays for any cold rebuild itself instead of a pull request paying.
+  schedule:
+    - cron: '17 9 */3 * *'
 
 permissions:
   contents: read
 
+# A newer push supersedes a pull request's run. A run on main gets a group of its own, so each one finishes:
+# a shared group would cancel one main run for the next (the commit after a merge cancelled the merge's own run).
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
@@ -43,20 +53,36 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libglib2.0-dev libgtk-3-dev libjavascriptcoregtk-4.1-dev libsoup-3.0-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      # The toolchain is the one rust-toolchain.toml pins, and the only one installed. rust-cache keys on every
+      # installed toolchain, so the runner image's own `stable` goes: left in place, each image update that
+      # brings a new Rust would start a cold cache.
+      - name: Read the pinned Rust toolchain
+        id: rust
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' ../rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (master, 2026-09-12)
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.channel }}
+          components: rustfmt, clippy
+      - run: rustup toolchain uninstall stable
+      # Only main saves: a cache saved by a pull request can be restored by that pull request alone, and each
+      # one would take over 2 GB of the repository's 10 GB cache limit. Pull requests restore main's cache.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo test --all
+      # --lib: every test lives in the library. Without it cargo also links the binary and the library's
+      # staticlib and cdylib forms, which no test uses.
+      - run: cargo test --all --lib
       # Content-identity regression guard (propagation suite) under --release:
       # `update_supplies_a_real_hash_to_copy_assignments_and_reconcile_keeps_synced`
       # caught a hash bug that only surfaced in release builds. The name filter
       # excludes `export_bindings`, so this run never touches src/bindings.
-      - run: cargo test --release --all propagation
+      - run: cargo test --release --all --lib propagation
       # tauri-specta regenerates src/bindings/index.ts during cargo test; fail if committed
       # bindings drifted from the Rust types. `git diff --exit-code` fails on
       # tracked-file drift (and prints the diff); it misses brand-new
@@ -79,12 +105,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Toolchain and cache: as in the `rust` job above.
+      - name: Read the pinned Rust toolchain
+        id: rust
+        run: |
+          channel=$(sed -n 's/^channel = "\([^"]*\)".*/\1/p' ../rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (master, 2026-09-12)
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.channel }}
+          components: clippy
+      - run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --all-targets --all-features -- -D warnings
       # Git for Windows' system config sets core.autocrlf=true; the app pins
       # its own checkouts (core.autocrlf=false, core.eol=lf), so the byte-exact
@@ -92,4 +128,4 @@ jobs:
       # SQLite contention tests (4 and 8 workers) starved past the busy timeout
       # on this runner's disk under the rollback journal and run since the
       # store moved to WAL (BACKLOG #104, `skill_store::enable_wal`).
-      - run: cargo test --all
+      - run: cargo test --all --lib

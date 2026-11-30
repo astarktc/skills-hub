@@ -1,0 +1,5 @@
+# The Rust toolchain for every build: local, CI and release. CI and release read this file.
+# Bumping it is deliberate: the next CI run on main rebuilds its cache once (see AGENTS.md, Definition of done).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
