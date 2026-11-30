@@ -7,7 +7,8 @@ every test that catches each one. A test is a **candidate** when every bug it ca
 candidate was then read and marked **keep**, **repair**, **merge** or **delete** by a reviewer who edited nothing.
 Tests that are not candidates have no row.
 
-Marks across the three parts, in tests as run: keep 238, repair 22, merge 6, delete 38.
+Marks across the three parts as first written, in tests as run: keep 238, repair 22, merge 6, delete 38. The last
+section, "The cut as applied", says what was done: fewer removals than marked.
 
 "Fake t" in the tables is a test's own translator (`key {json}`), so a string built from it is a literal written from
 the requirement, not output of the code under test.
@@ -424,15 +425,38 @@ Candidates that turned out to be worth keeping, by kind:
 
 ## The cut as applied
 
-The cut follows the marks above, except where a second reading at the point of editing chose the more cautious
-mark. In tests as run: 32 deleted, 4 merged into a keeper, 8 declarations repaired (21 tests), 625 before, 589 after.
+The cut follows the marks above except where a later reading chose to keep a test. In tests as run: 24 deleted,
+3 merged into a keeper, 8 declarations repaired (21 tests); 625 before, 598 after.
 
-Marked in the ledger and **not applied**, each for the owner to overrule:
+### Restored after the independent review
+
+A reviewer from a second model family broke the production code where it judged a removal had lost a behaviour's
+only proof. Five breaks went uncaught by the cut suite, though all three machine checks had passed. Each removed
+test or row is back, and the same reading was then applied to every other removal:
+
+- F1 `skillPresentation.test.ts` translation maps: the repair had replaced the mapping with "the key exists", so a
+  state pointed at another state's tooltip passed. The mapping is asserted again, beside the catalog check.
+- F2 `reportOutcome.test.ts` "keeps forced-tool explanations as separate detail lines with label fallback": its
+  keeper never sent a tool the label map lacks through this call.
+- F3 `importReview.test.ts` "a Replace whose every copy was kept in the ask reads Kept, not Replaced": its keeper
+  proved the shared rule, not that the Result row carries the answer.
+- F4 `reportOutcome.test.ts` "an old copy holding a Deployment is a warning saying why it stays": the merge kept the
+  catalog key and dropped the warning-not-error behaviour. The exhaustive catalog check stays as well.
+- F5 `reportOutcome.test.ts` `installOutcome` row 'local': the code compares the source with one value, and the
+  remaining rows could not tell `!== "selection"` from `=== "git"`.
+- The same pattern, restored without a finding: the `importGroupKind` rows 'every target skipped (not installed)'
+  and 'synced and skipped', the `focusAfter` row 'Delete of the first row', "delete's successful report reloads and
+  closes" (a Delete with nothing deployed) and "a clean move is a success whose old folder is a note, not a skip"
+  (a first-time move). Each was the only test sending its input through that function.
+
+### Marked in the ledger and not applied
+
+Each is for the owner to overrule:
 
 - `harnessPresentation.test.ts` L71 (delete): kept. Its keeper asserts only how many pairs come back; L71 is the only
   test where a harness sits in two pairs and the pairs themselves are checked.
 - `actionLifecycle.test.ts` L52 rows 'Enable' and 'Retry' (delete): kept. The rows list each verb of a closed set
-  once and cost nothing; the 'first row' row, which repeats the 'middle row' branch, is removed.
+  once and cost nothing.
 - `overwriteAsk.test.ts` L119 (delete): kept. It is the plain case of `mergeProjectRetry`, in the overwrite ask's
   own file, and the keeper is a more involved case.
 - `persistedPreference.test.ts` L37 and L53 (delete): kept. They are the direct tests of `createPersistedPreference`;
@@ -444,4 +468,4 @@ Marked in the ledger and **not applied**, each for the owner to overrule:
   Reading Rust source from a frontend test is a design choice for the owner.
 
 Every repaired or merged test was seen failing with its behaviour broken by one hand-made change to the source,
-restored afterwards (13 changes, all caught).
+restored afterwards (13 changes, all caught). The reviewer's five breaks are caught too.

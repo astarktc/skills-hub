@@ -40,6 +40,7 @@ describe("focusAfter (D21)", () => {
 
   it.each([
     ["Delete of a middle row → the next row", "delete", true, context("b"), { kind: "row", skillId: "c" }],
+    ["Delete of the first row → the next row", "delete", true, context("a"), { kind: "row", skillId: "b" }],
     ["Delete of the last row → the previous row", "delete", true, context("c"), { kind: "row", skillId: "b" }],
     ["Delete of the only row → the surface heading", "delete", true, context("a", ["a"]), { kind: "heading", surface: "skills" }],
     ["Delete of a row the list no longer shows → the first remaining row", "delete", true, context("z"), { kind: "row", skillId: "a" }],

@@ -332,6 +332,17 @@ describe("importResultRows", () => {
     expect(rows[4].lines[0]).toContain("errors.rateLimited");
   });
 
+  it("a Replace whose every copy was kept in the ask reads Kept, not Replaced", () => {
+    const declined = { ...synced("cursor"), status: { status: "declined" as const } };
+    const rows = importResultRows(
+      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined] } }] },
+      { t, toolLabelById: labels },
+    );
+    expect(rows.map((row) => [row.status, row.lines])).toEqual([
+      ["kept", [t("importReview.result.declined", { harnesses: "Cursor" })]],
+    ]);
+  });
+
   it("a Retry's outcomes replace their groups in place; failures, imported ids", () => {
     const retry: ImportReport = {
       groups: [{ group_name: "mcp", status: { ...report.groups[1].status, skill_id: "m" } as ImportReport["groups"][0]["status"] }],

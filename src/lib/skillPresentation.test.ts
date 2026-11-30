@@ -72,7 +72,27 @@ const facts = (status: string, synced_at: number | null) => ({
 });
 
 describe("unlocatable translation maps", () => {
-  it("maps wire states and repairs to keys the English catalog carries", () => {
+  it("maps wire states and repairs to presentation keys the English catalog carries", () => {
+    expect(UNLOCATABLE_STATE_KEY).toEqual({
+      not_a_folder_name: "unlocatable.notAFolderName",
+      source_missing: "unlocatable.sourceMissing",
+      central_missing: "unlocatable.centralMissing",
+    });
+    expect(UNLOCATABLE_TOOLTIP_KEY).toEqual({
+      not_a_folder_name: "unlocatable.notAFolderNameTooltip",
+      source_missing: "unlocatable.sourceMissingTooltip",
+      central_missing: "unlocatable.centralMissingTooltip",
+    });
+    expect(UNLOCATABLE_REPAIR_KEY).toEqual({
+      repoint: "unlocatable.repoint",
+      detach: "unlocatable.detach",
+      restore: "unlocatable.restore",
+    });
+    expect(SKIPPED_REASON_KEY).toEqual({
+      not_a_folder_name: "errors.refreshSkippedNotAFolderName",
+      source_missing: "errors.refreshSkippedSourceMissing",
+      central_missing: "errors.refreshSkippedCentralMissing",
+    });
     // `resources.test.ts` sees only literal `t("…")` keys, so these mapped ones are checked here.
     const catalog: unknown = resources.en.translation;
     const carries = (key: string) =>

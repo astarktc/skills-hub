@@ -864,6 +864,15 @@ describe("removalOutcome", () => {
       });
     }
   });
+  it("delete's successful report reloads and closes", () => {
+    expect(deleteOutcome([{ skillId: "s1", name: "alpha", report: { targets: [], central_removed: true, record_deleted: true, cleared_markers: [], disabled_markers: [] } }], ctx)).toEqual({
+      toast: { kind: "success", tone: "success", message: "status.skillRemoved" },
+      errors: [],
+      warnings: [],
+      notes: [],
+      completion: { reload: true, closeModal: true, conflict: false },
+    });
+  });
 });
 
 const projectItem = (
@@ -1668,6 +1677,22 @@ describe("importOutcome", () => {
       message: t("errors.importKeptDivergentMessage", { path: "/original" }),
     });
   });
+  it("keeps forced-tool explanations as separate detail lines with label fallback", () => {
+    expect(
+      importOutcome(
+        importReport(imported({ forced_tools: ["claude", "unknown"] })),
+        ctx,
+      ).toast,
+    ).toEqual({
+      kind: "success",
+      tone: "success",
+      message: line(["outcome.done.imported", 1]),
+      detail: [
+        t("status.importSourceToolForced", { name: "git", tool: "CLAUDE" }),
+        t("status.importSourceToolForced", { name: "git", tool: "unknown" }),
+      ].join("\n"),
+    });
+  });
   it("a declined target is a quiet note after the forced-tool lines, never an error", () => {
     const out = importOutcome(
       importReport(imported({
@@ -1696,7 +1721,7 @@ const installed: InstallResult = {
   content_hash: null,
 };
 describe("installOutcome", () => {
-  it.each(["git", "selection"] as const)("%s result", (source) => {
+  it.each(["git", "local", "selection"] as const)("%s result", (source) => {
     const out = installOutcome(
       [
         {
@@ -2424,6 +2449,7 @@ describe("importGroupKind / import headline by settled targets", () => {
   const unanswered = (tool: string) =>
     target(tool, { status: "failed", error: { code: "TARGET_EXISTS", path: `/t/${tool}`, modifiedAt: null, sameContent: false, owner: { kind: "foreign" } } });
   const disabled = (tool: string) => target(tool, { status: "skipped", error: { code: "TARGET_DISABLED", tool } });
+  const notInstalled = (tool: string) => target(tool, { status: "skipped", error: { code: "TOOL_NOT_INSTALLED", tool } });
   const replaced = (targets: BatchTargetOutcome[]): ImportGroupStatus => ({
     status: "replaced",
     skill_id: "tdd",
@@ -2438,6 +2464,8 @@ describe("importGroupKind / import headline by settled targets", () => {
     ["every copy kept in the ask", [declined("cursor"), declined("pi"), declined("codex")], "kept"],
     ["at least one copy actually replaced", [synced("cursor"), declined("pi")], "replaced"],
     ["every target skipped (disabled)", [disabled("cursor"), disabled("pi")], "skipped"],
+    ["every target skipped (not installed)", [notInstalled("cursor")], "skipped"],
+    ["synced and skipped", [synced("cursor"), disabled("pi")], "replaced"],
     ["declined and unanswered: not every collision answered Keep", [declined("cursor"), unanswered("pi")], "skipped"],
     ["no target at all", [], "skipped"],
     ["nothing replaced and a target failed", [target("cursor", { status: "failed", error: { code: "OTHER", message: "busy" } })], "failed"],
@@ -2746,6 +2774,19 @@ describe("libraryMoveOutcome", () => {
         { skillId: "alpha", skillName: "alpha", tool: "agents_skills", projectId: "project-app" },
       ],
     ]);
+  });
+
+  it("a clean move is a success whose old folder is a note, not a skip", () => {
+    const outcome = libraryMoveOutcome(
+      report({ skills: [moved("a")], deployments: [deployment("a", { status: "relinked", mode: "symlink" })] }),
+      ctx,
+    );
+    expect(outcome.toast).toMatchObject({
+      tone: "success",
+      message: 'outcome.done.moved {"count":1} · outcome.done.relinked {"count":1}',
+    });
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.warnings).toEqual([]);
   });
 
   it("a resumed move's headline says it finished an interrupted move", () => {
@@ -3322,6 +3363,29 @@ describe("redeployOutcome", () => {
     );
     expect(outcome.toast).toMatchObject({ tone: "failure", message: "1 answer no longer applies" });
     expect(outcome.errors.map((e) => e.title)).toEqual(["An answer about /h/.codex/skills/a no longer applies"]);
+  });
+
+  it("an old copy holding a Deployment is a warning saying why it stays", () => {
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        left_behind: [
+          {
+            skill_id: "a",
+            skill_name: "a",
+            tool: "kilo_code",
+            path: "/h/.kilocode/skills/a",
+            reason: "holds_deployment",
+            readers: [],
+            duplicate_readers: [],
+            error: null,
+          },
+        ],
+      },
+      en(),
+    );
+    expect(outcome.warnings[0].message).toContain("A deployment lies inside it");
+    expect(outcome.errors).toEqual([]);
   });
 
   it("every left-behind reason has English copy", () => {
