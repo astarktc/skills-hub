@@ -19,6 +19,7 @@ npm run check            # lint + styles:check + test + build + rust:fmt:check +
 npm run version:check    # verify the 5 version locations (3 manifests + 2 lockfiles) agree
 npm run version:set X.Y.Z   # bump all 5 version locations (never hand-edit)
 
+npx vitest run <file>                            # one front-end test file
 cd src-tauri && cargo test <filter>              # single test / module by name substring
 cd src-tauri && cargo test <filter> -- --nocapture   # show println!/dbg! output
 ```
@@ -31,9 +32,13 @@ a failure is not a TS 7 regression. Don't collapse the pair: TS 7 ships no JS AP
 `typescript <6.1.0`. Retire the TS 6 alias when `typescript-eslint` publishes a release whose peer range admits
 TS 7 (gated on the TS 7.1 API, stable 2026-11-24; tracking: typescript-eslint/typescript-eslint#10940, QM ledger).
 
-`npm run rust:test` runs `cargo test`; CI (`.github/workflows/ci.yml`) runs `cargo test --all` (includes all
-workspace targets). Prefer `--all` locally when touching Rust to match the gate. CI runs the web job on Node 22
-(jsdom 30 needs it); `release.yml` still builds on Node 20 and never runs vitest.
+`npm run rust:test` and CI (`.github/workflows/ci.yml`) both run `cargo test --all --lib`: every Rust test lives
+in the library, and `--lib` skips linking the binary and the library's `staticlib`/`cdylib` forms. A test added
+anywhere else (`src/main.rs`, `src-tauri/tests/`, a doc comment) would not run until `--lib` is dropped. CI runs
+the web job on Node 22 (jsdom 30 needs it); `release.yml` still builds on Node 20 and never runs vitest.
+
+**The Rust toolchain is pinned in `rust-toolchain.toml`**: local builds, CI and releases all use it, and rustup
+installs it on first use. Bump `channel` in a PR of its own; the next CI run on `main` rebuilds the cache cold, once.
 
 ## Definition of done
 
@@ -43,6 +48,10 @@ npm run version:check && npm run check
 
 `npm run check` **omits the version gate** that CI enforces (`.github/workflows/ci.yml`), so run both.
 A version desync has shipped before (commit `f98bf9b`, "sync Cargo.toml version to 1.1.7").
+
+**`cfg(windows)` code compiles only in CI's `rust-windows` job**, never on a Mac. After changing a Rust signature,
+search its `cfg(windows)` callers and tests (`rg -n 'cfg\(windows\)' src-tauri/src`) and update them before pushing:
+a break there costs a whole CI cycle.
 
 ## Release
 

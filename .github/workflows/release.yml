@@ -64,15 +64,27 @@ jobs:
           node-version: "20"
           cache: npm
 
+      # A release builds with the toolchain rust-toolchain.toml pins, the one CI tested.
+      - name: Read the pinned Rust toolchain
+        id: rust
+        shell: bash
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # v1 (master, 2026-09-12)
         with:
-          toolchain: stable
+          toolchain: ${{ steps.rust.outputs.channel }}
 
+      # A cache saved by a tag's run can be restored by no other tag or branch, so a release saves none:
+      # it would only take space from CI's caches in the repository's 10 GB limit.
       - name: Rust cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
           workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Add Rust target
         run: rustup target add ${{ matrix.target }}
