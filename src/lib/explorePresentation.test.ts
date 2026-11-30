@@ -123,9 +123,6 @@ describe("exploreQueryFold", () => {
     expect(exploreQueryFold(rows, "solo/").map((row) => row.name)).toEqual(["scratch", "pdf"]);
   });
 
-  it("keeps every online result: skills.sh matched it already", () => {
-    expect(exploreQueryFold(rows, "zzz").map((row) => row.name)).toEqual(["pdf"]);
-  });
 });
 
 describe("exploreSearchMode", () => {

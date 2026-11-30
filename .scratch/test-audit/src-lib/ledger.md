@@ -421,3 +421,27 @@ Candidates that turned out to be worth keeping, by kind:
 - **Evidence shared with a higher layer.** addFlow L169's sole `src/lib` catches are shared only with
   `src/hooks/useAddSkillFlow.test.ts`; the candidate rule counts that as "caught elsewhere", but this is the lower
   layer.
+
+## The cut as applied
+
+The cut follows the marks above, except where a second reading at the point of editing chose the more cautious
+mark. In tests as run: 32 deleted, 4 merged into a keeper, 8 declarations repaired (20 tests), 625 before, 589 after.
+
+Marked in the ledger and **not applied**, each for the owner to overrule:
+
+- `harnessPresentation.test.ts` L71 (delete): kept. Its keeper asserts only how many pairs come back; L71 is the only
+  test where a harness sits in two pairs and the pairs themselves are checked.
+- `actionLifecycle.test.ts` L52 rows 'Enable' and 'Retry' (delete): kept. The rows list each verb of a closed set
+  once and cost nothing; the 'first row' row, which repeats the 'middle row' branch, is removed.
+- `overwriteAsk.test.ts` L119 (delete): kept. It is the plain case of `mergeProjectRetry`, in the overwrite ask's
+  own file, and the keeper is a more involved case.
+- `persistedPreference.test.ts` L37 and L53 (delete): kept. They are the direct tests of `createPersistedPreference`;
+  the keepers reach it through the codecs built on it, and this repo tests a behaviour at the lowest layer.
+- `persistedPreference.test.ts` L132 and `preferences.test.ts` L33 (merge into a table in `preferences.test.ts`):
+  not done. Both hold persisted keys, which are protected, and the merge only moves them between files.
+- `actionLifecycle.test.ts` L243 (repair by deriving the cancellable set from `src-tauri/src/commands/mod.rs`): not
+  done. The finding stands: the test copies the constant and cannot see the backend gain or lose a cancel token.
+  Reading Rust source from a frontend test is a design choice for the owner.
+
+Every repaired or merged test was seen failing with its behaviour broken by one hand-made change to the source,
+restored afterwards (13 changes, all caught).

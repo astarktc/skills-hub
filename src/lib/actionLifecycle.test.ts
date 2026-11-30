@@ -40,7 +40,6 @@ describe("focusAfter (D21)", () => {
 
   it.each([
     ["Delete of a middle row → the next row", "delete", true, context("b"), { kind: "row", skillId: "c" }],
-    ["Delete of the first row → the next row", "delete", true, context("a"), { kind: "row", skillId: "b" }],
     ["Delete of the last row → the previous row", "delete", true, context("c"), { kind: "row", skillId: "b" }],
     ["Delete of the only row → the surface heading", "delete", true, context("a", ["a"]), { kind: "heading", surface: "skills" }],
     ["Delete of a row the list no longer shows → the first remaining row", "delete", true, context("z"), { kind: "row", skillId: "a" }],
@@ -101,11 +100,6 @@ describe("resolveFocusTarget", () => {
         <aside><section data-inspector-health="a" tabindex="-1"></section></aside>
       </main>`;
     expect(resolveFocusTarget({ kind: "health", skillId: "a" })?.dataset.inspectorHealth).toBe("a");
-  });
-
-  it("a heading that is not on screen falls back to the main landmark, never body", () => {
-    document.body.innerHTML = "<main></main>";
-    expect(resolveFocusTarget({ kind: "heading", surface: "skills" })?.tagName).toBe("MAIN");
   });
 
   it("the trigger counts only while connected and enabled; a chain takes the first on screen", () => {
