@@ -425,7 +425,7 @@ Candidates that turned out to be worth keeping, by kind:
 ## The cut as applied
 
 The cut follows the marks above, except where a second reading at the point of editing chose the more cautious
-mark. In tests as run: 32 deleted, 4 merged into a keeper, 8 declarations repaired (20 tests), 625 before, 589 after.
+mark. In tests as run: 32 deleted, 4 merged into a keeper, 8 declarations repaired (21 tests), 625 before, 589 after.
 
 Marked in the ledger and **not applied**, each for the owner to overrule:
 
