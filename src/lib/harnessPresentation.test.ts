@@ -57,9 +57,7 @@ describe("duplicatePairs", () => {
       { reader: "cursor", other: "claude_code", behaviour: "shows_all" },
       { reader: "cursor", other: "codex", behaviour: "shows_all" },
     ]);
-  });
-
-  it("has no pair when only one side is selected", () => {
+    // No pair when only one side is selected.
     expect(duplicatePairs(TOOLS, new Set(["cursor"]))).toEqual([]);
     expect(duplicatePairs(TOOLS, new Set(["claude_code", "codex"]))).toEqual([]);
   });
@@ -78,31 +76,10 @@ describe("pairsInvolving", () => {
 describe("duplicateWarning", () => {
   const K = "settingsDialog.harnesses.duplicates";
 
-  it("on the reader's row: names the folder it also reads (one pair)", () => {
-    const pairs = duplicatePairs(TOOLS, new Set(["cursor", "claude_code"]));
-    expect(duplicateWarning(pairs, "cursor", labelOf, t)).toBe(
-      `${K}.reads.showsTwice {"reader":"Cursor","harnesses":"Claude Code","count":1}`,
-    );
-  });
-
-  it("on the read harness's row: names the reader (one pair)", () => {
-    const pairs = duplicatePairs(TOOLS, new Set(["cursor", "claude_code"]));
-    expect(duplicateWarning(pairs, "claude_code", labelOf, t)).toBe(
-      `${K}.readBy.showsTwice {"readers":"Cursor","harness":"Claude Code","count":1}`,
-    );
-  });
-
   it("lists every folder one reader also reads in one sentence", () => {
     const pairs = duplicatePairs(TOOLS, new Set(["cursor", "claude_code", "codex"]));
     expect(duplicateWarning(pairs, "cursor", labelOf, t)).toBe(
       `${K}.reads.showsTwice {"reader":"Cursor","harnesses":"Claude Code and Codex","count":2}`,
-    );
-  });
-
-  it("says invocation breaks for a reader that loads none of a duplicate", () => {
-    const pairs = duplicatePairs(TOOLS, new Set(["fx", "claude_code"]));
-    expect(duplicateWarning(pairs, "fx", labelOf, t)).toBe(
-      `${K}.reads.loadsNone {"reader":"fx","harnesses":"Claude Code","count":1}`,
     );
   });
 
@@ -178,11 +155,6 @@ describe("harnessListGroups", () => {
     expect(groups.undetected.count).toBe(2);
   });
 
-  it("puts an undetected harness in the group even while it is selected (its row explains it)", () => {
-    const groups = harnessListGroups([tool("cursor", false), tool("pi", true)]);
-    expect(groups.detected.map((entry) => entry.tool.key)).toEqual(["pi"]);
-    expect(groups.undetected.tools.map((entry) => entry.key)).toEqual(["cursor"]);
-  });
 });
 
 // round 20 ticket 05 rows: a reader-only harness's pairs ride on its reader

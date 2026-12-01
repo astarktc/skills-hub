@@ -69,8 +69,9 @@ describe("buildTree", () => {
 });
 
 describe("defaultFile", () => {
-  it("opens on the root SKILL.md", () => {
-    expect(defaultFile([{ path: "a.md", size: 1 }, { path: "SKILL.md", size: 1 }])).toBe("SKILL.md");
+  it("opens on the root SKILL.md, whatever its case, ahead of a folder the tree lists first", () => {
+    expect(defaultFile([{ path: "docs/a.md", size: 1 }, { path: "SKILL.md", size: 1 }])).toBe("SKILL.md");
+    expect(defaultFile([{ path: "docs/a.md", size: 1 }, { path: "skill.md", size: 1 }])).toBe("skill.md");
   });
 
   it("falls back to the first file in tree order, and null for an empty folder", () => {

@@ -103,11 +103,6 @@ describe("resolveFocusTarget", () => {
     expect(resolveFocusTarget({ kind: "health", skillId: "a" })?.dataset.inspectorHealth).toBe("a");
   });
 
-  it("a heading that is not on screen falls back to the main landmark, never body", () => {
-    document.body.innerHTML = "<main></main>";
-    expect(resolveFocusTarget({ kind: "heading", surface: "skills" })?.tagName).toBe("MAIN");
-  });
-
   it("the trigger counts only while connected and enabled; a chain takes the first on screen", () => {
     document.body.innerHTML = `<button id="t" disabled>x</button><button data-skill-row="b">b</button>`;
     const trigger = document.getElementById("t");

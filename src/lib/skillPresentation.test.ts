@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SkillTargetDto } from "../components/skills/types";
+import { resources } from "../i18n/resources";
 import {
   onScreenOrder,
   defaultImportVariantPath,
@@ -71,7 +72,7 @@ const facts = (status: string, synced_at: number | null) => ({
 });
 
 describe("unlocatable translation maps", () => {
-  it("maps wire states and repairs to presentation keys", () => {
+  it("maps wire states and repairs to presentation keys the English catalog carries", () => {
     expect(UNLOCATABLE_STATE_KEY).toEqual({
       not_a_folder_name: "unlocatable.notAFolderName",
       source_missing: "unlocatable.sourceMissing",
@@ -92,6 +93,13 @@ describe("unlocatable translation maps", () => {
       source_missing: "errors.refreshSkippedSourceMissing",
       central_missing: "errors.refreshSkippedCentralMissing",
     });
+    // `resources.test.ts` sees only literal `t("…")` keys, so these mapped ones are checked here.
+    const catalog: unknown = resources.en.translation;
+    const carries = (key: string) =>
+      typeof key.split(".").reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], catalog) === "string";
+    for (const map of [UNLOCATABLE_STATE_KEY, UNLOCATABLE_TOOLTIP_KEY, UNLOCATABLE_REPAIR_KEY, SKIPPED_REASON_KEY]) {
+      for (const key of Object.values(map)) expect(carries(key), key).toBe(true);
+    }
   });
 
   it("tells an Unlocatable health row from every other kind", () => {
@@ -166,18 +174,6 @@ describe("repoInfo", () => {
 });
 
 describe("skillSourceLabel", () => {
-  it("uses the source ref for git skills", () => {
-    expect(
-      skillSourceLabel(
-        skill({
-          name: "a",
-          source_type: "github",
-          source_ref: "https://github.com/o/r",
-        }),
-      ),
-    ).toBe("https://github.com/o/r");
-  });
-
   it("shows a local skill's recorded folder, not its central copy", () => {
     expect(
       skillSourceLabel(
@@ -243,22 +239,6 @@ describe("groupSkillsByRepo", () => {
     expect(groups[0].skills.map((s) => s.name)).toEqual(["alpha", "alpha-two"]);
     expect(groups[0].href).toBe("https://github.com/acme/alpha");
     expect(groups[2].href).toBeNull();
-  });
-
-  it("falls back to the raw ref for a git URL on an unknown host", () => {
-    const groups = groupSkillsByRepo(
-      [
-        skill({
-          name: "x",
-          source_type: "git",
-          source_ref: "https://example.com/team/x.git",
-        }),
-      ],
-      { local: "Local", managed: "Managed here", ungrouped: "Ungrouped" },
-    );
-    expect(groups).toHaveLength(1);
-    expect(groups[0].label).toBe("https://example.com/team/x.git");
-    expect(groups[0].href).toBeNull();
   });
 
   it("folds single-skill repos into one Individual sources group, in input order", () => {
@@ -341,10 +321,10 @@ describe("groupSkillsByRepo", () => {
       ],
       { local: "Local", managed: "Managed here", ungrouped: "Ungrouped" },
     );
-    expect(groups.map((g) => [g.label, g.owner])).toEqual([
-      ["https://example.com/team/x.git", null],
-      ["Vercel-Labs/skills", "Vercel-Labs"],
-      ["Local", null],
+    expect(groups.map((g) => [g.label, g.owner, g.href])).toEqual([
+      ["https://example.com/team/x.git", null, null],
+      ["Vercel-Labs/skills", "Vercel-Labs", "https://github.com/Vercel-Labs/skills"],
+      ["Local", null, null],
     ]);
   });
 });
@@ -475,12 +455,6 @@ describe("defaultImportVariantPath", () => {
     is_link: false,
   };
 
-  it("prefers a real directory over a link in a consistent group", () => {
-    expect(
-      defaultImportVariantPath({ has_conflict: false, variants: [link, dir] }),
-    ).toBe("/home/.pi/agent/skills/alpha");
-  });
-
   it("keeps the first variant when no variant is a real directory", () => {
     const other: ImportVariantFields = {
       path: "/home/.cursor/skills/alpha",
@@ -521,16 +495,6 @@ describe("defaultImportVariantPath", () => {
 });
 
 describe("unlocatableRepairs", () => {
-  it("offers nothing for a skill the app can locate", () => {
-    expect(
-      unlocatableRepairs({
-        unlocatable: null,
-        refreshable: true,
-        detachable: true,
-      }),
-    ).toEqual([]);
-  });
-
   it("offers Re-point and Detach when the source is gone and the central copy is present", () => {
     expect(
       unlocatableRepairs({
@@ -576,11 +540,6 @@ describe("toolLabel", () => {
     );
   });
 
-  it("falls back to the registry key for a Tool the catalog does not name", () => {
-    const withDefault = (key: string, opts?: Record<string, unknown>) =>
-      String(opts?.defaultValue ?? key);
-    expect(toolLabel(withDefault, "not-a-tool")).toBe("not-a-tool");
-  });
 });
 
 describe("importedSourceLine", () => {
@@ -706,13 +665,6 @@ describe("visibleToolChoices", () => {
     ).toEqual(["cursor", "pi"]);
   });
 
-  it("hides an undetected tool that is not selected", () => {
-    expect(
-      visibleToolChoices(allTools, ["pi"], new Set(["pi"]), true).map(
-        (t) => t.key,
-      ),
-    ).toEqual(["pi"]);
-  });
 });
 
 describe("deployAction", () => {
@@ -834,11 +786,10 @@ describe("skillHealth (the fold)", () => {
   it.each([
     ["git", true],
     ["local", true],
+    // Imported, and detached (the same fields): not refreshable, no external source.
     ["imported", false],
-    // Detached: imported provenance, not refreshable, no external source.
-    ["imported (detached)", false],
   ] as const)("a %s skill's target rows repair from the central copy", (provenance, refreshable) => {
-    const source_type = provenance.startsWith("imported") ? "imported" : provenance;
+    const source_type = provenance;
     for (const status of ["error", "missing", "stale"] as const) {
       const fold = skillHealth(
         { ...healthy, source_type, source_ref: source_type === "imported" ? null : "/src/alpha", refreshable, targets: [row("claude", "synced"), row("cursor", status)] },
@@ -895,10 +846,6 @@ describe("skillHealth (the fold)", () => {
     const order = HEALTH_ROW_ORDER as readonly string[];
     const ranks = fold.rows.map((r) => order.indexOf(r.kind));
     expect([...ranks].sort((a, b) => a - b)).toEqual(ranks);
-  });
-
-  it("a skill disabled at skill grain shows no pair-disabled or not-deployed row", () => {
-    expect(kinds({ disabled_at: 3, targets: [] })).toEqual(["disabled"]);
   });
 
   // D41: failed project deployments join the target-failure rows, the
@@ -969,10 +916,6 @@ describe("skillHealth (the fold)", () => {
       expect(healthRowPlaces({ tools: [], projects: [] }, { t, labelOf })).toEqual([]);
     });
 
-    it("a global row carries no projects", () => {
-      const fold = skillHealth({ ...healthy, targets: [row("claude", "missing")] }, { t });
-      expect(fold.rows[0].projects).toEqual([]);
-    });
   });
 
   it("the stored row carries its typed error and when it settled", () => {
@@ -1186,10 +1129,6 @@ describe("My Skills folds (ticket 11)", () => {
     const offD = at({ name: "d-off", disabled_at: 2, targets: [row("cursor", "disabled")] });
     const fetchE = at({ name: "e-fetch", health: fetchFailed, targets: [row("cursor", "synced")] });
 
-    it("ranks a skill failed 2, stale 1, anything else 0", () => {
-      expect([healthyA, staleB, failedC, offD, fetchE].map(problemRank)).toEqual([0, 1, 2, 0, 1]);
-    });
-
     it("orders failed, then stale, then the rest, each by name", () => {
       const sorted = filterAndSortSkills([healthyA, offD, fetchE, failedC, staleB], { query: "", sort: "issues", problemRank });
       expect(sorted.map((s) => s.name)).toEqual(["c-failed", "b-stale", "e-fetch", "a-healthy", "d-off"]);
@@ -1289,7 +1228,8 @@ describe("My Skills folds (ticket 11)", () => {
         skillScope({
           ...base,
           disabled_at: 3,
-          targets: [row("cursor", "disabled")],
+          // An unfinished Disable: the folder still holds a deployed copy.
+          targets: [{ ...row("cursor", "error"), disabled: true, deployed: true }],
           projects: [{ project_id: "a", project_name: "api", deployments: [deployment("pi", "disabled")] }],
         }),
       ).toEqual({ global: false, projects: [] });

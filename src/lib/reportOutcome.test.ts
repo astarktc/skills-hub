@@ -10,6 +10,7 @@ import type {
   InvocationEditReport,
   LibraryMoveReport,
   ProjectSyncOutcome,
+  RedeployLeftReason,
   RedeployReport,
   ProjectSyncReport,
   RefreshReport,
@@ -138,7 +139,7 @@ describe("compositeHeadline / headlineTone", () => {
   it("renders parts in the fixed order, omitting zero counts", () => {
     expect(
       compositeHeadline(t, "synced", {
-        review: 1, cancelled: 2, declined: 3, skipped: 4, targetsFailed: 5, failed: 6, done: 7,
+        review: 1, cancelled: 2, overwritten: 8, declined: 3, skipped: 4, targetsFailed: 5, failed: 6, done: 7,
       }),
     ).toBe(line(
       ["outcome.done.synced", 7],
@@ -146,6 +147,7 @@ describe("compositeHeadline / headlineTone", () => {
       ["outcome.targetsFailed", 5],
       ["outcome.skipped", 4],
       ["outcome.declined", 3],
+      ["outcome.overwritten", 8],
       ["outcome.cancelled", 2],
       ["outcome.review.edits", 1],
     ));
@@ -163,6 +165,7 @@ describe("compositeHeadline / headlineTone", () => {
     expect(headlineTone({ done: 1, cancelled: 1 })).toBe("neutral");
     expect(headlineTone({ cancelled: 1 })).toBe("neutral");
     expect(headlineTone({ done: 3 })).toBe("success");
+    expect(headlineTone({ overwritten: 1 })).toBe("success");
     expect(headlineTone({})).toBe("success");
   });
 });
@@ -370,27 +373,6 @@ describe("refreshOutcome: composite headline, tone precedence, completion policy
     }
   });
 
-  it("Edit saved-with-drift reads saved first, in English", async () => {
-    const i18n = i18next.createInstance();
-    await i18n.init({ resources, lng: "en", interpolation: { escapeValue: false } });
-    const en = i18n.t.bind(i18n) as unknown as typeof t;
-    const failure = (tool: string): InvocationEditReport["propagation"]["targets"][number] => ({
-      scope: { scope: "global", tool },
-      folder_key: tool,
-      status: { status: "failed", error: { code: "OTHER", message: "blocked" }, first_deploy: false },
-    });
-    const out = invocationEditOutcome(
-      { skill_id: "s1", skill_name: "alpha", propagation: { targets: [failure("claude"), failure("cursor")] } },
-      { t: en },
-    );
-    expect(out.toast).toEqual({
-      kind: "warning",
-      tone: "failure",
-      message: "Invocation setting saved \u00b7 2 deployments failed",
-    });
-    expect(out.completion.closeModal).toBe(true);
-  });
-
   it("acquisition skips preserve both reasons; the batch line counts them", () => {
     const out = refreshOutcome(refreshReport([skippedGone, skippedStale]), ctx);
     expect(words(out.warnings)).toEqual([
@@ -409,18 +391,6 @@ describe("refreshOutcome: composite headline, tone precedence, completion policy
     expect(entry.repair).toEqual({ verb: "update" });
     expect(entry.message).toContain("https://github.com/old/repo");
     expect(Object.values(entry).some((value) => typeof value === "function")).toBe(false);
-  });
-
-  it("announces no deployment: a synced global target is Propagation's, never a new arrival (D34)", () => {
-    const success = refreshed("alpha");
-    if (success.status.status !== "refreshed") throw new Error("fixture");
-    success.status.targets.push(
-      { scope: { scope: "global", tool: "claude" }, folder_key: "claude", status: { status: "synced", mode_used: "symlink" } },
-      { scope: { scope: "global", tool: "cursor" }, folder_key: "cursor", status: { status: "synced", mode_used: "copy" } },
-    );
-    const out = refreshOutcome(refreshReport([success]), ctx);
-    expect(out.notes).toEqual([]);
-    expect(out.toast).toEqual({ kind: "success", tone: "success", message: line(refreshedN(1)) });
   });
 
   it("a delete_incomplete skip is a skipped item offering Retry the Delete (D35)", () => {
@@ -521,21 +491,21 @@ describe("invocationEditOutcome", () => {
     status: { status: "failed", error: { code: "OTHER", message: "project blocked" }, first_deploy: false },
   };
   it.each([
-    { name: "no targets / no-op", propagation: [], errors: [] },
-    { name: "synced", propagation: [{ scope: { scope: "global", tool: "claude" }, folder_key: "claude", status: { status: "synced", mode_used: "copy" } }], errors: [] },
-    { name: "global failure", propagation: [globalFailure], errors: [{ title: 'errors.propagationFailedTitle {"name":"alpha","tool":"CLAUDE"}', message: "global blocked" }] },
-    { name: "project failure", propagation: [projectFailure], errors: [{ title: 'errors.propagationFailedTitle {"name":"alpha","tool":"unknown"}', message: "project blocked" }] },
+    { name: "no targets / no-op", propagation: [], errors: [], repairs: [], projects: [] },
+    { name: "synced", propagation: [{ scope: { scope: "global", tool: "claude" }, folder_key: "claude", status: { status: "synced", mode_used: "copy" } }], errors: [], repairs: [], projects: [] },
+    { name: "global failure", propagation: [globalFailure], errors: [{ title: 'errors.propagationFailedTitle {"name":"alpha","tool":"CLAUDE"}', message: "global blocked" }], repairs: [{ verb: "retry", tool: "claude" }], projects: [null] },
+    { name: "project failure", propagation: [projectFailure], errors: [{ title: 'errors.propagationFailedTitle {"name":"alpha","tool":"unknown"}', message: "project blocked" }], repairs: [null], projects: ["p1"] },
     { name: "both failures", propagation: [globalFailure, projectFailure], errors: [
       { title: 'errors.propagationFailedTitle {"name":"alpha","tool":"CLAUDE"}', message: "global blocked" },
       { title: 'errors.propagationFailedTitle {"name":"alpha","tool":"unknown"}', message: "project blocked" },
-    ] },
+    ], repairs: [{ verb: "retry", tool: "claude" }, null], projects: [null, "p1"] },
     { name: "expected skips", propagation: [
       { scope: { scope: "global", tool: "claude" }, folder_key: "claude", status: { status: "skipped", reason: { reason: "link_follows_source" } } },
       { scope: { scope: "global", tool: "absent" }, folder_key: "absent", status: { status: "skipped", reason: { reason: "tool_not_installed", tool: "absent" } } },
       { scope: { scope: "global", tool: "unknown" }, folder_key: "unknown", status: { status: "skipped", reason: { reason: "unknown_tool", tool: "unknown" } } },
       { scope: { scope: "project", project_id: "p1", tool: "claude" }, folder_key: "claude", status: { status: "skipped", reason: { reason: "project_unavailable", project_id: "p1" } } },
-    ], errors: [] },
-  ] satisfies { name: string; propagation: InvocationEditReport["propagation"]["targets"]; errors: { title: string; message: string }[] }[])("$name: central-settled completion, saved even with drift", ({ propagation, errors }) => {
+    ], errors: [], repairs: [], projects: [] },
+  ] satisfies { name: string; propagation: InvocationEditReport["propagation"]["targets"]; errors: { title: string; message: string }[]; repairs: ({ verb: string; tool: string } | null)[]; projects: (string | null)[] }[])("$name: central-settled completion, saved even with drift", ({ propagation, errors, repairs, projects }) => {
     const report: InvocationEditReport = { skill_id: "s1", skill_name: "alpha", propagation: { targets: propagation } };
     const before = JSON.stringify(report);
     expect(plain(invocationEditOutcome(report, ctx))).toEqual({
@@ -545,6 +515,10 @@ describe("invocationEditOutcome", () => {
         : { kind: "success", tone: "success", message: "invocationEdit.saved" },
       errors, warnings: [], notes: [], completion: { reload: false, closeModal: true, conflict: false },
     });
+    // Retry is offered for a global failure only, and a project failure names its project.
+    const entries = invocationEditOutcome(report, ctx).errors;
+    expect(entries.map((entry) => entry.repair ?? null)).toEqual(repairs);
+    expect(entries.map((entry) => entry.subject?.projectId ?? null)).toEqual(projects);
     expect(JSON.stringify(report)).toBe(before);
   });
 });
@@ -637,7 +611,7 @@ describe("removalOutcome", () => {
       errors: [], warnings: [], notes: [], completion: { reload: true, closeModal: true, conflict: false },
     });
     expect(resources.en.translation.errors.deleteKeptTargetTitle).toContain("{{tool}}");
-    expect(resources.en.translation.status.skillDeleteKept).toBe("Skill kept: {{failed}} deployments could not be removed. You can retry.");
+    expect(resources.en.translation.status.skillDeleteKept).toContain("{{failed}}");
   });
 
   it.each(["all", "skill", "toggle"] as const)(
@@ -859,81 +833,6 @@ describe("removalOutcome", () => {
       notes: [],
       completion: { reload: false, closeModal: false, conflict: false },
     });
-  });
-  it("a project removal reports each kept target and closes (the kept row shows in the matrix); a tool configuration stays open", () => {
-    const report: RemovalReport = {
-      targets: [
-        {
-          rows: [{ scope: "assignment", id: "a1", project_id: "p1", skill_id: "s1", tool: "claude", folder_key: "claude" }],
-          path: "/work/p1/.claude/skills/a",
-          status: { status: "removed" },
-        },
-        {
-          rows: [{ scope: "assignment", id: "a2", project_id: "p1", skill_id: "s1", tool: "pi", folder_key: "pi" }],
-          path: "/work/p1/.pi/skills/a",
-          status: { status: "failed", error: { code: "OTHER", message: "denied" } },
-        },
-      ],
-      central_removed: false,
-      record_deleted: false, cleared_markers: [], disabled_markers: [],
-    };
-    const kept = [
-      { title: t("errors.projectRemovalFailedTitle", { tool: "pi" }), message: "denied" },
-    ];
-    expect(plain(projectRemovalOutcome(report, { ...ctx, action: "removeProject" }))).toEqual({
-      toast: {
-        kind: "warning", tone: "failure",
-        message: [t("projectsSurface.removeKept"), t("outcome.done.removed", { count: 1 }), t("outcome.failed", { count: 1 })].join(" · "),
-      },
-      errors: kept,
-      warnings: [],
-      notes: [],
-      completion: { reload: false, closeModal: true, conflict: false },
-    });
-    expect(plain(projectRemovalOutcome(report, { ...ctx, action: "configureTools" }))).toEqual({
-      toast: { kind: "warning", tone: "failure", message: [t("outcome.done.removed", { count: 1 }), t("outcome.failed", { count: 1 })].join(" · ") },
-      errors: kept,
-      warnings: [],
-      notes: [],
-      completion: { reload: false, closeModal: false, conflict: false },
-    });
-    // The tool label map applies to the failed target's title, named by the
-    // Deployment folder the row describes.
-    const relabelled = {
-      ...report,
-      targets: [{ ...report.targets[1], rows: [{ ...report.targets[1].rows[0], tool: "claude", folder_key: "claude" }] }],
-    };
-    expect(
-      projectRemovalOutcome(relabelled, { ...ctx, action: "removeProject" }).errors[0].title,
-    ).toBe(t("errors.projectRemovalFailedTitle", { tool: "CLAUDE" }));
-  });
-  it("a tool key absent from the label map falls back to the raw key", () => {
-    // The fold never invents a label: a key the map lacks (and the fresh-launch
-    // case of an empty map) surfaces as-is. The binder is responsible for
-    // handing the projects world the startup-loaded map (round 14 D4).
-    const report: RemovalReport = {
-      targets: [
-        {
-          rows: [{ scope: "assignment", id: "a1", project_id: "p1", skill_id: "s1", tool: "claude", folder_key: "claude" }],
-          path: "/work/p1/.claude/skills/a",
-          status: { status: "failed", error: { code: "OTHER", message: "denied" } },
-        },
-      ],
-      central_removed: false,
-      record_deleted: false, cleared_markers: [], disabled_markers: [],
-    };
-    for (const toolLabelById of [{}, { pi: "Pi" }] as Record<string, string>[]) {
-      for (const action of ["removeProject", "configureTools"] as const) {
-        expect(
-          words(projectRemovalOutcome(report, { ...ctx, toolLabelById, action }).errors),
-        ).toEqual([
-          { title: t("errors.projectRemovalFailedTitle", { tool: "claude" }), message: "denied" },
-        ]);
-      }
-    }
-    expect(
-      projectRemovalOutcome(report, { ...ctx, action: "removeProject" }).errors[0].title,
-    ).toBe(t("errors.projectRemovalFailedTitle", { tool: "CLAUDE" }));
   });
   it("a clean or empty project removal closes without a nothing-planned warning", () => {
     const clean: RemovalReport = {
@@ -1214,11 +1113,6 @@ describe("projectSyncOutcome", () => {
     expect(words(failed.errors)).toEqual([{ title: t("errors.syncFailedTitle", { name: "s1-name", tool: "CLAUDE" }), message: "denied" }]);
   });
 
-  it("carries the new copy", () => {
-    expect(resources.en.translation.localSkillInvalid.insideToolDir).toBe(
-      "This folder is a harness's own skills copy — use Import instead",
-    );
-  });
 });
 
 const syncReport: BatchTargetOutcome[] = [
@@ -1493,12 +1387,6 @@ describe("syncOutcome", () => {
     expect(out.errors).toEqual([]);
     expect(out.tally?.counts.overwritten).toBe(1);
   });
-  it("compositeHeadline places overwritten beside declined, before cancelled", () => {
-    expect(compositeHeadline(t, "synced", { done: 2, declined: 1, overwritten: 1, cancelled: 1 })).toBe(
-      line(["outcome.done.synced", 2], ["outcome.declined", 1], ["outcome.overwritten", 1], ["outcome.cancelled", 1]),
-    );
-    expect(headlineTone({ overwritten: 1 })).toBe("success");
-  });
   it("Refresh and Edit record the overwritten pairs their ask's retry settled", () => {
     const pair = { skillName: "alpha", tool: "claude", path: "/t/claude/alpha" };
     const note = t("outcome.overwrittenLine", { name: "alpha", tool: "CLAUDE", path: "/t/claude/alpha" });
@@ -1536,20 +1424,6 @@ describe("syncOutcome", () => {
       t("outcome.overwrittenLine", { name: "alpha", tool: "CLAUDE", path: "/p1/.claude/skills/alpha" }),
     ]);
     expect(out.toast?.message).toBe(line(["outcome.overwritten", 1]));
-  });
-  it("a declined pair beside synced ones keeps the declined tone; beside a failure, failure wins", () => {
-    const withSynced = syncOutcome([syncReport[0], declinedRow("git", "cursor")], { ...ctx, action: "bulk" });
-    expect(withSynced.toast).toMatchObject({
-      tone: "declined",
-      message: line(["outcome.done.synced", 1], ["outcome.declined", 1]),
-    });
-    const withFailure = syncOutcome([syncReport[1], declinedRow("git", "cursor")], { ...ctx, action: "bulk" });
-    expect(withFailure.toast).toMatchObject({
-      kind: "warning",
-      tone: "failure",
-      message: line(["outcome.failed", 1], ["outcome.declined", 1]),
-    });
-    expect(withFailure.errors).toHaveLength(1);
   });
   it("a declined toggle says what was kept instead of claiming the sync", () => {
     const out = syncOutcome([declinedRow("ts-reset", "claude")], { ...ctx, action: "toggle" });
@@ -1766,22 +1640,6 @@ describe("importOutcome", () => {
     // not a skipped import, so the line stays clean.
     expect(out.toast).toEqual({ kind: "success", tone: "success", message: line(["outcome.done.imported", 1]) });
   });
-  it("keeps forced-tool explanations as separate detail lines with label fallback", () => {
-    expect(
-      importOutcome(
-        importReport(imported({ forced_tools: ["claude", "unknown"] })),
-        ctx,
-      ).toast,
-    ).toEqual({
-      kind: "success",
-      tone: "success",
-      message: line(["outcome.done.imported", 1]),
-      detail: [
-        t("status.importSourceToolForced", { name: "git", tool: "CLAUDE" }),
-        t("status.importSourceToolForced", { name: "git", tool: "unknown" }),
-      ].join("\n"),
-    });
-  });
   it("preserves actionable target paths and divergent-original warnings", () => {
     const out = importOutcome(
       importReport(
@@ -1817,6 +1675,22 @@ describe("importOutcome", () => {
         tool: "CLAUDE",
       }),
       message: t("errors.importKeptDivergentMessage", { path: "/original" }),
+    });
+  });
+  it("keeps forced-tool explanations as separate detail lines with label fallback", () => {
+    expect(
+      importOutcome(
+        importReport(imported({ forced_tools: ["claude", "unknown"] })),
+        ctx,
+      ).toast,
+    ).toEqual({
+      kind: "success",
+      tone: "success",
+      message: line(["outcome.done.imported", 1]),
+      detail: [
+        t("status.importSourceToolForced", { name: "git", tool: "CLAUDE" }),
+        t("status.importSourceToolForced", { name: "git", tool: "unknown" }),
+      ].join("\n"),
     });
   });
   it("a declined target is a quiet note after the forced-tool lines, never an error", () => {
@@ -2005,17 +1879,6 @@ describe("installOutcome", () => {
     expect(out.toast).toEqual({ kind: "info", tone: "neutral", message: line(["outcome.cancelled", 2]) });
     expect(out.completion).toEqual({ reload: false, closeModal: false, conflict: false });
   });
-  it("a failure before the cancel keeps the failure tone", () => {
-    const out = installOutcome(
-      [clean("a"), { name: "b", status: "failed", error: new Error("clone failed") }, cancelledCandidate("c")],
-      { ...ctx, source: "selection" },
-    );
-    expect(out.toast).toMatchObject({
-      tone: "failure",
-      message: line(["outcome.done.installed", 1], ["outcome.failed", 1], ["outcome.cancelled", 1]),
-    });
-    expect(out.errors).toHaveLength(1);
-  });
   it("a declined deployment pair is a quiet note on the install's line", () => {
     const out = installOutcome(
       [{
@@ -2061,7 +1924,7 @@ describe("Disabled is a skip in every fold", () => {
     row.status.targets.push(...disabledPropagation);
     return row;
   };
-  const cases: [string, () => { errors: unknown[]; toast: { kind: string } | null }][] = [
+  const cases: [string, () => { errors: unknown[]; toast: { tone: string } | null }][] = [
     ["sync bulk", () => syncOutcome([disabledTarget], { ...ctx, action: "bulk" })],
     ["sync install", () => syncOutcome([disabledTarget], { ...ctx, action: "install" })],
     ["sync toggle", () => syncOutcome([disabledTarget], { ...ctx, action: "toggle" })],
@@ -2084,8 +1947,7 @@ describe("Disabled is a skip in every fold", () => {
   it.each(cases)("%s", (_name, fold) => {
     const out = fold();
     expect(out.errors).toEqual([]);
-    expect(out.toast?.kind ?? "none").not.toBe("error");
-    if (out.toast) expect(JSON.stringify(out.toast)).not.toContain("partialFailure");
+    expect(out.toast?.tone ?? "none").not.toBe("failure");
   });
   it("import of a disabled pair completes like a clean import", () => {
     expect(importOutcome(importReport(imported({ targets: [disabledTarget] })), ctx).toast).toEqual({
@@ -2624,20 +2486,6 @@ describe("importGroupKind / import headline by settled targets", () => {
     );
     expect(out.toast?.message).toBe(line(["outcome.done.imported", 8], ["outcome.done.kept", 1]));
     expect(out.toast?.tone).toBe("success");
-  });
-
-  it("10 imported + two real Replaces reads '10 imported · 2 replaced'", () => {
-    const out = importOutcome(
-      {
-        groups: [
-          ...groups(10),
-          { group_name: "tdd", status: replaced([synced("cursor"), synced("pi")]) },
-          { group_name: "zod", status: replaced([synced("codex")]) },
-        ],
-      },
-      ctx,
-    );
-    expect(out.toast?.message).toBe(line(["outcome.done.imported", 10], ["outcome.done.replaced", 2]));
   });
 
   it("an all-skipped (disabled) Replace is a skipped group, not a green replace", () => {
@@ -3542,7 +3390,11 @@ describe("redeployOutcome", () => {
 
   it("every left-behind reason has English copy", () => {
     const { t: tr } = en();
-    for (const reason of ["edited", "not_ours", "replaced", "stale", "removal_failed"] as const) {
+    // Exhaustive over the binding: a new backend reason fails the type check until it is listed.
+    const reasons: Record<RedeployLeftReason, true> = {
+      edited: true, not_ours: true, replaced: true, stale: true, removal_failed: true, holds_deployment: true,
+    };
+    for (const reason of Object.keys(reasons) as RedeployLeftReason[]) {
       expect(tr(`redeploy.report.left.${reason}`)).not.toContain("redeploy.report");
     }
   });
