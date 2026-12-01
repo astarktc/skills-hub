@@ -5,7 +5,7 @@ commit that closes it (or that opens the effort/ticket which absorbs it — say 
 source pointer; re-verify it against the code before scheduling. Procedure and status vocabulary:
 `docs/agents/issue-tracker.md` § Lifecycle.
 
-Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#122**.
+Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#123**.
 
 Round 19 closed 2026-11-05 (`archive/round19/spec.md` § Closure — 2026-11-05); every line it carried was re-derived from
 the code that day (`archive/round19/closure/extract-{A..G}.md`).
@@ -69,6 +69,13 @@ code before scheduling.)
   keep `name` / `updated` / `added` / `issues` values). Source: 1.3.3 L4 review.
 - **#115 The bulk Enable confirmation shows a stale project count for a moment** after a Disable, until project
   placements reload (pre-existing; seen in 1.3.3 L4's fixture checks). Source: 1.3.3 L4 report.
+- **#122 Add by GitHub shorthand records the skill as a local source.** Typing `owner/repo` (seen with
+  `astarktc/agent-skills`) in the Add dialog's GitHub URL field installs the skill, and the stored source reads
+  **local**, not git, so it is not a repo-backed row (no Update from the remote) until the operator re-points it to the
+  full `https://github.com/owner/repo` URL. The shorthand is a documented input (`core/git_acquisition.rs` ~:640–654,
+  `looks_like_github_shorthand`), so either the stored `source_type` / `source_ref` should be the normalized GitHub
+  URL or the field should refuse the shorthand. Where the source kind is decided for this path is not traced.
+  Source: operator, 2026-11-30 (found while adding a skill on both Macs).
 - **#121 The skill file browser's reads are unfenced.** `list_skill_files` / `read_skill_file` take any
   `central_path` from the frontend (`commands/mod.rs:1547`, `:1568`), unlike the occupant reads that ticket 16 fenced
   to reported paths (`admit_occupant`). Admit only a recorded Library copy or an Explore preview clone. Source: round 20
