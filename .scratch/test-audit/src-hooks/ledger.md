@@ -402,19 +402,16 @@ Scope: 35 tests as run (10 + 12 + 7 + 6), 15 candidates (8 + 3 + 2 + 2). Read ag
 
 ## The cut as applied
 
-The cut follows the marks above except where a second reading at the point of editing kept a test. In tests as run:
-17 deleted, 1 merged into its keeper, 10 repaired; 456 before, 438 after. Declarations 387 → 373; scope test lines
-10,082 → 9,938.
+The cut follows the marks above except where a second reading at the point of editing kept a test, or the review
+below put one back. In tests as run: 12 deleted, 1 merged into its keeper, 10 repaired; 456 before, 443 after.
+Declarations 387 → 377; scope test lines 10,082 → 10,001. The first cut removed 17; five came back after the review.
 
 Deleted (keeper named in the row above):
 
 - `useSkillActions.test.ts`: L448 row 'detach'; L468 row 'syncToTargets (two)'; L487 "one skill's Disable / Enable /
-  Update never asks"; L583 "an Assign picker's answer assigns through the project world"; L850 rows 'local' and
-  'imported'.
-- `useStatusReporter.test.ts`: L143 (history bound), L160 (unread kinds), L506 (successToast function).
-- `useSettingsState.test.ts`: L1013 (Clean Now without the in-use clause).
-- `useSurfaceState.test.ts`: L85 (`#/settings` not addressed), L216 (Settings pane in dialog state).
-- `useListLens.test.ts`: L300 (on-screen order per view mode).
+  Update never asks"; L583 "an Assign picker's answer assigns through the project world"; L850 row 'local'.
+- `useStatusReporter.test.ts`: L143 (history bound), L160 (unread kinds).
+- `useSurfaceState.test.ts`: L85 (`#/settings` not addressed).
 - `useSharedDirConfirmation.test.ts`: L65, L128, L164, and the test-local `cancel` helper only they used.
 - `useSkillLibrary.test.ts`: L125, and the wrapper's `detailSkill` only it read.
 
@@ -436,6 +433,30 @@ Repaired, each seen failing with the behaviour broken by one hand-made change to
 
 The merge was seen failing too (the deferred run toast never shown). The `useToolCatalog` repair as the reader wrote it
 still passed its break: React had not rendered the failed `act` before the read. The test now flushes one `act` first.
+
+### Restored after the independent review
+
+A reviewer from a second model family (GPT-6 Astra) broke the production code where it judged a removal had lost a
+behaviour's only proof. Two breaks passed the whole cut suite (1,451 tests) though all three machine checks had passed:
+
+- R1 `useSkillActions.test.ts` L850 row 'imported': the door's call into `repointKind` replaced by a two-kind mapping
+  (`source_type === "local" ? "local" : "git"`) opens an imported skill on Git. `repointKind`'s own test does not see
+  the door stop calling it. The row is back.
+- R2 `useListLens.test.ts` L300: collapse handling narrowed to list mode (`viewMode === "list" ? groups : null`) leaves
+  a collapsed group's rows in a grid's keyboard and Delete-focus order. The only other collapsed-order test runs in list
+  mode. The test is back.
+
+Both breaks now fail the suite. The same pattern (the removed test was the only one sending its input class, a closed-set
+member or a mode the code ignores today, through the function under test) applied to the other removals, restored
+without a finding:
+
+- `useSettingsState.test.ts` L1013: the only Clean Now with nothing in use through the hook (a hook that skipped the
+  fold at `in_use: 0` passed the cut suite; it fails now).
+- `useStatusReporter.test.ts` L506: the only `successToast` function that answers a plain string.
+- `useSurfaceState.test.ts` L216: the only `updateDialog` of the Settings dialog.
+
+The three proof runs measured the first, smaller cut. Restoring tests only adds catches, coverage and red tests, so
+their zero-loss results hold for the final suite.
 
 ### Marked in the ledger and not applied
 

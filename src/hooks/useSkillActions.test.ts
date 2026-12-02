@@ -811,6 +811,8 @@ describe("one mutation at a time", () => {
 describe("Change source opens on the skill's kind", () => {
   it.each([
     ["git", undefined, "git"],
+    // An imported skill has no source: it opens on a folder.
+    ["imported", undefined, "local"],
     // The source_missing repair names its kind explicitly.
     ["git", "local", "local"],
   ] as const)("a %s skill (preselect %s) opens on %s", async (source_type, preselect, expected) => {

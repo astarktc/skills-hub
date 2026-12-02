@@ -481,6 +481,21 @@ describe("useStatusReporter runAction", () => {
     expect(toast.error).not.toHaveBeenCalled();
   });
 
+  it("a successToast function receives the body's value", async () => {
+    const { result } = renderHook(() => useStatusReporter(t));
+
+    await act(async () => {
+      await result.current.runAction(
+        { successToast: (count: number) => `removed ${count}` },
+        async () => 3,
+      );
+    });
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("removed 3", SUCCESS_OPTIONS),
+    );
+  });
+
   // A completion toast may carry a message (rendered as the toast's
   // description and kept on the history row) so multi-line explanations
   // are not collapsed into the title.

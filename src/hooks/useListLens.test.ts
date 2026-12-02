@@ -296,4 +296,26 @@ describe("useListLens view modes (ticket 24)", () => {
     window.localStorage.setItem("skills-viewMode", "masonry");
     expect(render().result.current.viewMode).toBe("list");
   });
+
+  it("walks the same on-screen order in every view mode, collapsed groups excluded", () => {
+    const { result } = render({ collapsePreference: collapsedSourcesPreference });
+    act(() => result.current.setGroupByRepo(true));
+    act(() => result.current.toggleCollapsed("solo/one"));
+    const orders = (["list", "auto-grid", "dense-grid"] as const).map((mode) => {
+      act(() => result.current.setViewMode(mode));
+      return result.current.onScreen.map((s) => s.name);
+    });
+    expect(orders).toEqual([
+      ["alpha", "gamma", "delta"],
+      ["alpha", "gamma", "delta"],
+      ["alpha", "gamma", "delta"],
+    ]);
+    // Delete's focus rule reads that order: removing gamma lands on delta,
+    // the next card in reading order, across the collapsed group.
+    const order = result.current.onScreen.map((s) => s.id);
+    expect(focusAfter({ verb: "delete", removed: true }, { skillId: "1", order, surface: "skills" })).toEqual({
+      kind: "row",
+      skillId: "4",
+    });
+  });
 });

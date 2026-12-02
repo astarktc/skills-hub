@@ -1026,6 +1026,21 @@ describe("useSettingsState Clean Now", () => {
     expect(result.current.reporter.pending).toBeNull();
   });
 
+  it("omits the in-use clause when nothing was in use", async () => {
+    const en = await english();
+    const backend = stubCleanBackend({ cleared: 1, in_use: 0 });
+    const { result } = renderClean(en);
+    await waitFor(() => expect(commandsCalled()).toContain("getSettings"));
+
+    await act(async () => {
+      const done = result.current.settings.handleClearGitCacheNow();
+      backend.finish();
+      await done;
+    });
+    const { toast } = await import("sonner");
+    expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Cleared 1 cached repo", expect.anything());
+  });
+
   it("is refused with the running action's reason while another action runs", async () => {
     const en = await english();
     stubCleanBackend({ cleared: 0, in_use: 0 });

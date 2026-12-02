@@ -207,6 +207,15 @@ describe("old Settings links (D37)", () => {
     expect(result.current.route).toEqual({ area: "projects", focused: { kind: "project", id: "p1" } });
     expect(window.location.hash).toBe("#/projects/p1");
   });
+
+  it("changes the pane in dialog state, never in the hash", () => {
+    const { result } = render();
+    act(() => result.current.openDialog({ kind: "settings", pane: "general" }));
+    act(() => result.current.updateDialog({ kind: "settings", pane: "harnesses" }));
+
+    expect(result.current.layer("settings")).toEqual({ kind: "settings", pane: "harnesses" });
+    expect(window.location.hash).toBe("#/skills");
+  });
 });
 
 describe("catalog reconciliation", () => {
