@@ -91,8 +91,8 @@ jobs:
           git diff --exit-code -- ../src/bindings
           test -z "$(git status --porcelain -- ../src/bindings)"
 
-  # The Rust suite on Windows: the only place the cfg(windows) code compiles
-  # and runs — the junction leg of the deploy fallback (symlink → junction →
+  # The Rust suite on Windows: the only place the cfg(windows) code runs (the
+  # local gate compiles and lints it, `npm run rust:clippy:windows`) — the junction leg of the deploy fallback (symlink → junction →
   # copy; non-elevated installs record `junction`), directory-link removal,
   # CREATE_NO_WINDOW. fmt and the bindings-drift guard stay on the Linux job.
   rust-windows:
