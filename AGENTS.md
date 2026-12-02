@@ -275,6 +275,13 @@ secrets, renewal and costs: `docs/macos-code-signing.md`.
   the primitives' `src/components/ui/*.test.tsx` render them to pin their role/ARIA/focus contract (names, states,
   focus in/out, layer stack, label association) and `focus-ring.test.tsx` resolves their classes against compiled
   Tailwind — never product surfaces, never pixels or copy.
+- **What a frontend test asserts** (the test-audit pilot, PR #28):
+  - A headline's tone and part order are tested once, at `headlineTone` and `compositeHeadline`; a fold's own test
+    asserts its counts.
+  - A case that differs from a neighbour only in an input the code does not branch on is not a new test; a new
+    input class is a row in the neighbour's table.
+  - Tests assert the key the code chose and the values it interpolates, not the catalog sentence; keys built from a
+    template or a map get one test that every key resolves.
 - **`commands/` is wiring only** (DTO conversion, error formatting); business logic goes in `core/`, which is
   independently testable. Async commands wrap sync work in `tauri::async_runtime::spawn_blocking`.
 - **Error wire contract** — commands return `Result<T, CommandError>` (`core/errors.rs`, beside `SignalError`),
