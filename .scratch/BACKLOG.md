@@ -5,7 +5,7 @@ commit that closes it (or that opens the effort/ticket which absorbs it — say 
 source pointer; re-verify it against the code before scheduling. Procedure and status vocabulary:
 `docs/agents/issue-tracker.md` § Lifecycle.
 
-Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#123**.
+Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#125**.
 
 Round 19 closed 2026-11-05 (`archive/round19/spec.md` § Closure — 2026-11-05); every line it carried was re-derived from
 the code that day (`archive/round19/closure/extract-{A..G}.md`).
@@ -69,6 +69,20 @@ code before scheduling.)
   keep `name` / `updated` / `added` / `issues` values). Source: 1.3.3 L4 review.
 - **#115 The bulk Enable confirmation shows a stale project count for a moment** after a Disable, until project
   placements reload (pre-existing; seen in 1.3.3 L4's fixture checks). Source: 1.3.3 L4 report.
+- **#124 Untested hook behaviours found by the `src/hooks` test audit.** None is a test the audit removed; each survived
+  every planted bug or no test sends its input. Saving a blank GitHub token draft (`useSettingsState.ts` ~:415 guard:
+  without it Save sends `""` and removes the stored token); `useExploreState.ts` re-check after the clone (~:145),
+  `isActive?.() ?? true`, `summary ?? null`; `useSyncOrchestration` announcing a new tool inside the selection under
+  scan-only, and its `settingsSettled` / `scanSelectedToolsOnly` initial values; `useHarnessSelection`'s `folder_key`
+  read (fixtures keep it equal to the key); the reporter's `toast.dismiss()` on opening the panel and View report while
+  the panel is open; `VERBS` lacks `detach` / `dismissHealth` rows, so their `RELOAD_ON_THROW` is unguarded. Also listed:
+  test-only exports (`useSharedDirConfirmation`'s `needsConfirmation` / `sharedLabels`, `newHarnessDeployTargets`,
+  `redeployPendingCount`, `redeployOfferSignature`; `setSuccessToastMessage` has no production caller outside the
+  reporter) and misleading test titles. Source: `test-audit/src-hooks/ledger.md` § "Found on the way" (PR #31).
+- **#123 `run("update", [])` may send `refreshManagedSkills([])`.** `useSkillActions.ts` ~:293 exempts `update` from the
+  empty-selection early return (`verb !== "update"`), apparently meant for `"all"`; an empty or stale id list then
+  refreshes with `[]`. Read only, not run; check what the backend does with `[]` first. Source: `src/hooks` test audit
+  reader (PR #31, `test-audit/src-hooks/ledger.md` § useSkillActions "Found on the way").
 - **#122 Add by GitHub shorthand records the skill as a local source.** Typing `owner/repo` (seen with
   `astarktc/agent-skills`) in the Add dialog's GitHub URL field installs the skill, and the stored source reads
   **local**, not git, so it is not a repo-backed row (no Update from the remote) until the operator re-points it to the
