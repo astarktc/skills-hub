@@ -400,3 +400,53 @@ Scope: 35 tests as run (10 + 12 + 7 + 6), 15 candidates (8 + 3 + 2 + 2). Read ag
 - **Misleading title:** useToolCatalog.test.ts L164's "keeps the last entries" was untestable as written. Repaired above.
 - **Test copy of App wiring:** useSharedDirConfirmation.test.ts's `cancel` helper (L32) copies App.tsx L812's `onCancel` verbatim. Nothing tests the real `onCancel`, which is consistent with the repo's no-component-tests rule.
 
+## The cut as applied
+
+The cut follows the marks above except where a second reading at the point of editing kept a test. In tests as run:
+17 deleted, 1 merged into its keeper, 10 repaired; 456 before, 438 after. Declarations 387 → 373; scope test lines
+10,082 → 9,938.
+
+Deleted (keeper named in the row above):
+
+- `useSkillActions.test.ts`: L448 row 'detach'; L468 row 'syncToTargets (two)'; L487 "one skill's Disable / Enable /
+  Update never asks"; L583 "an Assign picker's answer assigns through the project world"; L850 rows 'local' and
+  'imported'.
+- `useStatusReporter.test.ts`: L143 (history bound), L160 (unread kinds), L506 (successToast function).
+- `useSettingsState.test.ts`: L1013 (Clean Now without the in-use clause).
+- `useSurfaceState.test.ts`: L85 (`#/settings` not addressed), L216 (Settings pane in dialog state).
+- `useListLens.test.ts`: L300 (on-screen order per view mode).
+- `useSharedDirConfirmation.test.ts`: L65, L128, L164, and the test-local `cancel` helper only they used.
+- `useSkillLibrary.test.ts`: L125, and the wrapper's `detailSkill` only it read.
+
+Merged: `useSkillActions.test.ts` L684 into L620 (its `toast.success` once, and #101 in the keeper's name).
+
+Repaired, each seen failing with the behaviour broken by one hand-made change to the source, restored afterwards:
+
+| Test | What it could not catch before | Break that now fails it |
+|---|---|---|
+| `useSkillActions` L448 row 'assignToProject' | an unconfirmed Assign calling the project world | call `assignToProject` before opening the picker |
+| `useSkillActions` L468 rows 'disable (all)', 'update (all)' | `"all"` no longer counting as wide (the library had two skills) | `wide = skills.length > 1` |
+| `useStatusReporter` L45 | the one-shot success trigger never cleared (a repeated message never toasts again) | delete the microtask clear |
+| `useSyncOrchestration` L296 | "scan selected only" ignored (it ran with the option on) | `if (selectedTools)` in `filterRelevantNewlyInstalled` |
+| `useCandidatePick` L81 | Check all checking a visible unavailable candidate | drop the `unavailable === null` filter in `toggleAll` |
+| `useSettingsState` L226 | the settings load's own failure report (the resume check reported the same error) | empty the `getSettings` catch |
+| `useSettingsState` L258 | a write adopting the requested value instead of the backend's | `setGitCacheTtlSecs(update.value)` |
+| `useMediaQuery` L46 | the CSS `--breakpoint-shell` drifting from the JS query (it compared the constant with a copy) | `--breakpoint-shell: 80rem` in `theme.css` |
+| `useToolCatalog` L164 | a failed project read clearing the loaded entries (none were loaded) | `setProjectToolStatus(null)` before the read |
+
+The merge was seen failing too (the deferred run toast never shown). The `useToolCatalog` repair as the reader wrote it
+still passed its break: React had not rendered the failed `act` before the read. The test now flushes one `act` first.
+
+### Marked in the ledger and not applied
+
+Each is for the owner to overrule:
+
+- `useSyncOrchestration.test.ts` L578 (delete): kept. It is the plain case of `saveToolConfig` → effective targets; the
+  keepers are the `setHarnessSelected` path and the more involved echo-normalising save.
+- `useSyncOrchestration.test.ts` L1265 rows 'amp / kimi_cli before the v1→v2 migration' (delete): kept. The block is a
+  regression test named for round 20 t09 review finding 2 (protected). The reader is right that the hook receives the
+  same answers in the 'before' and 'after' rows: the difference lives only in the test's fake store.
+- `useStatusReporter.test.ts` L707 rows 'skill' and 'batch' (delete): kept. They list each member of the closed
+  `PendingSubject` union once, even though today's code treats them alike.
+- `useListLens.test.ts` L288 (merge into `src/lib/persistedPreference.test.ts` L145): not done. The keeper is outside
+  this audit's scope, and only scope tests are edited.
