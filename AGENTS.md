@@ -15,7 +15,7 @@ npm run lint             # ESLint
 npm run test             # vitest unit tests (hooks + pure folds + commandError; jsdom, mocked seams)
 npm run styles:check     # styling guard (ADR-0006 §6, scripts/check-styles.mjs): App.css stays deleted, no retired class, no new
                          #   stylesheets, prose.css scope, no raw colours in JSX
-npm run check            # lint + styles:check + test + build + rust:fmt:check + rust:clippy + rust:test
+npm run check            # lint + styles:check + test + build + rust:fmt:check + rust:clippy + rust:clippy:windows + rust:test
 npm run version:check    # verify the 5 version locations (3 manifests + 2 lockfiles) agree
 npm run version:set X.Y.Z   # bump all 5 version locations (never hand-edit)
 
@@ -49,9 +49,10 @@ npm run version:check && npm run check
 `npm run check` **omits the version gate** that CI enforces (`.github/workflows/ci.yml`), so run both.
 A version desync has shipped before (commit `f98bf9b`, "sync Cargo.toml version to 1.1.7").
 
-**`cfg(windows)` code compiles only in CI's `rust-windows` job**, never on a Mac. After changing a Rust signature,
-search its `cfg(windows)` callers and tests (`rg -n 'cfg\(windows\)' src-tauri/src`) and update them before pushing:
-a break there costs a whole CI cycle.
+**`npm run rust:clippy:windows` compiles and lints the `cfg(windows)` code and its tests on a Mac** (cargo-xwin;
+part of `npm run check`; about 2 s warm, 30 s in a fresh worktree; one-time machine setup is in
+`scripts/clippy-windows.mjs`). After changing a Rust signature, run it before pushing. It runs no test, so a
+Windows-only runtime difference (path separators, junctions) still shows first in CI's `rust-windows` job.
 
 ## Release
 
