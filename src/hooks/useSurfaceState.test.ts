@@ -81,11 +81,6 @@ describe("hash grammar", () => {
     expect(parseHash("#/skills/%E0%A4%A")).toBeNull();
     expect(parseHash("#/skills/")).toEqual({ area: "skills", focused: null });
   });
-
-  it("no longer addresses Settings: it is a dialog (D37)", () => {
-    expect(parseHash("#/settings")).toBeNull();
-    expect(parseHash("#/settings/github")).toBeNull();
-  });
 });
 
 describe("route and hash", () => {

@@ -2,6 +2,7 @@
 
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import themeCss from "../styles/theme.css?raw";
 import { SHELL_WIDE_QUERY, useMediaQuery } from "./useMediaQuery";
 
 function stubMatchMedia(initial: boolean) {
@@ -43,7 +44,9 @@ describe("useMediaQuery", () => {
     expect(media.listeners.size).toBe(0);
   });
 
-  it("is the shell breakpoint's 1200 px (75rem)", () => {
-    expect(SHELL_WIDE_QUERY).toBe("(min-width: 75rem)");
+  it("is the shell breakpoint the stylesheet's `shell:` utilities use", () => {
+    const breakpoint = /--breakpoint-shell:\s*([^;]+);/.exec(themeCss)?.[1];
+    expect(breakpoint).toBeDefined();
+    expect(SHELL_WIDE_QUERY).toBe(`(min-width: ${breakpoint})`);
   });
 });

@@ -294,7 +294,13 @@ describe("useSyncOrchestration target defaulting", () => {
   });
 
   it("surfaces newly installed tools when scanning is unrestricted", async () => {
-    stubBackend({ status: { newly_installed: ["goose"] } });
+    stubBackend({
+      config: {
+        global_selected_tools: ["cursor"],
+        scan_selected_tools_only: false,
+      },
+      status: { newly_installed: ["goose"] },
+    });
     const { result } = renderSync();
 
     await waitFor(() => expect(result.current.showNewToolsModal).toBe(true));

@@ -82,7 +82,7 @@ describe("useCandidatePick", () => {
     const { result } = render();
     act(() => result.current.open("ctx", LISTING));
     act(() => result.current.setQuery("a"));
-    // alpha, beta (description), gamma; broken hidden? "broken" has no "a".
+    // The query shows alpha, beta (by its description) and gamma; "broken" has no "a".
     act(() => result.current.toggleAll(false));
     expect(result.current.selected).toEqual({
       "skills/alpha": false,
@@ -94,6 +94,9 @@ describe("useCandidatePick", () => {
     act(() => result.current.toggleAll(true));
     act(() => result.current.setQuery(""));
     expect(result.current.picked.map((c) => c.name)).toEqual(["gamma"]);
+    // Everything visible, the unavailable one included: Check all skips it.
+    act(() => result.current.toggleAll(true));
+    expect(result.current.selected["skills/broken"]).toBe(false);
   });
 
   it("a new listing clears the search; reset forgets everything", () => {

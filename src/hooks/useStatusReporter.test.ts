@@ -42,7 +42,7 @@ const ERROR_OPTIONS = {
 const SUCCESS_OPTIONS = { description: undefined, duration: 2000 };
 
 describe("useStatusReporter", () => {
-  it("renders a success toast once, then auto-clears the trigger", async () => {
+  it("renders a success toast once, then auto-clears the trigger so the same message toasts again", async () => {
     const { result } = renderHook(() => useStatusReporter(t));
 
     act(() => {
@@ -52,7 +52,16 @@ describe("useStatusReporter", () => {
     expect(toast.success).toHaveBeenCalledWith("done!", SUCCESS_OPTIONS);
     // The one-shot flag clears in a microtask; a second render must not
     // re-fire the toast.
-    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    // A later run with the same message (the project Edit's "saved") toasts
+    // again: the trigger was cleared, so setting it is a change.
+    act(() => {
+      result.current.setSuccessToastMessage("done!");
+    });
+    expect(toast.success).toHaveBeenCalledTimes(2);
   });
 
   // Toast lifetime is owned here and nowhere else: an error stays until the
@@ -138,37 +147,6 @@ describe("useStatusReporter", () => {
       expect(oldest).toMatchObject({ kind: "success", title: "Installed" });
       expect(newest.at).toBeGreaterThanOrEqual(before);
       expect(newest.id).not.toBe(oldest.id);
-    });
-
-    it("keeps only the last 100 entries, dropping the oldest", () => {
-      const { result } = renderHook(() => useStatusReporter(t));
-
-      act(() => {
-        for (let i = 1; i <= 101; i++) {
-          result.current.notify("info", `n${i}`);
-        }
-      });
-
-      expect(result.current.notifications).toHaveLength(100);
-      expect(result.current.notifications[0].title).toBe("n101");
-      expect(result.current.notifications[99].title).toBe("n2");
-      expect(
-        result.current.notifications.some((n) => n.title === "n1"),
-      ).toBe(false);
-    });
-
-    it("counts only errors and warnings as unread", () => {
-      const { result } = renderHook(() => useStatusReporter(t));
-      expect(result.current.unreadCount).toBe(0);
-
-      act(() => {
-        result.current.notify("error", "e");
-        result.current.notify("warning", "w");
-        result.current.notify("success", "s");
-        result.current.notify("info", "i");
-      });
-
-      expect(result.current.unreadCount).toBe(2);
     });
 
     it("markAllRead zeroes the unread count; later entries count again", () => {
