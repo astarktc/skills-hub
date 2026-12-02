@@ -15,7 +15,6 @@ import type {
   SkillOutcomeKind,
   SkillProjectDto,
   SkillTargetDto,
-  ToolOption,
   UnlocatableState,
   UpdateSkip,
 } from "../components/skills/types";
@@ -535,57 +534,6 @@ export function unlocatableRepairs(
     return ["restore"];
   }
   return [];
-}
-
-/**
- * One tool chip on a skill card: a Tool the card must offer the operator,
- * with the target row of the folder serving it (if any) and whether
- * detection still sees the Tool.
- */
-export type SkillToolChip = {
-  id: string;
-  label: string;
-  /** The skill's Sync target row for this Tool, or null when not synced. */
-  target: SkillTargetDto | null;
-  /** False when detection no longer sees the Tool (an orphaned row). */
-  detected: boolean;
-};
-
-/**
- * Which tool chips a skill card renders: the union of the target rows the
- * skill actually has and the installed tools (the "not synced here yet"
- * affordance). Detection filters what is *offered*, never what the skill
- * already has — a row for an undetected Tool would otherwise be invisible
- * and unreachable. Installed tools keep their registry order; undetected
- * target-bearing tools follow. A row naming a Tool absent from `allTools`
- * still renders, labelled by its key.
- */
-export function skillToolChips(
-  targets: SkillTargetDto[],
-  installedTools: ToolOption[],
-  allTools: ToolOption[],
-): SkillToolChip[] {
-  // Rows are keyed by Deployment folder (`ToolOption.folder`).
-  const targetByFolder = new Map(targets.map((target) => [target.tool, target]));
-  const chips: SkillToolChip[] = installedTools.map((tool) => ({
-    id: tool.id,
-    label: tool.label,
-    target: targetByFolder.get(tool.folder) ?? null,
-    detected: true,
-  }));
-  const seen = new Set(installedTools.map((tool) => tool.folder));
-  const labelById = new Map(allTools.map((tool) => [tool.id, tool.label]));
-  for (const target of targets) {
-    if (seen.has(target.tool)) continue;
-    seen.add(target.tool);
-    chips.push({
-      id: target.tool,
-      label: labelById.get(target.tool) ?? target.tool,
-      target,
-      detected: false,
-    });
-  }
-  return chips;
 }
 
 /**
@@ -1357,14 +1305,18 @@ export const ROW_MARK_LABEL_KEY: Readonly<Record<HealthRowKind, string>> = {
 export type SkillScope = {
   /** Some global deployment is live (`deployAction` = deployed). */
   global: boolean;
-  /** The projects holding at least one live deployment (`isLiveTarget`), in the listing's order. */
+  /**
+   * The projects holding at least one live deployment (`isLiveTarget`), in the
+   * listing's order; none while the skill is disabled at skill grain, as for
+   * `global` (a copy an unfinished Disable left behind is the health row's).
+   */
   projects: { id: string; name: string }[];
 };
 
 export function skillScope(skill: Pick<SkillHealthFields, "disabled_at" | "targets" | "projects">): SkillScope {
   return {
     global: deployAction(skill).kind === "deployed",
-    projects: (skill.projects ?? [])
+    projects: (skill.disabled_at !== null ? [] : (skill.projects ?? []))
       .filter((project) => project.deployments.some(isLiveTarget))
       .map((project) => ({ id: project.project_id, name: project.project_name })),
   };

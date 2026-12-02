@@ -234,17 +234,31 @@ describe("pending subjects", () => {
   });
 });
 
+// The backend's command modules as text, so the set below is read off the
+// commands themselves rather than restated.
+const commandSources = import.meta.glob<string>("../../src-tauri/src/commands/*.rs", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+/** Every `#[tauri::command]` whose parameters take the shared cancel token, camel-cased. */
+function tokenTakingCommands(): string[] {
+  const names: string[] = [];
+  for (const source of Object.values(commandSources)) {
+    for (const match of source.matchAll(/#\[tauri::command\][\s\S]*?\bfn\s+(\w+)([^{]*)/g)) {
+      if (/State<'_,\s*Arc<CancelToken>>/.test(match[2])) {
+        names.push(match[1].replace(/_(\w)/g, (_, c: string) => c.toUpperCase()));
+      }
+    }
+  }
+  return names;
+}
+
 describe("the cancellable set (D20)", () => {
-  it("is exactly the token-taking commands plus the Add batch", () => {
-    expect([...CANCELLABLE_COMMANDS].sort()).toEqual(
-      [
-        "cloneExploreSkill",
-              "installSelection",
-        "previewRepointSource",
-        "refreshManagedSkills",
-        "repointSkillSource",
-        "updateManagedSkill",
-      ].sort(),
-    );
+  it("is exactly the commands that take the cancel token, except the one that fires it", () => {
+    const expected = tokenTakingCommands().filter((name) => name !== "cancelCurrentOperation");
+    expect(expected.length).toBeGreaterThan(0);
+    expect([...CANCELLABLE_COMMANDS].sort()).toEqual(expected.sort());
   });
 });

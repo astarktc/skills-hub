@@ -37,7 +37,6 @@ import {
   skillSourceLabel,
   sourceKind,
   toolLabel,
-  skillToolChips,
   unlocatableRepairs,
   visibleToolChoices,
   UNLOCATABLE_STATE_KEY,
@@ -557,88 +556,6 @@ describe("importedSourceLine", () => {
     const line = importedSourceLine({ imported_from_tool: null }, t);
     expect(line.tool).toBe("unknown");
     expect(line.importedFrom).toBe('provenance.importedFrom({"tool":"unknown"})');
-  });
-});
-
-describe("skillToolChips", () => {
-  const target = (tool: string): SkillTargetDto => ({
-    tool,
-    mode: "symlink",
-    status: "synced",
-    target_path: `/tools/${tool}/skill`,
-    synced_at: 1,
-    ...facts("synced", 1),
-  });
-  const allTools = [
-    { id: "claude_code", label: "Claude Code", folder: "claude_code" },
-    { id: "cursor", label: "Cursor", folder: "cursor" },
-    { id: "pi", label: "Pi", folder: "pi" },
-  ];
-  const installed = [
-    { id: "claude_code", label: "Claude Code", folder: "claude_code" },
-    { id: "pi", label: "Pi", folder: "pi" },
-  ];
-
-  it("renders a row-only tool as an undetected chip keeping its target", () => {
-    const chips = skillToolChips([target("cursor")], [], allTools);
-    expect(chips).toEqual([
-      {
-        id: "cursor",
-        label: "Cursor",
-        target: target("cursor"),
-        detected: false,
-      },
-    ]);
-  });
-
-  it("renders an installed-only tool as a detected chip with no target", () => {
-    const chips = skillToolChips([], installed, allTools);
-    expect(chips.map((c) => [c.id, c.detected, c.target])).toEqual([
-      ["claude_code", true, null],
-      ["pi", true, null],
-    ]);
-  });
-
-  it("renders a tool that is both installed and synced exactly once", () => {
-    const chips = skillToolChips([target("pi")], installed, allTools);
-    expect(chips).toHaveLength(2);
-    expect(chips[1]).toEqual({
-      id: "pi",
-      label: "Pi",
-      target: target("pi"),
-      detected: true,
-    });
-  });
-
-  it("renders nothing when the skill has no row and nothing is installed", () => {
-    expect(skillToolChips([], [], allTools)).toEqual([]);
-  });
-
-  it("labels a row whose tool the registry no longer knows by its key", () => {
-    const chips = skillToolChips([target("gone_tool")], [], allTools);
-    expect(chips[0].label).toBe("gone_tool");
-    expect(chips[0].detected).toBe(false);
-  });
-
-  it("keeps installed tools first, undetected rows after", () => {
-    const chips = skillToolChips(
-      [target("cursor"), target("claude_code")],
-      installed,
-      allTools,
-    );
-    expect(chips.map((c) => c.id)).toEqual(["claude_code", "pi", "cursor"]);
-  });
-
-  it("gives two tools sharing a Deployment folder that folder's one row", () => {
-    const shared = [
-      { id: "amp", label: "Amp", folder: "amp" },
-      { id: "kimi_cli", label: "Kimi Code", folder: "amp" },
-    ];
-    const chips = skillToolChips([target("amp")], shared, shared);
-    expect(chips.map((c) => [c.id, c.target?.tool])).toEqual([
-      ["amp", "amp"],
-      ["kimi_cli", "amp"],
-    ]);
   });
 });
 
@@ -1230,7 +1147,11 @@ describe("My Skills folds (ticket 11)", () => {
           disabled_at: 3,
           // An unfinished Disable: the folder still holds a deployed copy.
           targets: [{ ...row("cursor", "error"), disabled: true, deployed: true }],
-          projects: [{ project_id: "a", project_name: "api", deployments: [deployment("pi", "disabled")] }],
+          projects: [
+            { project_id: "a", project_name: "api", deployments: [deployment("pi", "disabled")] },
+            // The same unfinished Disable in a project: the copy is still on disk.
+            { project_id: "b", project_name: "blog", deployments: [{ ...deployment("pi", "error"), deployed: true }] },
+          ],
         }),
       ).toEqual({ global: false, projects: [] });
     });
