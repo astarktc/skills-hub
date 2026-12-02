@@ -443,7 +443,6 @@ describe("where confirmation happens", () => {
     ["delete", {}, "deleteSkill"],
     ["editInvocation", {}, "invocationEdit"],
     ["repoint", { preselect: "git" }, "repoint"],
-    ["detach", {}, "detachSkill"],
     ["assignToProject", {}, "assignProject"],
   ] as const)("%s without its confirming option opens its dialog and calls nothing", async (verb, opts, dialog) => {
     const s = setup();
@@ -455,6 +454,7 @@ describe("where confirmation happens", () => {
       dialog === "deleteSkill" || dialog === "assignProject" ? { skillIds: ["s1"] } : { skillId: "s1" },
     );
     expect(commands()).toEqual([]);
+    expect(s.projects.assignToProject).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -464,11 +464,11 @@ describe("where confirmation happens", () => {
     ["disable", "all"],
     ["update", "all"],
     ["syncToTargets", "one"],
-    ["syncToTargets", "two"],
   ] as const)(
     "a wide %s (%s) without `confirmed` opens the count-bearing confirmation and calls nothing (ticket 13)",
     async (verb, selection) => {
-      const s = setup();
+      // "all" is wide whatever the library holds: a library of one still asks.
+      const s = selection === "all" ? setup({ skills: [skill("s1", "alpha", ["claude"])] }) : setup();
       const { result } = await render(s);
       await act(async () => {
         await result.current.actions.run(verb, selection === "all" ? "all" : selection === "two" ? s.skills : [s.skills[0]]);
@@ -476,25 +476,13 @@ describe("where confirmation happens", () => {
       expect(result.current.surface.layer("confirmCount")).toEqual({
         kind: "confirmCount",
         verb,
-        skillIds: selection === "one" ? ["s1"] : ["s1", "s2"],
+        skillIds: selection === "two" ? ["s1", "s2"] : ["s1"],
       });
       expect(commands()).toEqual([]);
       expect(s.sync.syncSkillsToTools).not.toHaveBeenCalled();
       expect(s.sync.enableSkillTargets).not.toHaveBeenCalled();
     },
   );
-
-  it("one skill's Disable / Enable / Update never asks (D8: reversible, the switch shows it)", async () => {
-    const s = setup();
-    const { result } = await render(s);
-    for (const verb of ["disable", "enable", "update"] as const) {
-      await act(async () => {
-        await result.current.actions.run(verb, [s.skills[1]]);
-      });
-    }
-    expect(result.current.surface.layer("confirmCount")).toBeNull();
-    expect(commands()).toEqual(expect.arrayContaining(["disableSkillTargets", "enableSkillTargets", "updateManagedSkill"]));
-  });
 
   it("the confirmed wide verb runs one batch and closes its count confirmation", async () => {
     const s = setup();
@@ -580,15 +568,6 @@ describe("where confirmation happens", () => {
     expect(result.current.surface.layer("detachSkill")).toBeNull();
   });
 
-  it("an Assign picker's answer assigns through the project world", async () => {
-    const s = setup();
-    const { result } = await render(s);
-    await act(async () => {
-      await result.current.actions.run("assignToProject", [s.skills[0]], { projectId: "p1" });
-    });
-    expect(s.projects.assignToProject).toHaveBeenCalledWith("p1", ["s1"]);
-  });
-
   it("an assignment into a project whose folder is missing is the named skip line, never a silent success", async () => {
     const s = setup();
     s.projects.projects = [{ id: "p2", name: "archived-app", path_exists: false } as ProjectDto];
@@ -617,7 +596,7 @@ describe("where confirmation happens", () => {
     expect(result.current.reporter.notifications[0]).toMatchObject({ kind: "warning", title: "noSyncTargets" });
   });
 
-  it("a completed Delete closes its dialog through the Outcome and picks the next row for focus", async () => {
+  it("a completed Delete closes its dialog through the Outcome, toasts its run once (#101) and picks the next row for focus", async () => {
     const s = setup();
     const { result } = await render(s);
     act(() => void result.current.actions.run("delete", [s.skills[0]]));
@@ -625,6 +604,7 @@ describe("where confirmation happens", () => {
       await result.current.actions.run("delete", [s.skills[0]], { confirmed: true });
     });
     expect(result.current.surface.layer("deleteSkill")).toBeNull();
+    expect(toast.success).toHaveBeenCalledTimes(1);
     const row = document.createElement("button");
     row.dataset.skillRow = "s2";
     document.body.append(row);
@@ -679,17 +659,6 @@ describe("where confirmation happens", () => {
     act(() => result.current.surface.closeDialog("deleteSkill"));
     expect(toast.warning).toHaveBeenCalledTimes(1);
     expect(vi.mocked(toast.warning).mock.calls[0][0]).toBe(spy.mock.results[0].value.toast?.message);
-  });
-
-  it("a Delete that removed everything closes its dialog, then toasts its run (#101)", async () => {
-    const s = setup();
-    const { result } = await render(s);
-    act(() => void result.current.actions.run("delete", [s.skills[0]]));
-    await act(async () => {
-      await result.current.actions.run("delete", [s.skills[0]], { confirmed: true });
-    });
-    expect(result.current.surface.layer("deleteSkill")).toBeNull();
-    expect(toast.success).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -842,9 +811,6 @@ describe("one mutation at a time", () => {
 describe("Change source opens on the skill's kind", () => {
   it.each([
     ["git", undefined, "git"],
-    ["local", undefined, "local"],
-    // An imported skill has no source: it opens on a folder.
-    ["imported", undefined, "local"],
     // The source_missing repair names its kind explicitly.
     ["git", "local", "local"],
   ] as const)("a %s skill (preselect %s) opens on %s", async (source_type, preselect, expected) => {

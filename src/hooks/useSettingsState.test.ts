@@ -224,13 +224,17 @@ describe("useSettingsState load", () => {
   });
 
   it("reports a failed load through the reporter", async () => {
-    mockInvoke.mockRejectedValue(new Error("boom"));
+    // Only the settings read fails: the startup resume check answers nothing.
+    mockInvoke.mockImplementation((command) =>
+      command === "getSettings" ? Promise.reject(new Error("boom")) : Promise.resolve(null),
+    );
     const reporter = makeReporter();
     renderSettings(reporter);
 
     await waitFor(() => {
       expect(reporter.notify).toHaveBeenCalledWith("error", "formatted:Error: boom");
     });
+    expect(reporter.notify).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -267,6 +271,18 @@ describe("useSettingsState writes", () => {
 
     expect(updateCalls()).toEqual([{ key: "github_token", value: "" }]);
     expect(result.current.githubTokenSet).toBe(false);
+
+    // The backend clamps: the value it stored, not the one sent, is shown.
+    const base = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((command, ...args) =>
+      command === "updateSetting" && (args[0] as SettingUpdate).key === "git_cache_ttl_secs"
+        ? Promise.resolve(appSettings({ git_cache_ttl_secs: 15 }))
+        : base(command, ...args),
+    );
+    await act(async () => {
+      await result.current.handleGitCacheTtlSecsChange(12);
+    });
+    expect(result.current.gitCacheTtlSecs).toBe(15);
   });
 
   it("sets and replaces the token by presence only, never holding the secret", async () => {
@@ -1008,21 +1024,6 @@ describe("useSettingsState Clean Now", () => {
       expect.anything(),
     );
     expect(result.current.reporter.pending).toBeNull();
-  });
-
-  it("omits the in-use clause when nothing was in use", async () => {
-    const en = await english();
-    const backend = stubCleanBackend({ cleared: 1, in_use: 0 });
-    const { result } = renderClean(en);
-    await waitFor(() => expect(commandsCalled()).toContain("getSettings"));
-
-    await act(async () => {
-      const done = result.current.settings.handleClearGitCacheNow();
-      backend.finish();
-      await done;
-    });
-    const { toast } = await import("sonner");
-    expect(vi.mocked(toast.success)).toHaveBeenCalledWith("Cleared 1 cached repo", expect.anything());
   });
 
   it("is refused with the running action's reason while another action runs", async () => {

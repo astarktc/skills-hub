@@ -165,13 +165,19 @@ describe("useToolCatalog", () => {
     stubBackend();
     const { result } = renderHook(() => useToolCatalog({ t }));
     await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    await act(async () => {
+      await result.current.loadProjectToolStatus();
+    });
+    expect(result.current.projectToolStatus).toEqual(PROJECT);
     mockInvoke.mockRejectedValueOnce({ code: "OTHER", message: "boom" });
     await expect(
       act(async () => {
         await result.current.loadProjectToolStatus();
       }),
     ).rejects.toEqual({ code: "OTHER", message: "boom" });
-    expect(result.current.projectToolStatus).toBeNull();
+    // Let any state the failure set render before reading it.
+    await act(async () => {});
+    expect(result.current.projectToolStatus).toEqual(PROJECT);
   });
 
   it("a failed global load leaves an empty catalog, not an error", async () => {

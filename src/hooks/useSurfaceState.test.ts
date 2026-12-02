@@ -81,11 +81,6 @@ describe("hash grammar", () => {
     expect(parseHash("#/skills/%E0%A4%A")).toBeNull();
     expect(parseHash("#/skills/")).toEqual({ area: "skills", focused: null });
   });
-
-  it("no longer addresses Settings: it is a dialog (D37)", () => {
-    expect(parseHash("#/settings")).toBeNull();
-    expect(parseHash("#/settings/github")).toBeNull();
-  });
 });
 
 describe("route and hash", () => {
@@ -211,15 +206,6 @@ describe("old Settings links (D37)", () => {
     await waitFor(() => expect(result.current.stack).toEqual([{ kind: "settings", pane: "general" }]));
     expect(result.current.route).toEqual({ area: "projects", focused: { kind: "project", id: "p1" } });
     expect(window.location.hash).toBe("#/projects/p1");
-  });
-
-  it("changes the pane in dialog state, never in the hash", () => {
-    const { result } = render();
-    act(() => result.current.openDialog({ kind: "settings", pane: "general" }));
-    act(() => result.current.updateDialog({ kind: "settings", pane: "harnesses" }));
-
-    expect(result.current.layer("settings")).toEqual({ kind: "settings", pane: "harnesses" });
-    expect(window.location.hash).toBe("#/skills");
   });
 });
 

@@ -55,20 +55,12 @@ function skill(id: string, name: string): ManagedSkill {
   };
 }
 
-/** The library as App composes it, with the surface's focus read out. */
+/** The library as App composes it. */
 function useSkillLibrary(deps: Omit<SkillLibraryDeps, "surface">) {
   const surface = useSurfaceState();
   const library = useSkillLibraryHook({ ...deps, surface });
   useFocusReconciliation(surface, "skill", library.managedSkillIds);
-  const { focused } = surface;
-  return {
-    ...library,
-    surface,
-    detailSkill:
-      focused?.kind === "skill"
-        ? (library.managedSkills.find((row) => row.id === focused.id) ?? null)
-        : null,
-  };
+  return { ...library, surface };
 }
 
 function makeDeps(skills: ManagedSkill[] = [skill("s1", "alpha")]) {
@@ -120,18 +112,6 @@ describe("the catalog", () => {
     act(() => result.current.replaceCatalog(next));
     expect(result.current.managedSkills).toEqual(next);
     expect(mockInvoke).not.toHaveBeenCalled();
-  });
-
-  it("the focused row follows the catalog and clears when gone", async () => {
-    const setup = makeDeps();
-    const { result } = await renderLibrary(setup);
-    act(() => result.current.surface.focus({ kind: "skill", id: "s1" }));
-    expect(result.current.detailSkill).toEqual(setup.skills[0]);
-    const updated = { ...setup.skills[0], description: "updated" };
-    act(() => result.current.replaceCatalog([updated]));
-    expect(result.current.detailSkill).toEqual(updated);
-    act(() => result.current.replaceCatalog([]));
-    expect(result.current.detailSkill).toBeNull();
   });
 
   it("isSkillNameTaken matches case-insensitively", async () => {

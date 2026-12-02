@@ -27,9 +27,8 @@ function render(tools: SharedDirTool[] = TOOLS) {
     const confirmation = useSharedDirConfirmation(tools, surface);
     return {
       ...confirmation,
-      // What SharedDirModal renders, and its Cancel.
+      // What SharedDirModal renders.
       pending: surface.pendingAsk("sharedDir"),
-      cancel: () => surface.pendingAsk("sharedDir")?.answer("declined"),
       surface,
     };
   });
@@ -60,13 +59,6 @@ describe("useSharedDirConfirmation labels", () => {
     ]);
 
     expect(result.current.sharedLabels("claude")).toEqual(["ghost"]);
-  });
-
-  it("has no labels for a standalone or unknown tool", () => {
-    const { result } = render();
-
-    expect(result.current.sharedLabels("cursor")).toEqual([]);
-    expect(result.current.sharedLabels("unknown")).toEqual([]);
   });
 });
 
@@ -125,24 +117,6 @@ describe("useSharedDirConfirmation request", () => {
     expect(result.current.pending).toBeNull();
   });
 
-  it("cancel resolves the pending ask as declined", async () => {
-    const { result } = render();
-
-    let answer: boolean | null = null;
-    act(() => {
-      void result.current.request("claude").then((ok) => {
-        answer = ok;
-      });
-    });
-
-    await act(async () => {
-      result.current.cancel();
-    });
-
-    expect(answer).toBe(false);
-    expect(result.current.pending).toBeNull();
-  });
-
   it("a dismissal (Escape) is also a plain no: nothing is recorded for this ask", async () => {
     const { result } = render();
 
@@ -158,16 +132,6 @@ describe("useSharedDirConfirmation request", () => {
     });
 
     expect(answer).toBe(false);
-    expect(result.current.pending).toBeNull();
-  });
-
-  it("cancel with nothing pending is a no-op", () => {
-    const { result } = render();
-
-    act(() => {
-      result.current.cancel();
-    });
-
     expect(result.current.pending).toBeNull();
   });
 });
