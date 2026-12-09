@@ -112,5 +112,5 @@ previews "would move N" and runs as one redeploy action with a report.
   for the launch check's migration on that day:
   - Work Mac: Pi, Claude Code, Codex, `.agents` and Antigravity hold the same 46 global skills each, so Pi and Codex
     see every skill twice.
-  - MBP: Pi, Claude Code, Codex and Antigravity hold 35 each; `.agents` holds 11 of them.
+  - MBP: Pi, Claude Code and Codex hold 35 each, Antigravity the same set minus `genmedia`; `.agents` holds 11 of them.
   - Antigravity reads `.agents` at project scope only. Its global folder stays its own card (`~/.gemini/config/skills`).
