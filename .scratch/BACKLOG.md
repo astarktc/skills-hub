@@ -5,7 +5,7 @@ commit that closes it (or that opens the effort/ticket which absorbs it — say 
 source pointer; re-verify it against the code before scheduling. Procedure and status vocabulary:
 `docs/agents/issue-tracker.md` § Lifecycle.
 
-Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#125**.
+Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#129**.
 
 Round 19 closed 2026-11-05 (`archive/round19/spec.md` § Closure — 2026-11-05); every line it carried was re-derived from
 the code that day (`archive/round19/closure/extract-{A..G}.md`).
@@ -45,6 +45,29 @@ were seeded 2026-09-24 from the upstream/field survey in `docs/design-inputs/` �
 code before scheduling.)
 
 ## Later — real, not urgent
+
+- **#125 A newly detected harness has no "deploy like the others" path.** Operator, 2026-12-09, work Mac: turning on
+  Antigravity and deploying to it deployed the whole library globally (114 skills: the 46 already global on Pi, Claude
+  Code, Codex and `.agents`, plus 17 skills assigned only to projects and 51 assigned nowhere). Wanted: a new Tool takes
+  the deployment pattern of an existing one (pick a reference Tool, or "match the global set"), and a project-only or
+  unassigned skill is never offered as a global deploy by default. State then: `skill_targets` antigravity 63 synced;
+  QM-485 has the operator side. Re-verify against the Sync-to-Tools pick and onboarding of a newly detected Tool.
+- **#126 Bulk Disable is skill-grain only, and Enable resurrects every disabled pair.** `BulkRail.tsx:73` runs
+  `disable` over the selection with `disableCounts(selected, null)` (null = whole skill): it removes every global target
+  and every project assignment and sets `skills.disabled_at`, so "take these off Antigravity" from My Skills took them
+  off everywhere (operator, 2026-12-09: 49 skills disabled that day on the work Mac). The only pair-grain path is per
+  skill. Enable then re-syncs every `disabled` row of the skill (`skill_disable.rs` `take_disabled`, module doc :60),
+  so there is no UI route back to "enabled, not on Tool X" short of Enable plus a pair Disable per skill. Wanted: a
+  bulk pair-grain off ("Disable on <Tool>…") and an Enable that can leave chosen pairs off.
+- **#127 Detect Antigravity when it runs only as T3 Code's managed runtime** (QM-486). The adapter's `detect_dirs` are
+  `~/.gemini/antigravity` and `~/.gemini/antigravity-cli` (`tool_adapters/mod.rs:504`); T3 runs `agy` with a private
+  home under `~/.t3/userdata/providers/antigravity/<id>/`, so both Macs carry an empty hand-made `~/.gemini/antigravity-cli`
+  marker. Add T3's managed runtime as a signal (check Windows and a T3 host with no Antigravity instance first), then
+  remove the markers. Also: under T3, Antigravity does not load a project's `.agents/skills` (QM-479), which the
+  adapter's read facts say it does (verified outside T3); worth a note in the adapter once the cause is known.
+- **#128 A running app may not notice a newly created detect dir.** Work Mac, 2026-12-09: the app, running since
+  2026-11-19, reported Antigravity not detected although its marker dir existed since 2026-12-08; a restart fixed it.
+  Re-verify first (does the Tools pane or Refresh re-detect?); if not, detection should re-run on focus or Refresh.
 
 - **#93 A filter can hide selected skills, and every bulk verb still acts on them.** `BulkRail.tsx:51` shows only the
   total; each verb runs over the whole selection (`:60–73`), Remove included (its confirmation names the first 6,
