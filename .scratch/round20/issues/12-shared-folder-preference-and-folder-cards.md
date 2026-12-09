@@ -107,3 +107,10 @@ previews "would move N" and runs as one redeploy action with a report.
 - 2026-11-07 (orchestrator): carried over from the 1.3.5 final review, Sol finding 101. A launch offer for work that
   exists only in the journal gets its own title and body: "Finish an interrupted move?", saying that the skill has
   already moved and an old copy needs a decision. It never shows an empty harness clause.
+- 2026-12-09 (QM thread): the operator re-confirmed the direction. He would keep `~/.agents/skills` and drop the Pi and
+  Codex own folders, with each harness grouped under the shared folder it reads and deployed in one click. Live state
+  for the launch check's migration on that day:
+  - Work Mac: Pi, Claude Code, Codex, `.agents` and Antigravity hold the same 46 global skills each, so Pi and Codex
+    see every skill twice.
+  - MBP: Pi, Claude Code, Codex and Antigravity hold 35 each; `.agents` holds 11 of them.
+  - Antigravity reads `.agents` at project scope only. Its global folder stays its own card (`~/.gemini/config/skills`).
