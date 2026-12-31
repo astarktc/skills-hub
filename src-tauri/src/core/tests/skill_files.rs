@@ -22,6 +22,7 @@ fn an_occupants_files_are_compared_with_the_skill() {
         &[
             ("SKILL.md", "theirs"),
             ("notes.md", "same"),
+            ("notes..md", "same"),
             ("extra.txt", "x"),
         ],
     );
@@ -30,6 +31,7 @@ fn an_occupants_files_are_compared_with_the_skill() {
         &[
             ("SKILL.md", "ours"),
             ("notes.md", "same"),
+            ("notes..md", "same"),
             ("scripts/run.sh", "echo"),
         ],
     );
@@ -46,6 +48,7 @@ fn an_occupants_files_are_compared_with_the_skill() {
         vec![
             ("SKILL.md", FileComparison::Changed),
             ("extra.txt", FileComparison::OnlyHere),
+            ("notes..md", FileComparison::Same),
             ("notes.md", FileComparison::Same),
             ("scripts/run.sh", FileComparison::OnlyInSkill),
         ]

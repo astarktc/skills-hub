@@ -189,9 +189,9 @@ const OCCUPANT_FILES_MAX: usize = 500;
 /// skill's files the occupant lacks. Read-only, through the same listing as
 /// the file browser (links inside are never followed).
 ///
-/// Whether the **skill** has a listed file is probed the way
-/// [`read_occupant_file`] reads it, so the mark and the open file agree (a
-/// file the skill holds as a link inside itself is there in both).
+/// A listed file the skill's own listing lacks is probed there too: a file
+/// the skill holds as a link inside itself is one [`read_occupant_file`]
+/// reads, so the mark compares it as well.
 ///
 /// The occupant's listing is bounded; whether it has each of the skill's
 /// files is probed directly (under [`read_file`]'s containment rule), so a
@@ -217,7 +217,9 @@ pub fn list_occupant_files(occupant: &Path, skill: Option<&Path>) -> Result<Occu
         .map(|file| OccupantFileEntry {
             path: file.path.clone(),
             size: file.size,
-            compared: if skill.is_some_and(|skill| contained_file(skill, &file.path).is_some()) {
+            compared: if ours.iter().any(|mine| mine.path == file.path)
+                || skill.is_some_and(|skill| contained_file(skill, &file.path).is_some())
+            {
                 compare(&file.path)
             } else {
                 FileComparison::OnlyHere
