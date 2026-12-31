@@ -561,12 +561,12 @@ pub struct RedeployLaunchCheck {
     pub preview: RedeployPreview,
 }
 
-/// Redeploy: move every global Deployment placement says belongs somewhere
-/// else — deploy first, switch the rows with a journal, remove only what is
+/// Redeploy: move every Deployment, global or in a project, placement says
+/// belongs somewhere else — deploy first, switch the rows with a journal, remove only what is
 /// provably ours — answering the one ask's `answers` from an earlier run of
-/// the same operator action. Answers the report, the catalog read after it
-/// and the preview of what is still pending; streams progress. Not
-/// cancellable.
+/// the same operator action. Answers one report over both scopes, the catalog
+/// read after it and the preview of what is still pending; the project world
+/// re-reads its own views. Streams progress. Not cancellable.
 #[tauri::command]
 #[specta::specta]
 pub async fn redeploy_deployments(

@@ -637,6 +637,14 @@ pub(crate) fn overwrite_library_move_journal(store: &SkillStore, raw: &str) -> R
     store.set_setting(keys::LIBRARY_MOVE_JOURNAL, raw)
 }
 
+/// Test seam: the stored folder selection as an earlier version left it.
+#[cfg(test)]
+pub(crate) fn overwrite_folder_selection(store: &SkillStore, raw: &str) {
+    store
+        .set_setting(keys::GLOBAL_SELECTED_FOLDERS, raw)
+        .expect("store the selection");
+}
+
 // ---------------------------------------------------------------------------
 // Internal persisted state that is not a user setting (still keyed here so
 // key naming lives in one place).
@@ -788,6 +796,29 @@ fn current_keys(keys: &[String]) -> Vec<String> {
         }
     }
     current
+}
+
+/// The redeploy's part in the saved selection (`core::redeploy`): rewrite every
+/// retired key the folder row still holds as the harness it became, answering
+/// each `(from, to)`. Reading already treats them so ([`read_folder_selection`]);
+/// this ends it. An unconfigured or unreadable selection is left alone.
+pub(crate) fn rekey_folder_selection(store: &SkillStore) -> Result<Vec<(String, String)>> {
+    let key = keys::GLOBAL_SELECTED_FOLDERS;
+    let Some(raw) = store.get_setting(key)? else {
+        return Ok(Vec::new());
+    };
+    let StoredSelection::Configured(stored) = parse_selection_row(key, &raw) else {
+        return Ok(Vec::new());
+    };
+    let rekeyed: Vec<(String, String)> = stored
+        .iter()
+        .map(|from| (from.clone(), current_key(from).to_string()))
+        .filter(|(from, to)| from != to)
+        .collect();
+    if !rekeyed.is_empty() {
+        write_str(store, key, &serde_json::to_string(&current_keys(&stored))?)?;
+    }
+    Ok(rekeyed)
 }
 
 /// Whether `key` is a global Deployment folder key: a folder serving some

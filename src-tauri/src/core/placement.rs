@@ -69,13 +69,6 @@ pub enum PlacementScope<'a> {
     /// Under the operator's host roots.
     Global(&'a HostRoots),
     /// Under one project's root folder.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the project folder cards and overrides read it (tickets 13, 15)"
-        )
-    )]
     Project(&'a Path),
 }
 
@@ -650,6 +643,70 @@ fn global_dir_readers(
     keys
 }
 
+/// The detected harnesses that read the project folder `dir` of `project_root`
+/// by default: the project counterpart of [`readers_of_global_dir`]. A project
+/// has no `also_reads`, so a harness is known to read its own project dir and
+/// the two shared folders its facts say it does. A folder no row deploys to now
+/// (a corrected one) has no **known** readers, which is not to say nobody reads
+/// it (Goose still reads `.goose/skills`): a report says so, never "nobody".
+pub fn readers_of_project_dir(
+    project_root: &Path,
+    installed: &InstalledSet,
+    dir: &Path,
+) -> Vec<&'static str> {
+    project_dir_readers(project_root, installed, dir)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// Those of [`readers_of_project_dir`] for `left` proven to show a skill twice
+/// when another copy is in `serving` ([`duplicate_readers_of_global_dirs`]).
+pub fn duplicate_readers_of_project_dirs(
+    project_root: &Path,
+    installed: &InstalledSet,
+    left: &Path,
+    serving: &Path,
+) -> Vec<&'static str> {
+    let serving = readers_of_project_dir(project_root, installed, serving);
+    project_dir_readers(project_root, installed, left)
+        .into_iter()
+        .filter(|(key, duplicates)| duplicates.lists_every_copy() && serving.contains(key))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// [`readers_of_project_dir`], each with what it does with a duplicate.
+fn project_dir_readers(
+    project_root: &Path,
+    installed: &InstalledSet,
+    dir: &Path,
+) -> Vec<(&'static str, DuplicateBehaviour)> {
+    let rows = scope_rows(ScopeKind::Project);
+    let Some(entry) = rows
+        .iter()
+        .copied()
+        .find(|a| project_skills_dir_in(project_root, a).as_deref() == Some(dir))
+    else {
+        return Vec::new();
+    };
+    let reads = |facts: &ReadFacts, own: &ToolAdapter| {
+        own.project_skills_dir == entry.project_skills_dir
+            || reads_folder(ScopeKind::Project, facts, entry, own)
+    };
+    let adapters = rows
+        .iter()
+        .filter(|a| installed.contains(a.key()) && reads(&a.reads, a))
+        .map(|a| (a.key(), a.reads.duplicates));
+    let reader_only = reader_only_harnesses().into_iter().filter(|r| {
+        installed.contains(r.key)
+            && adapter_by_key(r.group.entry_id().as_key()).is_some_and(|own| reads(&r.reads, own))
+    });
+    adapters
+        .chain(reader_only.map(|r| (r.key, r.reads.duplicates)))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Folder rows and legacy rows — the one rule mutations read
 // ---------------------------------------------------------------------------
@@ -686,7 +743,9 @@ pub fn folder_reachable(scope: ScopeKind, folder: &str, installed: &InstalledSet
 
 /// Whether the stored row keyed `key` is reachable for a mutation at
 /// `scope`: a folder row through its folder ([`folder_reachable`]), a legacy
-/// row through its own harness — exactly as before rows were per folder.
+/// row through its own harness — exactly as before rows were per folder. Only
+/// the redeploy asks it at project scope: a project mutation is the operator's
+/// word on a named project and never gated on a harness being here.
 pub fn row_reachable(scope: ScopeKind, key: &str, installed: &InstalledSet) -> bool {
     if is_folder_row(scope, key) {
         folder_reachable(scope, key, installed)

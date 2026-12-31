@@ -236,6 +236,37 @@ pub(crate) fn folder_assignments(
         .collect())
 }
 
+/// Where `skill`'s Deployment of the project folder `folder` still is, when
+/// every row describing that folder records an artifact on disk outside it: a
+/// project dir was corrected and the redeploy has not moved it yet. `None`
+/// when some row is at the folder, or records nothing that is there.
+fn unmoved_deployment(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    skill: &SkillRecord,
+    folder: &str,
+) -> Result<Option<PathBuf>> {
+    let root = Path::new(&project.path);
+    let Some(dir) = deploy_adapter(folder)
+        .ok()
+        .and_then(|adapter| tool_adapters::project_skills_dir_in(root, adapter))
+    else {
+        return Ok(None);
+    };
+    let mut unmoved = None;
+    for row in folder_assignments(store, &project.id, &skill.id, folder)? {
+        let Ok(Some(at)) = resolve_assignment_artifact(root, &row, || Ok(Some(skill.name.clone())))
+        else {
+            return Ok(None);
+        };
+        if !row.owns_artifact() || at.parent() == Some(&dir) || at.symlink_metadata().is_err() {
+            return Ok(None);
+        }
+        unmoved.get_or_insert(at);
+    }
+    Ok(unmoved)
+}
+
 /// The registry entry that deploys into the project folder a row keyed
 /// `tool_key` describes: placement's capability entry for that folder
 /// (`placement::capability_entry` — the folder's mode, never a pre-1.4.0
@@ -447,6 +478,11 @@ pub enum ProjectSyncSkip {
     /// assignment of a disabled skill is recorded `Disabled`, not synced) —
     /// see **Disabled** in `CONTEXT.md`. Only Enable re-materialises it.
     Disabled,
+    /// Assign only: the folder's one Deployment of this skill is still at
+    /// `path`, a project folder its harness no longer uses. Moving it is the
+    /// redeploy's (`core::redeploy`), as `REDEPLOY_PENDING` says of a global
+    /// one: a second copy is never written beside it.
+    RedeployPending { path: String },
 }
 
 #[derive(Clone, Debug, Default, serde::Serialize, specta::Type)]
@@ -461,14 +497,14 @@ pub struct ProjectSyncReport {
 }
 
 /// A project a sync did not enter.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 pub struct ProjectSkipped {
     pub project_id: String,
     pub reason: ProjectSkipReason,
 }
 
 /// Why a project sync left a whole project alone.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, specta::Type)]
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum ProjectSkipReason {
     /// The project's folder is not there (moved, deleted, an unmounted
@@ -562,8 +598,10 @@ impl std::fmt::Display for ProjectSyncReport {
 // ---------------------------------------------------------------------------
 
 /// Deterministic engine: for each tool key in caller order, skip tools the
-/// skill is already assigned to (`AlreadyAssigned`, or `Skipped { Disabled }`
-/// for a disabled row or any row of a skill disabled at skill grain), otherwise assign and sync — or, for a skill
+/// skill is already assigned to (`AlreadyAssigned`, `Skipped { Disabled }`
+/// for a disabled row or any row of a skill disabled at skill grain, or
+/// `Skipped { RedeployPending }` for a Deployment still in the folder's former
+/// place, [`unmoved_deployment`]), otherwise assign and sync — or, for a skill
 /// disabled at skill grain, record the assignment `Disabled` without syncing
 /// it (the operator's intent survives; Enable materialises it).
 ///
@@ -622,7 +660,14 @@ pub(crate) fn assign_skill_to_tools(
             ),
             Some(existing) => (
                 Some(existing.row.id),
-                ProjectSyncOutcomeStatus::AlreadyAssigned,
+                match unmoved_deployment(store, project, skill, tool_key)? {
+                    Some(at) => ProjectSyncOutcomeStatus::Skipped {
+                        reason: ProjectSyncSkip::RedeployPending {
+                            path: at.to_string_lossy().into_owned(),
+                        },
+                    },
+                    None => ProjectSyncOutcomeStatus::AlreadyAssigned,
+                },
             ),
             None if skill_disabled => match deploy_adapter(tool_key).and_then(|adapter| {
                 resolve_project_sync_target(Path::new(&project.path), adapter, &skill.name)

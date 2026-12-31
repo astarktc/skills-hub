@@ -4031,3 +4031,87 @@ fn a_recorded_place_outside_the_harness_project_folders_is_never_removed() {
         "the row is kept (ADR-0002)"
     );
 }
+
+/// Goose's project folder is the AGENTS group's now, and its unmoved row
+/// still serves it from `.goose/skills`: a bulk assign to the project's
+/// `.agents/skills` is told to move it first. "Already assigned" would claim
+/// the skill is where the group reads, and a second row would be a duplicate
+/// the redeploy has to collapse. An unticked group entry takes its own rows
+/// with it, whatever absorbed harness the project still has stored.
+#[test]
+fn a_folder_whose_only_row_has_not_moved_is_pending_not_assigned() {
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    let central = central_repo_of(&store);
+    let (kilo_place, _) = unmoved_kilo_row(&store, &project, &skill);
+    let old = project_dir.join(".goose/skills/alpha");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::rename(&kilo_place, &old).unwrap();
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE project_skill_assignments SET tool = 'goose', target_path = ?1",
+            [old.to_string_lossy()],
+        )
+        .unwrap();
+    add_tools(&store, &project, &["goose", "agents_skills"]);
+
+    let report =
+        project_sync::assign_skill_to_project_tools(&store, &central, &project.id, &skill.id, 2000)
+            .unwrap();
+
+    assert_eq!(report.items.len(), 1, "one folder: {report}");
+    assert!(
+        matches!(
+            &report.items[0].status,
+            ProjectSyncOutcomeStatus::Skipped {
+                reason: project_sync::ProjectSyncSkip::RedeployPending { path }
+            } if Path::new(path) == old
+        ),
+        "{report}"
+    );
+    assert!(!present(&project_dir.join(".agents/skills/alpha")));
+
+    // The group's own row, beside Goose's.
+    let ours = project_dir.join(".agents/skills/alpha");
+    our_link(&skill, &ours);
+    let goose = row_of(&store, &project, &skill, "goose").unwrap();
+    store
+        .add_project_skill_assignment(&crate::core::skill_store::ProjectSkillAssignmentRecord {
+            id: "pa-group".to_string(),
+            tool: "agents_skills".to_string(),
+            target_path: Some(ours.to_string_lossy().into_owned()),
+            ..goose
+        })
+        .unwrap();
+    let report =
+        project_sync::assign_skill_to_project_tools(&store, &central, &project.id, &skill.id, 2000)
+            .unwrap();
+    assert!(
+        matches!(
+            report.items[0].status,
+            ProjectSyncOutcomeStatus::AlreadyAssigned
+        ),
+        "{report}"
+    );
+
+    crate::core::project_ops::configure_project_tools(
+        &store,
+        &central,
+        &project.id,
+        &keys(&["goose"]),
+        None,
+    )
+    .unwrap();
+    assert!(!present(&ours), "the unticked entry's Deployment goes");
+    assert!(present(&old), "Goose's own stays until it moves");
+}

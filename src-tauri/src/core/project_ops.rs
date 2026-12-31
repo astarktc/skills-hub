@@ -325,10 +325,14 @@ pub(crate) fn configure_project_tools_unlocked(
         // its own legacy rows always, as before rows were per folder; the
         // folder's rows only when no kept harness still serves the folder
         // (Trae and Trae CN share `.trae/skills`, keyed `trae`).
+        // A kept key the project catalog lists no more (a harness absorbed
+        // into the group since, a retired one) serves only its own legacy
+        // rows until the redeploy re-keys it: it holds no folder.
         let folder = project_sync::project_folder(&record.tool);
-        let served = tools
-            .iter()
-            .any(|kept| project_sync::project_folder(kept) == folder);
+        let served = tools.iter().any(|kept| {
+            tool_adapters::project_entry_key(kept) == kept
+                && project_sync::project_folder(kept) == folder
+        });
         let mut row_keys: Vec<String> = Vec::new();
         if !(served && placement::is_folder_row(ScopeKind::Project, &record.tool)) {
             row_keys.push(record.tool.clone());

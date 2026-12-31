@@ -1314,7 +1314,6 @@ fn unsync_skill_from_tool_with_an_installed_group_still_fans_out_across_the_grou
 // ---------------------------------------------------------------------------
 
 /// A central skill with a nested file, so "intact" covers more than one level.
-#[cfg(unix)]
 fn central_skill_with_nested(base: &Path, name: &str) -> PathBuf {
     let dir = make_skill_dir(&base.join("central"), name);
     fs::create_dir_all(dir.join("nested")).unwrap();

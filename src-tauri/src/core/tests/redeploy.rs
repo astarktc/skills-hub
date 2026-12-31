@@ -28,15 +28,15 @@ use crate::core::redeploy::{
     finish_journal, preview, recorders, redeploy, redeploy_unlocked, take_finished_journal,
     test_seams, EditedCopy, EditedCopyDecision, JournalStatus, Recorders, RedeployAnswer,
     RedeployCause, RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip,
-    RedeployStatus,
+    RedeployStatus, Row,
 };
 use crate::core::removal_fence::{central_repo_of, EntryId};
 use crate::core::shown_copies;
-use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
+use crate::core::skill_store::{RowTable, SkillRecord, SkillStore, SkillTargetRecord};
 use crate::core::sync_status::{SyncMode, SyncStatus};
 use crate::core::tool_adapters::{adapter_by_key, mark_installed_in};
 
-const NOW: i64 = 5000;
+pub(super) const NOW: i64 = 5000;
 
 macro_rules! skipped {
     ($status:expr, $reason:pat) => {
@@ -44,29 +44,29 @@ macro_rules! skipped {
     };
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     _dir: tempfile::TempDir,
-    roots: HostRoots,
-    store: SkillStore,
-    central: PathBuf,
+    pub(super) roots: HostRoots,
+    pub(super) store: SkillStore,
+    pub(super) central: PathBuf,
 }
 
 impl Fixture {
-    fn home(&self) -> &Path {
+    pub(super) fn home(&self) -> &Path {
         &self.roots.home
     }
-    fn at(&self, rel: &str) -> PathBuf {
+    pub(super) fn at(&self, rel: &str) -> PathBuf {
         let mut path = self.home().to_path_buf();
         path.extend(rel.split('/'));
         path
     }
-    fn central_dir(&self) -> PathBuf {
+    pub(super) fn central_dir(&self) -> PathBuf {
         central_repo_of(&self.store)
     }
-    fn install(&self, key: &str) {
+    pub(super) fn install(&self, key: &str) {
         mark_installed_in(&self.roots, adapter_by_key(key).expect("adapter"));
     }
-    fn run(&self, answers: &[RedeployAnswer]) -> RedeployReport {
+    pub(super) fn run(&self, answers: &[RedeployAnswer]) -> RedeployReport {
         redeploy(
             &self.store,
             &self.roots,
@@ -77,17 +77,24 @@ impl Fixture {
         )
         .expect("redeploy runs")
     }
-    fn preview(&self) -> RedeployPreview {
+    pub(super) fn preview(&self) -> RedeployPreview {
         preview(&self.store, &self.roots, &PlacementSettings::default()).expect("preview")
     }
-    fn rows(&self) -> Vec<SkillTargetRecord> {
+    pub(super) fn rows(&self) -> Vec<SkillTargetRecord> {
         self.store.list_skill_targets("alpha").expect("rows")
     }
-    fn row(&self, tool: &str) -> Option<SkillTargetRecord> {
+    pub(super) fn row(&self, tool: &str) -> Option<SkillTargetRecord> {
         self.store.get_skill_target("alpha", tool).expect("row")
     }
     /// Seed a global row of `alpha` for `tool` at `path`.
-    fn seed(&self, tool: &str, path: &Path, mode: SyncMode, status: SyncStatus, claim: bool) {
+    pub(super) fn seed(
+        &self,
+        tool: &str,
+        path: &Path,
+        mode: SyncMode,
+        status: SyncStatus,
+        claim: bool,
+    ) {
         let content_hash = (mode == SyncMode::Copy && claim)
             .then(|| content_identity::read(Source::Directory(&self.central)))
             .flatten();
@@ -107,14 +114,14 @@ impl Fixture {
     }
     /// A live link row of `tool` at `rel`, with its link into the Library.
     #[cfg(unix)]
-    fn link_row(&self, tool: &str, rel: &str) -> PathBuf {
+    pub(super) fn link_row(&self, tool: &str, rel: &str) -> PathBuf {
         let path = self.at(rel);
         link(&self.central, &path);
         self.seed(tool, &path, SyncMode::Symlink, SyncStatus::Synced, true);
         path
     }
     /// A live copy row of `tool` at `rel`, recording the Library's identity.
-    fn copy_row(&self, tool: &str, rel: &str) -> PathBuf {
+    pub(super) fn copy_row(&self, tool: &str, rel: &str) -> PathBuf {
         let path = self.at(rel);
         copy_of(&self.central, &path);
         self.seed(tool, &path, SyncMode::Copy, SyncStatus::Synced, true);
@@ -123,7 +130,7 @@ impl Fixture {
 }
 
 /// One managed skill `alpha` in the central repo; `installed` harnesses.
-fn fixture(installed: &[&str]) -> Fixture {
+pub(super) fn fixture(installed: &[&str]) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let roots = HostRoots::under_home(&dir.path().join("home"));
     fs::create_dir_all(&roots.home).expect("home");
@@ -204,12 +211,12 @@ fn agents_fixture(installed: &[&str]) -> Fixture {
 }
 
 #[cfg(unix)]
-fn link(source: &Path, target: &Path) {
+pub(super) fn link(source: &Path, target: &Path) {
     fs::create_dir_all(target.parent().unwrap()).expect("link parent");
     std::os::unix::fs::symlink(source, target).expect("symlink");
 }
 
-fn copy_of(source: &Path, target: &Path) {
+pub(super) fn copy_of(source: &Path, target: &Path) {
     fs::create_dir_all(target).expect("copy dir");
     for entry in fs::read_dir(source).expect("read source") {
         let entry = entry.unwrap();
@@ -217,11 +224,11 @@ fn copy_of(source: &Path, target: &Path) {
     }
 }
 
-fn present(path: &Path) -> bool {
+pub(super) fn present(path: &Path) -> bool {
     path.symlink_metadata().is_ok()
 }
 
-fn only_move(report: &RedeployReport) -> &crate::core::redeploy::RedeployMove {
+pub(super) fn only_move(report: &RedeployReport) -> &crate::core::redeploy::RedeployMove {
     assert_eq!(report.moves.len(), 1, "{report:#?}");
     &report.moves[0]
 }
@@ -430,6 +437,7 @@ fn a_different_folder_at_the_new_place_is_asked_about() {
 /// it showed.
 fn occupied(f: &Fixture, decision: OverrideDecision) -> RedeployAnswer {
     RedeployAnswer::Occupied {
+        project_id: None,
         skill_id: "alpha".into(),
         folder_key: "agents_skills".into(),
         row_ids: vec!["row-codex".into()],
@@ -496,6 +504,7 @@ fn an_answer_naming_another_path_is_stale_and_touches_nothing() {
     let foreign = foreign_at(&f, ".agents/skills/alpha");
 
     let report = f.run(&[RedeployAnswer::Occupied {
+        project_id: None,
         skill_id: "alpha".into(),
         folder_key: "agents_skills".into(),
         row_ids: vec!["row-codex".into()],
@@ -1337,6 +1346,7 @@ fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
     assert!(first.edited_copies.is_empty(), "{first:#?}");
 
     let retry = f.run(&[RedeployAnswer::Occupied {
+        project_id: None,
         skill_id: "alpha".into(),
         folder_key: "kimi_cli".into(),
         row_ids: vec!["row-kimi_cli".into()],
@@ -1410,6 +1420,8 @@ fn a_recorded_artifact_that_could_not_be_read_is_unknown_never_absent() {
     let row = |tool: &str| vec![RowRef::global(&format!("row-{tool}"), "alpha", tool)];
     let (amp, kimi) = (row("amp"), row("kimi_cli"));
     let project = vec![RowRef::assignment("pa", "p1", "alpha", "trae")];
+    let moving_project = vec![RowRef::assignment("pm", "p1", "alpha", "goose")];
+    let same_id = vec![RowRef::global("pm", "alpha", "amp")];
     type Case<'a> = (
         &'a str,
         Vec<(std::io::Result<Option<EntryId>>, &'a [RowRef])>,
@@ -1437,12 +1449,31 @@ fn a_recorded_artifact_that_could_not_be_read_is_unknown_never_absent() {
             &[],
             &[],
         ),
+        (
+            "a moving assignment, and one that is not",
+            vec![(here(), &moving_project), (here(), &project)],
+            &["trae"],
+            &[],
+        ),
+        (
+            "another table's row under a moving row's id",
+            vec![(here(), &same_id)],
+            &["amp"],
+            &[],
+        ),
     ];
     let f = fixture(&["kimi_cli"]);
     let moving = f.copy_row("kimi_cli", ".config/agents/skills/alpha");
     assert!(moving.is_dir());
+    let mut moving: Vec<Row> = f.rows().into_iter().map(Row::of_target).collect();
+    moving.push(Row {
+        table: RowTable::Assignments,
+        id: "pm".into(),
+        tool: "goose".into(),
+        ..moving[0].clone()
+    });
     for (case, observed, by, unread) in cases {
-        let found = recorders(observed, old, &f.rows());
+        let found = recorders(observed, old, &moving);
         assert_eq!(found.by, by, "{case}");
         assert_eq!(found.unread, unread, "{case}");
     }
@@ -1936,6 +1967,7 @@ fn f14_a_destination_holding_the_old_copy_is_refused_even_on_overwrite() {
     assert!(holder.join("alpha/a.txt").is_file());
 
     let report = f.run(&[RedeployAnswer::Occupied {
+        project_id: None,
         skill_id: "alpha".into(),
         folder_key: "kilo_code".into(),
         row_ids: vec!["row-kilo_code".into()],
@@ -2332,6 +2364,7 @@ fn windows_refuses_an_overwrite_for_want_of_an_exchange() {
 
 fn xum_overwrite(dest: &Path) -> RedeployAnswer {
     RedeployAnswer::Occupied {
+        project_id: None,
         skill_id: "alpha".into(),
         folder_key: "mux".into(),
         row_ids: vec!["row-mux".into()],

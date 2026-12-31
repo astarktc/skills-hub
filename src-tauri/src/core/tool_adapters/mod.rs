@@ -2969,6 +2969,16 @@ pub fn project_adapter_by_key(key: &str) -> Option<&'static ToolAdapter> {
     adapter_by_key(key).filter(|adapter| adapter.project_skills_dir.is_some())
 }
 
+/// The project catalog entry a stored project tool `key` is listed under now
+/// (`catalog::project_tool_entries`): a retired key's successor, then the group
+/// entry a harness is absorbed into, else itself (an unknown key included).
+pub fn project_entry_key(key: &str) -> &str {
+    let current = current_key(key);
+    adapter_by_key(current)
+        .and_then(|adapter| adapter.group)
+        .map_or(current, |group| group.entry_id().as_key())
+}
+
 /// Test-only registry shadowing, so core tests can exercise a capability no
 /// shipped entry carries (e.g. copy-only sync) without a fake registry entry.
 /// Overrides are thread-local — each `cargo test` case runs on its own thread

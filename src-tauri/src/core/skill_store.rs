@@ -389,9 +389,28 @@ pub struct RedeployJournalRecord {
     pub project_id: Option<String>,
 }
 
+/// Which table a redeploy's rows are in (`core::redeploy`): ids are unique per
+/// table only, so a row is named by both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowTable {
+    /// `skill_targets`.
+    Global,
+    /// `project_skill_assignments`.
+    Assignments,
+}
+
+impl RowTable {
+    fn name(self) -> &'static str {
+        match self {
+            RowTable::Global => "skill_targets",
+            RowTable::Assignments => "project_skill_assignments",
+        }
+    }
+}
+
 /// What a redeploy writes to the row that records a Deployment's new place
 /// (`SkillStore::switch_redeployed_rows`): every lifecycle column, its key and
-/// its path.
+/// its path. The columns are the same in both tables.
 #[derive(Clone, Copy, Debug)]
 pub struct SwitchedRow<'a> {
     pub tool: &'a str,
@@ -2275,14 +2294,39 @@ impl SkillStore {
         })
     }
 
-    /// The redeploy's row switch (`core::redeploy`), in **one transaction**:
-    /// delete the rows `absorbed` (collapsed into the survivor), rewrite the
+    /// Read one assignment row by its id (the redeploy's journal names the
+    /// row that records a project Deployment's new place).
+    pub fn get_project_skill_assignment_by_id(
+        &self,
+        id: &str,
+    ) -> Result<Option<ProjectSkillAssignmentRecord>> {
+        let project_id: Option<String> = self.with_conn(|conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT project_id FROM project_skill_assignments WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .optional()?)
+        })?;
+        let Some(project_id) = project_id else {
+            return Ok(None);
+        };
+        Ok(self
+            .list_project_skill_assignments(&project_id)?
+            .into_iter()
+            .find(|row| row.id == id))
+    }
+
+    /// The redeploy's row switch (`core::redeploy`), in **one transaction**
+    /// over the rows of `table`: delete the rows `absorbed` (collapsed into the survivor), rewrite the
     /// survivor `row_id` as `row` (its key, path and every lifecycle column),
     /// drop the journal entries `finished` (a staged replacement the switch
     /// completes) and write the `journal` entries owed for the old
     /// artifacts. A crash leaves either everything or nothing of it.
     pub fn switch_redeployed_rows(
         &self,
+        table: RowTable,
         row_id: &str,
         row: SwitchedRow<'_>,
         absorbed: &[&str],
@@ -2294,14 +2338,17 @@ impl SkillStore {
             for id in finished {
                 tx.execute("DELETE FROM redeploy_journal WHERE id = ?1", params![id])?;
             }
+            let table = table.name();
             for id in absorbed {
-                tx.execute("DELETE FROM skill_targets WHERE id = ?1", params![id])?;
+                tx.execute(&format!("DELETE FROM {table} WHERE id = ?1"), params![id])?;
             }
             let updated = tx.execute(
-                "UPDATE skill_targets
-                 SET tool = ?1, target_path = ?2, mode = ?3, status = ?4, last_error = ?5,
-                     synced_at = ?6, content_hash = ?7
-                 WHERE id = ?8",
+                &format!(
+                    "UPDATE {table}
+                     SET tool = ?1, target_path = ?2, mode = ?3, status = ?4, last_error = ?5,
+                         synced_at = ?6, content_hash = ?7
+                     WHERE id = ?8"
+                ),
                 params![
                     row.tool,
                     row.target_path,
@@ -2314,7 +2361,7 @@ impl SkillStore {
                 ],
             )?;
             if updated != 1 {
-                anyhow::bail!("redeploy: target row {row_id} is gone");
+                anyhow::bail!("redeploy: row {row_id} of {table} is gone");
             }
             for entry in journal {
                 insert_journal_entry(&tx, entry)?;
@@ -2379,6 +2426,24 @@ impl SkillStore {
                 "UPDATE redeploy_journal SET state = ?1 WHERE id = ?2",
                 params![state, id],
             )?;
+            Ok(())
+        })
+    }
+
+    /// Re-key a project's harness entry (`core::redeploy`): `from` becomes
+    /// `to`, or goes when the project already has `to`. One transaction.
+    pub fn rekey_project_tool(&self, project_id: &str, from: &str, to: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE OR IGNORE project_tools SET tool = ?1 WHERE project_id = ?2 AND tool = ?3",
+                params![to, project_id, from],
+            )?;
+            tx.execute(
+                "DELETE FROM project_tools WHERE project_id = ?1 AND tool = ?2",
+                params![project_id, from],
+            )?;
+            tx.commit()?;
             Ok(())
         })
     }
