@@ -71,3 +71,15 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
   - **Not in any criterion:** ignore-file patterns come from current dirs (`gitignore.rs` ~:35); nothing refreshes
     them after a project dir moves.
   - **Order:** this ticket runs before 12 and never beside it (same registry rows, redeploy plan and import).
+- 2026-12-31 (orchestrator): **decided (operator, 2026-12-31, relayed from the Quartermaster thread)**, closing the
+  two "decide first" lines above.
+  - **A project assignment row records the path its Deployment was actually written at,** as a global target row
+    does (`target_path`). The redeploy's project leg reads the old place from the row, never from the registry's
+    current project dir. Existing rows have no path: backfill it in a versioned, presence-guarded migration (V12 is
+    the model) from the place the code resolves today, before any registry project dir changes in this ticket.
+    Not chosen: former project dirs in the registry.
+  - **A missing project folder is reported once per project** (`skipped_projects` — `folder_missing`), rows left as
+    recorded, never once per move. This is the existing project rule (`project_sync.rs` `ProjectSkipped`); the
+    spec's per-move `skipped { folder_missing | disabled }` keeps `disabled` per move and drops `folder_missing`
+    from that list.
+

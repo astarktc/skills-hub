@@ -31,7 +31,8 @@ Harness research behind #92 and #108–#110: `docs/design-inputs/2026-11-05-harn
 
 (Round 20 Wave B is the queue.)
 
-- **#129 A copy write removes the deployed copy before it checks that the Library copy exists.**
+- **#129 A copy write removes the deployed copy before it checks that the Library copy exists.** (Claimed
+  2026-12-31, the "Overwrite ask audit fixes" thread: reproduce in temp dirs, fix if real, independent review.)
   `sync_engine::copy_with_overwrite` (`sync_engine.rs` ~:356–375) replaces the occupant and only then reads the source;
   the link path refuses a missing source first (`hybrid_with_overwrite` ~:303, whose comment says copy mode fails the
   same way). Project re-sync (`resync_assignments_unlocked`), the global batch and both collision answers reach it
