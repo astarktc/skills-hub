@@ -26,6 +26,7 @@ const t = (key: string, opts?: Record<string, unknown>) =>
 const labels = { claude_code: "Claude Code", cursor: "Cursor", pi: "Pi", codex: "Codex" };
 
 const variant = (tool: string, name: string, overrides: Partial<OnboardingVariant> = {}): OnboardingVariant => ({
+  former_dir: false,
   tool,
   name,
   path: `/h/${tool}/${name}`,
@@ -301,7 +302,7 @@ describe("importResultRows", () => {
           ],
         },
       },
-      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")] } },
+      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")], originals: [] } },
       { group_name: "pdf", status: { status: "skipped", reason: { reason: "name_managed", skill_id: "p" } } },
       { group_name: "mcp", status: { status: "failed", error: { code: "RATE_LIMITED", resetMinutes: 3 } } },
     ],
@@ -335,7 +336,7 @@ describe("importResultRows", () => {
   it("a Replace whose every copy was kept in the ask reads Kept, not Replaced", () => {
     const declined = { ...synced("cursor"), status: { status: "declined" as const } };
     const rows = importResultRows(
-      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined] } }] },
+      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined], originals: [] } }] },
       { t, toolLabelById: labels },
     );
     expect(rows.map((row) => [row.status, row.lines])).toEqual([
@@ -363,7 +364,7 @@ describe("importResultRows", () => {
 
 describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
   const replaced = (targets: BatchTargetOutcome[]): ImportReport => ({
-    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets } }],
+    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets, originals: [] } }],
   });
   const skip = (tool: string, code: "TARGET_DISABLED" | "TOOL_NOT_INSTALLED"): BatchTargetOutcome => ({
     ...synced(tool),
@@ -492,5 +493,42 @@ describe("keptByChoice", () => {
       removeOthers: { handoff: true },
     });
     expect([...keptByChoice(PLAN, removing)]).toEqual([]);
+  });
+});
+
+describe("a copy in a harness's former folder (round 20 Q10)", () => {
+  // No deploy lands on it: its harness gets the skill in the folder it uses
+  // now, so "replaced by a link" and "you're asked first" would both be false.
+  const former = (tool: string, overrides: Partial<OnboardingVariant> = {}) =>
+    variant(tool, "alpha", { former_dir: true, path: `/h/former/${tool}/alpha`, ...overrides });
+  const plan = (variants: OnboardingVariant[], overrides: Partial<OnboardingGroup> = {}): OnboardingPlan => ({
+    ...PLAN,
+    groups: [group("alpha", variants, overrides)],
+    invalid: [],
+  });
+  const review = (onboarding: OnboardingPlan, choices: Partial<ImportChoices>, autoDeploy: boolean) => {
+    const fates = importReviewModel(
+      onboarding,
+      { ...defaultChoices(onboarding), ...choices },
+      { t, toolLabelById: labels, autoDeploy, deployTools: ["claude_code", "codex"] },
+    );
+    const row = fates.importRows[0] ?? fates.managedRows[0];
+    return { fates: row.copies.map((copy) => copy.fate), groupFate: "groupFate" in row ? row.groupFate : null };
+  };
+
+  it("goes once its harness has the skill, under a deploy; follows the originals choice without one", () => {
+    const match = plan([variant("claude_code", "alpha"), former("codex")]);
+    expect(review(match, {}, true)).toEqual({ fates: ["chosenLinked", "superseded"], groupFate: null });
+    expect(review(match, {}, false)).toEqual({ fates: ["chosenRemoved", "removed"], groupFate: "removed" });
+  });
+
+  it("is never asked about when it differs: it stays", () => {
+    const conflict = plan([variant("claude_code", "alpha"), former("codex", { fingerprint: "other" })]);
+    expect(review(conflict, { selected: { alpha: true } }, true).fates).toEqual(["chosenLinked", "leftInPlace"]);
+    const managed = plan(
+      [former("codex", { same_as_managed: true }), former("pi", { fingerprint: "fork", same_as_managed: false })],
+      { name_is_managed: true, managed_skill_id: "a" },
+    );
+    expect(review(managed, { replace: { alpha: true } }, true).fates).toEqual(["superseded", "leftInPlace"]);
   });
 });

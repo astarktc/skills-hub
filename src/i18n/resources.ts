@@ -715,6 +715,7 @@ export const resources = {
         leaveShowsTwice: "it shows twice in {{readers}}",
         leaveStillVisible: "it stays visible in {{readers}}",
         leaveNowhere: "no detected harness reads it",
+        leaveUnknown: "Skills Hub doesn't know which harnesses still read this folder",
         rowLabel: "{{name}} → {{tool}} at {{path}}",
         rowLabelEdited: "{{name}}: old copy for {{tool}} at {{path}}",
         rowLabelNth: "{{label}} ({{index}} of {{count}})",
@@ -1398,6 +1399,7 @@ export const resources = {
           syncCell: "Deploy this",
         },
         folderMissingSkip: "{{project}}: folder not found \u2014 Update path or Remove",
+        pendingMoveTitle: "{{name}} was not deployed to {{tool}}: its deployment has to move first",
         folderMissingDetail: "Nothing in it was deployed; its deployments are unchanged.",
         removeKept: "Project kept",
         cellSynced: "Deployed",
@@ -1682,6 +1684,10 @@ export const resources = {
           linked: "Replaced by a link to the Library skill",
           removed: "Removed",
           leftInPlace: "Left in place",
+          chosenSuperseded:
+            "Becomes the Library skill; its harness gets a link in the folder it uses now, then this copy is removed unless another harness still needs it",
+          superseded:
+            "Its harness gets a link in the folder it uses now, then this copy is removed unless another harness still needs it",
           askFirst: "Left in place until you answer: you're asked before a link replaces it",
         },
         groupFate: {
@@ -1994,7 +2000,8 @@ export const resources = {
             edited: "You chose to leave your edited copy. It is now an unmanaged folder.",
             not_ours: "It isn't the copy Skills Hub deployed, so it was left alone.",
             replaced: "It isn't the copy Skills Hub left there, so it was left alone.",
-            stale: "Its skill is no longer in your library, or the record of the move could not be read, so it was left alone.",
+            stale:
+              "Its skill is no longer in your library or in that project, or the record of the move could not be read, so it was left alone.",
             removal_failed: "It could not be removed.",
             holds_deployment:
               "A deployment lies inside it through a linked folder, so removing it would remove that one too. It was left alone.",
@@ -2020,6 +2027,11 @@ export const resources = {
           lostDisableTitle: "{{name}} is no longer disabled for {{tool}}",
           lostDisableMessage:
             "{{folder}} now serves {{tool}}, and another harness that folder serves had the skill on, so it stays on. Disable it for the folder to turn it off for all of them.",
+          inProject: "{{tool}} in {{project}}",
+          rekeyed_one: "{{count}} harness entry updated",
+          rekeyed_other: "{{count}} harness entries updated",
+          rekeyedSelectionLine: "Your selected harnesses: {{from}} is now {{to}}.",
+          rekeyedProjectLine: "{{project}}: {{from}} is now listed as {{to}}.",
           skippedLine_one: "{{count}} disabled or never-deployed Deployment now points to its new folder; nothing was written.",
           skippedLine_other: "{{count}} disabled or never-deployed Deployments now point to their new folders; nothing was written.",
         },

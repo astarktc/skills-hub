@@ -38,6 +38,7 @@ import {
   projectRemovalOutcome,
   redeployCounts,
   redeployOutcome,
+  redeployPendingCount,
   projectSyncOutcome,
   refreshOutcome,
   removalOutcome,
@@ -1596,7 +1597,9 @@ describe("importOutcome", () => {
         status: "replaced",
         skill_id: "s1",
         skill_name: "git",
+        central_path: "/central/git",
         targets: [syncReport[0]],
+        originals: [],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 0,
@@ -1607,12 +1610,14 @@ describe("importOutcome", () => {
         status: "replaced",
         skill_id: "s1",
         skill_name: "git",
+        central_path: "/central/git",
         targets: [
           {
             ...syncReport[0],
             status: { status: "failed", error: { code: "TARGET_EXISTS", path: "/copy", modifiedAt: null, sameContent: false, owner: { kind: "foreign" as const } } },
           },
         ],
+        originals: [],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 1,
@@ -2475,6 +2480,7 @@ describe("importGroupKind / import headline by settled targets", () => {
     skill_name: "tdd",
     central_path: "/central/tdd",
     targets,
+    originals: [],
   });
   const groups = (count: number, prefix = "s") =>
     Array.from({ length: count }, (_, i) => ({ group_name: `${prefix}${i}`, status: imported({ skill_id: `${prefix}${i}` }) }));
@@ -3150,6 +3156,38 @@ describe("per-Deployment folds of the per-row reports (round 4)", () => {
 // Redeploy (round 20 #108)
 // ---------------------------------------------------------------------------
 
+describe("projectSyncOutcome: a Deployment that has to move first", () => {
+  const item = (tool: string, status: ProjectSyncOutcome["status"]): ProjectSyncOutcome => ({
+    assignment_id: "a1",
+    project_id: "p1",
+    skill_id: "s1",
+    skill_name: "alpha",
+    tool,
+    folder_key: tool,
+    status,
+  });
+  const pending = item("agents_skills", {
+    status: "skipped",
+    reason: { reason: "redeploy_pending", path: "/p1/.goose/skills/alpha" },
+  });
+
+  it("is a skip whose warning says where it is, never a disabled one", () => {
+    const outcome = projectSyncOutcome(
+      { items: [pending, item("pi", { status: "synced" })], skipped_projects: [] },
+      { t, action: "bulkAssign" },
+    );
+    expect(outcome.errors).toEqual([]);
+    expect(outcome.warnings).toHaveLength(1);
+    expect(outcome.warnings[0].error).toEqual({
+      code: "REDEPLOY_PENDING",
+      tool: "agents_skills",
+      path: "/p1/.goose/skills/alpha",
+    });
+    expect(outcome.toast?.tone).toBe("skipped");
+    expect(outcome.toast?.detail ?? "").not.toContain("syncedWhileDisabled");
+  });
+});
+
 describe("redeployOutcome", () => {
   const EMPTY: RedeployReport = {
     moves: [],
@@ -3158,11 +3196,14 @@ describe("redeployOutcome", () => {
     edited_copies: [],
     lost_disables: [],
     refused_answers: [],
+    skipped_projects: [],
+    rekeyed: [],
   };
   const move = (
     skill: string,
     status: RedeployReport["moves"][number]["status"],
   ): RedeployReport["moves"][number] => ({
+    project_id: null,
     skill_id: skill,
     skill_name: skill,
     folder_key: "agents_skills",
@@ -3206,6 +3247,70 @@ describe("redeployOutcome", () => {
     });
   });
 
+  it("counts what is pending in both scopes, once for the offer and the line", () => {
+    const preview = {
+      global: { correction: 1, migration: 2 },
+      projects: { correction: 4, migration: 8 },
+      journal: 16,
+      harnesses: ["goose"],
+    };
+    expect(redeployPendingCount(preview)).toBe(31);
+    expect(redeployPendingCount(null)).toBe(0);
+  });
+
+  it("a project's move names its project, and a project whose folder is missing is one skip", () => {
+    const boom = { status: "failed" as const, error: { code: "OTHER" as const, message: "boom" } };
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        moves: [
+          { ...move("a", { status: "moved" }), project_id: "p1" },
+          { ...move("b", boom), project_id: "p1" },
+          move("b", boom),
+        ],
+        lost_disables: [
+          { project_id: "p1", skill_id: "a", skill_name: "a", tool: "openhands", folder_key: "agents_skills" },
+        ],
+        skipped_projects: [{ project_id: "gone", reason: { reason: "folder_missing" } }],
+      },
+      {
+        ...en(),
+        toolLabelById: { agents_skills: ".agents/skills", openhands: "OpenHands" },
+        projectLabelById: { p1: "webapp", gone: "archived" },
+      },
+    );
+    expect(outcome.toast).toMatchObject({
+      tone: "failure",
+      message: "1 moved \u00b7 2 deployments failed \u00b7 1 skipped",
+    });
+    expect(outcome.errors.map((entry) => [entry.title, entry.subject?.projectId])).toEqual([
+      ["b was not moved to .agents/skills in webapp", "p1"],
+      ["b was not moved to .agents/skills", undefined],
+    ]);
+    expect(outcome.warnings.map((entry) => entry.title)).toEqual([
+      "a is no longer disabled for OpenHands in webapp",
+      "archived: folder not found \u2014 Update path or Remove",
+    ]);
+  });
+
+  it("a run that only re-keyed harness entries says so, and what each became", () => {
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        rekeyed: [
+          { project_id: null, from: "moltbot", to: "openclaw" },
+          { project_id: "p1", from: "goose", to: "agents_skills" },
+        ],
+      },
+      { ...en(), toolLabelById: { goose: "Goose", agents_skills: ".agents/skills" }, projectLabelById: { p1: "webapp" } },
+    );
+    expect(outcome.toast).toMatchObject({ tone: "success", message: "2 harness entries updated" });
+    expect(outcome.notes).toEqual([
+      "Your selected harnesses: MoltBot is now OpenClaw.",
+      "webapp: Goose is now listed as .agents/skills.",
+    ]);
+  });
+
   it("an all-moved run is a success headline and reloads nothing", () => {
     const outcome = redeployOutcome({ ...EMPTY, moves: [move("a", { status: "moved" })] }, en());
     expect(outcome.toast).toMatchObject({ tone: "success", message: "1 moved" });
@@ -3228,6 +3333,7 @@ describe("redeployOutcome", () => {
         edited_copies: [
           {
             entry_id: "e-b",
+            project_id: null,
             skill_id: "b",
             skill_name: "b",
             tool: "codex",
@@ -3258,6 +3364,7 @@ describe("redeployOutcome", () => {
         edited_copies: [
           {
             entry_id: "e-b",
+            project_id: null,
             skill_id: "b",
             skill_name: "b",
             tool: "codex",
@@ -3290,9 +3397,9 @@ describe("redeployOutcome", () => {
         ...EMPTY,
         moves: [move("a", { status: "left_old", edited: false })],
         left_behind: [
-          { skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", reason: "not_ours", readers: ["cursor"], duplicate_readers: [], error: null, in_use_by: null },
+          { project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", reason: "not_ours", readers: ["cursor"], duplicate_readers: [], error: null, in_use_by: null },
           {
-            skill_id: "b",
+            project_id: null, skill_id: "b",
             skill_name: "b",
             tool: "codex",
             path: "/h/.codex/skills/b",
@@ -3319,7 +3426,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         moves: [move("a", { status: "moved" })],
-        lost_disables: [{ skill_id: "a", skill_name: "a", tool: "goose", folder_key: "agents_skills" }],
+        lost_disables: [{ project_id: null, skill_id: "a", skill_name: "a", tool: "goose", folder_key: "agents_skills" }],
       },
       { ...en(), toolLabelById: { goose: "Goose", agents_skills: ".agents/skills" } },
     );
@@ -3345,7 +3452,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         journal: [
-          { entry_id: "e-a", skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", status: "finished" },
+          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", status: "finished" },
         ],
       },
       en(),
@@ -3359,7 +3466,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         journal: [
-          { entry_id: "e-a", skill_id: "a", skill_name: "a", tool: "mux", path: "/h/.xum/skills/a", status: "unfinished" },
+          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "mux", path: "/h/.xum/skills/a", status: "unfinished" },
         ],
       },
       en(),
@@ -3399,7 +3506,7 @@ describe("redeployOutcome", () => {
         ...EMPTY,
         left_behind: [
           {
-            skill_id: "a",
+            project_id: null, skill_id: "a",
             skill_name: "a",
             tool: "kilo_code",
             path: "/h/.kilocode/skills/a",
@@ -3425,7 +3532,7 @@ describe("redeployOutcome", () => {
         ...EMPTY,
         moves: [move("a", { status: "left_old", edited: false })],
         left_behind: [
-          { skill_id: "a", skill_name: "a", tool: "codex", path, reason: "replaced", readers: [], duplicate_readers: [], error: null, in_use_by: null },
+          { project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path, reason: "replaced", readers: [], duplicate_readers: [], error: null, in_use_by: null },
         ],
       },
       en(),
@@ -3443,7 +3550,7 @@ describe("redeployOutcome", () => {
       moves: [move("a", { status: "moved" })],
       left_behind: [
         {
-          skill_id: "a",
+          project_id: null, skill_id: "a",
           skill_name: "a",
           tool: "kimi_cli",
           path: "/h/.config/agents/skills/a",
@@ -3478,7 +3585,8 @@ describe("redeployOutcome", () => {
           entry_id: "r-a",
           ahead: true,
           identity: "token-a",
-          skill_id: "a",
+          project_id: null,
+        skill_id: "a",
           skill_name: "a",
           tool: "codex",
           path: "/h/.codex/skills/a",

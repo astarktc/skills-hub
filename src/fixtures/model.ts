@@ -24,7 +24,7 @@ import type {
   SyncStatus,
   UpdateSkip,
 } from "../bindings";
-import { READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool } from "./registry";
+import { READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool, RETIRED_KEYS } from "./registry";
 
 export const HOME = "/Users/alex";
 export const CENTRAL_DIR = `${HOME}/.skillshub`;
@@ -100,6 +100,12 @@ export type FixtureProject = {
   path_exists: boolean;
   tools: string[];
   assignments: StoredAssignment[];
+  /**
+   * Where a row recorded its Deployment (Rust `target_path`), by row id, for
+   * the rows that are not where their harness deploys now: a corrected project
+   * dir, until the redeploy moves them. A row absent here is in its folder.
+   */
+  places?: Record<string, string>;
   gitignore: GitignoreStatusDto;
 };
 
@@ -137,10 +143,14 @@ export const SCENARIOS: readonly ScenarioName[] = [
 ];
 
 /**
- * One global Deployment a redeploy moves (Rust `core::redeploy`): the row
- * (its key and old path) and the folder placement gives it now.
+ * One Deployment a redeploy moves (Rust `core::redeploy`): the row (its key
+ * and old path) and the folder placement gives it now.
  */
 export type FixtureRedeployMove = {
+  /** The row instance: an assignment's own id, a stable one for a global row (whose DTO has none). */
+  rowId: string;
+  /** The project whose assignment moves; absent: a global Deployment. */
+  projectId?: string;
   skillId: string;
   tool: string;
   from: string;
@@ -227,7 +237,14 @@ export type FixtureState = {
 // ---------------------------------------------------------------------------
 
 export function toolByKey(key: string): FixtureTool | undefined {
-  return TOOL_REGISTRY.find((tool) => tool.key === key);
+  const current = RETIRED_KEYS[key] ?? key;
+  return TOOL_REGISTRY.find((tool) => tool.key === current);
+}
+
+/** The project catalog entry a stored project tool key is listed under now (Rust `project_entry_key`). */
+export function projectEntryKey(key: string): string {
+  const tool = toolByKey(key);
+  return tool === undefined ? key : tool.grouped ? VIRTUAL_GROUP_KEY : tool.key;
 }
 
 export function toolLabelOf(key: string): string {

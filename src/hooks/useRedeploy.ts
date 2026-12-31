@@ -13,7 +13,7 @@ import {
   type OverwriteChoice,
 } from "../lib/overwriteAsk";
 import { redeployOfferDeclinedPreference } from "../lib/preferences";
-import { redeployOutcome } from "../lib/reportOutcome";
+import { redeployOutcome, redeployPendingCount } from "../lib/reportOutcome";
 import { invokeTauri, isTauri } from "../lib/tauri";
 import type { SkillLibrary } from "./useSkillLibrary";
 import type { StatusReporter, TranslateFn } from "./useStatusReporter";
@@ -31,13 +31,14 @@ export type RedeployDeps = {
   library: Pick<SkillLibrary, "replaceCatalog" | "loadManagedSkills">;
   /** The Tool catalog's labels, for the ask's rows and the report. */
   toolLabelById: Readonly<Record<string, string>>;
+  /** Project names by id, for the report. */
+  projectLabelById: Readonly<Record<string, string>>;
+  /**
+   * The project world's re-read (`useProjectState.reloadViews`): the redeploy
+   * moves project Deployments and answers no project view.
+   */
+  reloadProjectViews: () => Promise<void>;
 };
-
-/** How many Deployments a preview says are still to move or decide. */
-export function redeployPendingCount(preview: RedeployPreview | null): number {
-  if (!preview) return 0;
-  return preview.global.correction + preview.global.migration + preview.journal;
-}
 
 /**
  * The work a preview describes, as the offer's "declined" memory spells it:
@@ -48,6 +49,8 @@ export function redeployOfferSignature(preview: RedeployPreview): string {
   return JSON.stringify([
     preview.global.correction,
     preview.global.migration,
+    preview.projects.correction,
+    preview.projects.migration,
     preview.journal,
     [...preview.harnesses].sort(),
   ]);
@@ -77,11 +80,21 @@ function choicesOf(answer: AskAnswer | RowChoices, rowCount: number): readonly O
  *   second run (`redeployAnswers`) whose report is merged into the first
  *   (`mergeRedeployRetry`) and folded once (`redeployOutcome`). A dismissed
  *   ask sends nothing. The catalog and the preview are replaced from the
- *   command's own answer; a run that throws re-reads the catalog.
+ *   command's own answer; a run that throws re-reads the catalog. The project
+ *   world re-reads its views after a run either way: it moved, or may have
+ *   moved, project Deployments too.
  * - **Decline** remembers the declined work (`redeployOfferSignature`), and
  *   the line keeps it reachable: `pendingCount` is backed by the preview.
  */
-export function useRedeploy({ t, reporter, surface, library, toolLabelById }: RedeployDeps) {
+export function useRedeploy({
+  t,
+  reporter,
+  surface,
+  library,
+  toolLabelById,
+  projectLabelById,
+  reloadProjectViews,
+}: RedeployDeps) {
   const { runAction, reportProgress, applyOutcome, notifyError, setActionMessage, whenIdle } = reporter;
   const { ask, offerDialog, dismissDialog } = surface;
   const { replaceCatalog, loadManagedSkills } = library;
@@ -90,7 +103,7 @@ export function useRedeploy({ t, reporter, surface, library, toolLabelById }: Re
   const launchCheck = useCallback(async () => {
     const check = await invokeTauri("getRedeployLaunchCheck");
     if (check.finished) {
-      await applyOutcome(redeployOutcome(check.finished, { t, toolLabelById }, { resumed: true }), {
+      await applyOutcome(redeployOutcome(check.finished, { t, toolLabelById, projectLabelById }, { resumed: true }), {
         background: { label: t("redeploy.resumedLabel") },
       });
     }
@@ -101,7 +114,7 @@ export function useRedeploy({ t, reporter, surface, library, toolLabelById }: Re
     ) {
       offerDialog({ kind: "redeployOffer", preview: check.preview });
     }
-  }, [applyOutcome, offerDialog, t, toolLabelById]);
+  }, [applyOutcome, offerDialog, projectLabelById, t, toolLabelById]);
 
   // Once per app (a ref, so StrictMode's second effect run checks nothing).
   const checked = useRef(false);
@@ -125,7 +138,7 @@ export function useRedeploy({ t, reporter, surface, library, toolLabelById }: Re
           return await invokeTauri("redeployDeployments", answers, channel);
         } catch (err) {
           // It may have failed after some moves: re-read, never assume.
-          await loadManagedSkills();
+          await Promise.all([loadManagedSkills(), reloadProjectViews()]);
           await invokeTauri("getRedeployLaunchCheck").then(
             (check) => setPreview(check.preview),
             () => {},
@@ -146,12 +159,15 @@ export function useRedeploy({ t, reporter, surface, library, toolLabelById }: Re
       }
       replaceCatalog(latest.skills);
       setPreview(latest.preview);
-      await applyOutcome(redeployOutcome(report, { t, toolLabelById }));
+      await reloadProjectViews();
+      await applyOutcome(redeployOutcome(report, { t, toolLabelById, projectLabelById }));
     });
   }, [
     applyOutcome,
     ask,
     loadManagedSkills,
+    projectLabelById,
+    reloadProjectViews,
     replaceCatalog,
     reportProgress,
     runAction,

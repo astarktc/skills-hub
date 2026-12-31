@@ -33,6 +33,8 @@ import {
   type ForeignDir,
   type ScenarioName,
   type SkillSpec,
+  projectFolderOf,
+  toolByKey,
 } from "./model";
 
 /** The operator's detected Tools in every scenario (the brief's seven). */
@@ -473,7 +475,80 @@ function redeploy(now: number): FixtureState {
   const state: FixtureState = { ...rich(now), scenario: "redeploy" };
   state.settings = defaultSettings([...ALL, "kilo_code"]);
   installKiloInItsOldFolder(state);
+  leaveProjectsInOldFolders(state, now);
   return state;
+}
+
+/**
+ * Projects 1.3.6 deployed into before their folders were corrected (round 20
+ * ticket 11): skills-hub's Kilo and Goose assignments (one edited in place, one
+ * with a different folder where it goes), Goose's entry about to join the
+ * `.agents/skills` group; quartermaster's entry for Clawdbot, which is OpenClaw
+ * now; and archived-app, whose folder is missing, skipped whole until it is back.
+ */
+function leaveProjectsInOldFolders(state: FixtureState, now: number) {
+  state.installedTools = [...state.installedTools, "goose"];
+  state.seenTools = [...state.installedTools];
+  const unmoved = (
+    projectId: string,
+    tool: string,
+    oldDir: string,
+    skillName: string,
+    extra: Pick<FixtureRedeployMove, "occupied" | "edited"> = {},
+  ) => {
+    const project = state.projects.find((p) => p.id === projectId);
+    const skill = state.skills.find((s) => s.dto.name === skillName);
+    if (!project || !skill) throw new Error(`fixture: ${projectId} / ${skillName}`);
+    const id = `${projectId}-asg-old-${project.assignments.length + 1}`;
+    const from = `${project.path}/${oldDir}/${skillName}`;
+    const folderKey = projectFolderOf(tool);
+    project.assignments.push({
+      id,
+      project_id: projectId,
+      skill_id: skill.dto.id,
+      skill_name: skillName,
+      tool,
+      mode: extra.edited ? "copy" : "symlink",
+      status: "synced",
+      last_error: null,
+      synced_at: project.updated_at,
+      content_hash: extra.edited ? skill.contentHash : null,
+      created_at: project.created_at,
+    });
+    project.places = { ...project.places, [id]: from };
+    state.redeploy.moves.push({
+      rowId: id,
+      projectId,
+      skillId: skill.dto.id,
+      tool,
+      from,
+      folderKey,
+      to: `${project.path}/${toolByKey(folderKey)?.projectDir}/${skillName}`,
+      ...extra,
+    });
+  };
+  const hub = state.projects.find((p) => p.id === "prj-skills-hub");
+  if (hub) hub.tools = [...hub.tools, "kilo_code", "goose"];
+  const quartermaster = state.projects.find((p) => p.id === "prj-quartermaster");
+  if (quartermaster) quartermaster.tools = [...quartermaster.tools, "clawdbot"];
+  state.projects.push(
+    makeProject(
+      {
+        id: "prj-archived-app",
+        path: `${HOME}/Projects/archived-app`,
+        pathExists: false,
+        tools: ["kilo_code"],
+        ageDays: 200,
+        assignments: [],
+      },
+      state.skills,
+      now,
+    ),
+  );
+  unmoved("prj-skills-hub", "kilo_code", ".kilocode/skills", "frontend-design", { edited: true });
+  unmoved("prj-skills-hub", "kilo_code", ".kilocode/skills", "handoff");
+  unmoved("prj-skills-hub", "goose", ".goose/skills", "t3-orchestration", { occupied: true });
+  unmoved("prj-archived-app", "kilo_code", ".kilocode/skills", "tdd");
 }
 
 /**
@@ -499,6 +574,7 @@ function installKiloInItsOldFolder(state: FixtureState, only: (name: string) => 
       deployed_hash: edited ? skill.contentHash : null,
     });
     moves.push({
+      rowId: `tgt-${moves.length + 1}`,
       skillId: skill.dto.id,
       tool: "kilo_code",
       from,

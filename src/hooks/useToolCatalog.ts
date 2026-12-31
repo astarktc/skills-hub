@@ -4,6 +4,13 @@ import { invokeTauri, isTauri } from "../lib/tauri";
 import type { TranslateFn } from "./useStatusReporter";
 
 /**
+ * Harness keys the registry retired (Clawdbot and MoltBot are OpenClaw now). No
+ * catalog lists them; the redeploy's preview and report name the rows still
+ * stored under them, so only their labels stay.
+ */
+const RETIRED_HARNESSES = ["clawdbot", "moltbot"] as const;
+
+/**
  * The Tool catalog (CONTEXT term): which AI tools Skills Hub knows, which
  * are installed, what each is called, and which share a skills dir. Read by
  * sync orchestration, the skill library, the Add flow and the project world.
@@ -69,10 +76,12 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
 
   /**
    * Tool key → display label, over the global and the project entries and the
-   * reader-only harnesses listed under them (a cross-read warning can name one).
+   * reader-only harnesses listed under them (a cross-read warning can name one),
+   * and the retired harnesses a stored row may still name until it is moved.
    */
   const toolLabelById = useMemo(() => {
     const out: Record<string, string> = {};
+    for (const key of RETIRED_HARNESSES) out[key] = t(`tools.${key}`);
     for (const info of projectToolStatus?.tools ?? [])
       out[info.key] = t(`tools.${info.key}`, { defaultValue: info.label });
     for (const reader of toolInfos.flatMap((info) => info.readers))

@@ -290,11 +290,14 @@ describe("the redeploy's ask", () => {
     edited_copies: [],
     lost_disables: [],
     refused_answers: [],
+    skipped_projects: [],
+    rekeyed: [],
   };
   const move = (
     skill: string,
     status: RedeployReport["moves"][number]["status"],
   ): RedeployReport["moves"][number] => ({
+    project_id: null,
     skill_id: skill,
     skill_name: skill,
     folder_key: "agents_skills",
@@ -317,6 +320,7 @@ describe("the redeploy's ask", () => {
     edited_copies: [
       {
         entry_id: "e-b",
+        project_id: null,
         skill_id: "b",
         skill_name: "b",
         tool: "codex",
@@ -343,7 +347,7 @@ describe("the redeploy's ask", () => {
         sameContent: false,
         owner: { kind: "foreign" },
         ownerToolLabel: null,
-        scope: { kind: "redeploy" },
+        scope: { kind: "redeploy", projectId: null },
         question: "occupied",
         rowIds: ["r-a"],
       },
@@ -357,7 +361,7 @@ describe("the redeploy's ask", () => {
         sameContent: false,
         owner: null,
         ownerToolLabel: null,
-        scope: { kind: "redeploy" },
+        scope: { kind: "redeploy", projectId: null },
         question: "editedCopy",
         entryId: "e-b",
         readers: ["Codex"],
@@ -372,6 +376,7 @@ describe("the redeploy's ask", () => {
     expect(redeployAnswers(rows, ["keep", "overwrite"])).toEqual([
       {
         question: "occupied",
+        project_id: null,
         skill_id: "a",
         folder_key: "agents_skills",
         row_ids: ["r-a"],
@@ -388,7 +393,7 @@ describe("the redeploy's ask", () => {
       ...EMPTY,
       moves: [move("a", { status: "moved" })],
       journal: [
-        { entry_id: "e-b", skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
+        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
       ],
     };
     const merged = mergeRedeployRetry(first, retry);
@@ -405,10 +410,10 @@ describe("the redeploy's ask", () => {
     const retry: RedeployReport = {
       ...EMPTY,
       journal: [
-        { entry_id: "e-b", skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "left_behind" },
+        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "left_behind" },
       ],
       left_behind: [
-        { skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", reason: "edited", readers: [], duplicate_readers: [], error: null, in_use_by: null },
+        { project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", reason: "edited", readers: [], duplicate_readers: [], error: null, in_use_by: null },
       ],
     };
     const merged = mergeRedeployRetry(first, retry);
@@ -443,8 +448,8 @@ describe("the redeploy's ask", () => {
     const merged = mergeRedeployRetry(twoAtOnePath, {
       ...EMPTY,
       journal: [
-        { entry_id: "e-2", skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
-        { entry_id: "e-1", skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "awaiting_answer" },
+        { entry_id: "e-2", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
+        { entry_id: "e-1", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "awaiting_answer" },
       ],
     });
     expect(merged.moves.map((m) => m.status.status)).toEqual(["left_old", "moved"]);
@@ -453,7 +458,7 @@ describe("the redeploy's ask", () => {
   it("an edited copy asked ahead of its move is a row of the same ask, answered by its row and its token (Sol 104)", () => {
     const ahead: RedeployReport = {
       ...first,
-      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true, identity: "token-a" }],
+      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", project_id: null, skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true, identity: "token-a" }],
     };
     const rows = redeployAskRows(ahead, {});
     expect(rows.map((row) => row.question)).toEqual(["occupied", "editedCopy"]);
@@ -464,9 +469,49 @@ describe("the redeploy's ask", () => {
     ]);
   });
 
+  it("one skill's move globally and in a project are two questions, each answered and merged in its scope", () => {
+    const inTheWay = (projectId: string | null, path: string) => ({
+      ...move("a", {
+        status: "failed" as const,
+        error: { code: "TARGET_EXISTS" as const, path, modifiedAt: null, sameContent: false, owner: { kind: "foreign" as const } },
+      }),
+      project_id: projectId,
+      path,
+    });
+    const both: RedeployReport = {
+      ...EMPTY,
+      moves: [inTheWay(null, "/h/.agents/skills/a"), inTheWay("p1", "/p1/.agents/skills/a")],
+      skipped_projects: [{ project_id: "gone", reason: { reason: "folder_missing" } }],
+    };
+    const rows = redeployAskRows(both, {});
+    expect(new Set(rows.map(overwriteRowKey)).size).toBe(2);
+    expect(
+      redeployAnswers(rows, ["keep", "overwrite"]).map((answer) => answer.question === "occupied" && [answer.project_id, answer.decision]),
+    ).toEqual([
+      [null, "keep"],
+      ["p1", "overwrite"],
+    ]);
+
+    const merged = mergeRedeployRetry(both, {
+      ...EMPTY,
+      moves: [
+        { ...both.moves[1], status: { status: "moved" } },
+        { ...both.moves[0], status: { status: "kept", reason: "declined" } },
+      ],
+      skipped_projects: both.skipped_projects,
+      rekeyed: [{ project_id: "p1", from: "goose", to: "agents_skills" }],
+    });
+    expect(merged.moves.map((m) => [m.project_id, m.status.status])).toEqual([
+      [null, "kept"],
+      ["p1", "moved"],
+    ]);
+    expect(merged.skipped_projects).toHaveLength(1);
+    expect(merged.rekeyed).toHaveLength(1);
+  });
+
   it("a folder the first run kept for a row the retry moved is the retry's to report", () => {
     const inUse = (skill: string): RedeployReport["left_behind"][number] => ({
-      skill_id: skill, skill_name: skill, tool: "kimi_cli", path: `/h/.codex/skills/${skill}`, reason: "in_use",
+      project_id: null, skill_id: skill, skill_name: skill, tool: "kimi_cli", path: `/h/.codex/skills/${skill}`, reason: "in_use",
       readers: [], duplicate_readers: [], error: null, in_use_by: ["codex"],
     });
     const left = { ...first, left_behind: [inUse("a"), inUse("c")] };
@@ -480,6 +525,7 @@ describe("the redeploy's ask", () => {
   it("an entry the first run left unfinished reads as the retry settled it, once", () => {
     const unfinished = {
       entry_id: "e-x",
+      project_id: null,
       skill_id: "x",
       skill_name: "x",
       tool: "mux",
@@ -541,7 +587,7 @@ describe("what the ask says per row (round 20 #70)", () => {
     expect(askRowCopy({ ...base, scope: { kind: "project", projectId: "p1" } }, t).keep).toBe(
       t("overwriteAsk.consequence.keepProject", names),
     );
-    expect(askRowCopy({ ...base, scope: { kind: "redeploy" }, question: "occupied" }, t)).toMatchObject({
+    expect(askRowCopy({ ...base, scope: { kind: "redeploy", projectId: null }, question: "occupied" }, t)).toMatchObject({
       keep: t("overwriteAsk.consequence.keepMove", names),
       overwrite: t("overwriteAsk.consequence.moveOver", names),
     });
@@ -551,7 +597,7 @@ describe("what the ask says per row (round 20 #70)", () => {
     expect(keepAllLine([base, { ...base, scope: { kind: "project", projectId: "p1" } }], t)).toBe(
       "overwriteAsk.consequence.all",
     );
-    const occupied: OverwriteRow = { ...base, scope: { kind: "redeploy" }, question: "occupied" };
+    const occupied: OverwriteRow = { ...base, scope: { kind: "redeploy", projectId: null }, question: "occupied" };
     expect(keepAllLine([occupied, { ...occupied, question: "editedCopy", entryId: "e1" }], t)).toBe(
       "overwriteAsk.consequence.allMoves",
     );
@@ -561,7 +607,7 @@ describe("what the ask says per row (round 20 #70)", () => {
     const edited: OverwriteRow = {
       ...base,
       owner: null,
-      scope: { kind: "redeploy" },
+      scope: { kind: "redeploy", projectId: null },
       question: "editedCopy",
       entryId: "e1",
       readers: ["Cursor", "Codex"],
@@ -583,17 +629,22 @@ describe("what the ask says per row (round 20 #70)", () => {
     const noDuplicate = askRowCopy({ ...edited, duplicateReaders: [] }, t).keep;
     expect(noDuplicate).not.toContain("leaveShowsTwice");
     expect(noDuplicate).toContain("leaveStillVisible");
+    // No known reader: nobody, globally; in a project the old folder's readers
+    // are not known, and it never says nobody reads it.
+    const unread = { ...edited, readers: [], duplicateReaders: [] };
+    expect(askRowCopy(unread, t).keep).toContain("leaveNowhere");
+    expect(askRowCopy({ ...unread, scope: { kind: "redeploy", projectId: "p1" } }, t).keep).toContain("leaveUnknown");
   });
 
   describe("an edited copy asked ahead of its move (Sol 104)", () => {
     const blocker: OverwriteRow = {
       ...base,
       path: "/h/.agents/skills/alpha",
-      scope: { kind: "redeploy" },
+      scope: { kind: "redeploy", projectId: null },
       question: "occupied",
       rowIds: ["row-claude", "row-codex"],
     };
-    const moved: OverwriteRow = { ...base, owner: null, scope: { kind: "redeploy" }, question: "editedCopy", entryId: "e1" };
+    const moved: OverwriteRow = { ...base, owner: null, scope: { kind: "redeploy", projectId: null }, question: "editedCopy", entryId: "e1" };
     const ahead: OverwriteRow = { ...moved, entryId: "row-codex", ahead: true };
 
     it("says each answer happens only if the move goes ahead", () => {
@@ -635,7 +686,7 @@ describe("what the ask says per row (round 20 #70)", () => {
   });
 
   it("gives every row a distinct accessible name, even two edited copies at one path (Sol 112)", () => {
-    const edited: OverwriteRow = { ...base, scope: { kind: "redeploy" }, question: "editedCopy", entryId: "e1" };
+    const edited: OverwriteRow = { ...base, scope: { kind: "redeploy", projectId: null }, question: "editedCopy", entryId: "e1" };
     const labels = askRowLabels([edited, { ...edited, entryId: "e2" }, base], t);
     expect(new Set(labels).size).toBe(3);
     expect(labels[1]).toContain('"index":2');

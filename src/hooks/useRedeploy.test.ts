@@ -38,7 +38,7 @@ vi.mock("../lib/platform", () => ({
 }));
 
 import { invokeTauri, type CommandName } from "../lib/tauri";
-import { redeployOfferSignature, redeployPendingCount, useRedeploy } from "./useRedeploy";
+import { redeployOfferSignature, useRedeploy } from "./useRedeploy";
 
 const mockInvoke = vi.mocked(
   invokeTauri as unknown as (command: CommandName, ...args: unknown[]) => Promise<unknown>,
@@ -47,11 +47,17 @@ const mockInvoke = vi.mocked(
 const t = (key: string) => key;
 
 const PREVIEW: RedeployPreview = {
-  global: { correction: 2, migration: 1 },
+  global: { correction: 1, migration: 1 },
+  projects: { correction: 1, migration: 0 },
   journal: 0,
   harnesses: ["codex", "kilo_code"],
 };
-const NONE: RedeployPreview = { global: { correction: 0, migration: 0 }, journal: 0, harnesses: [] };
+const NONE: RedeployPreview = {
+  global: { correction: 0, migration: 0 },
+  projects: { correction: 0, migration: 0 },
+  journal: 0,
+  harnesses: [],
+};
 
 const EMPTY_REPORT: RedeployReport = {
   moves: [],
@@ -60,10 +66,13 @@ const EMPTY_REPORT: RedeployReport = {
   edited_copies: [],
   lost_disables: [],
   refused_answers: [],
+  skipped_projects: [],
+  rekeyed: [],
 };
 
 const move = (skill: string, status: RedeployReport["moves"][number]["status"]) => ({
-  skill_id: skill,
+  project_id: null,
+    skill_id: skill,
   skill_name: skill,
   folder_key: "agents_skills",
   path: `/home/op/.agents/skills/${skill}`,
@@ -87,6 +96,7 @@ const ASKING: RedeployResultDto = {
     edited_copies: [
       {
         entry_id: "entry-beta",
+        project_id: null,
         skill_id: "beta",
         skill_name: "beta",
         tool: "codex",
@@ -110,6 +120,7 @@ const ANSWERED: RedeployResultDto = {
     journal: [
       {
         entry_id: "entry-beta",
+        project_id: null,
         skill_id: "beta",
         skill_name: "beta",
         tool: "codex",
@@ -148,6 +159,7 @@ function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () =>
   const ask = vi.fn(async (request: { kind: "overwrite"; rows: OverwriteRow[] }) => answer(request.rows));
   const replaceCatalog = vi.fn();
   const loadManagedSkills = vi.fn(async () => {});
+  const reloadProjectViews = vi.fn(async () => {});
   const rendered = renderHook(() => {
     const reporter = useStatusReporter(t);
     const redeploy = useRedeploy({
@@ -160,10 +172,12 @@ function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () =>
       },
       library: { replaceCatalog, loadManagedSkills },
       toolLabelById: { codex: "Codex", agents_skills: ".agents/skills" },
+      projectLabelById: {},
+      reloadProjectViews,
     });
     return { reporter, redeploy };
   });
-  return { ...rendered, offerDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills };
+  return { ...rendered, offerDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills, reloadProjectViews };
 }
 
 const calls = (command: string) => mockInvoke.mock.calls.filter(([name]) => name === command);
@@ -218,8 +232,11 @@ describe("useRedeploy launch check", () => {
     expect(offerDialog).not.toHaveBeenCalled();
   });
 
-  it("offers new work although an earlier offer was declined", async () => {
-    redeployOfferDeclinedPreference.write(redeployOfferSignature({ ...PREVIEW, harnesses: ["codex"] }));
+  it.each([
+    ["another harness", { ...PREVIEW, harnesses: ["codex"] }],
+    ["a project's Deployments", { ...PREVIEW, projects: { correction: 0, migration: 0 } }],
+  ])("offers new work although an earlier offer was declined: %s", async (_what, declined) => {
+    redeployOfferDeclinedPreference.write(redeployOfferSignature(declined));
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { offerDialog } = render();
 
@@ -229,7 +246,7 @@ describe("useRedeploy launch check", () => {
   it("records the journal the launch check finished as a background run", async () => {
     const finished: RedeployReport = {
       ...EMPTY_REPORT,
-      journal: [{ entry_id: "e1", skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished" }],
+      journal: [{ entry_id: "e1", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished" }],
     };
     stubBackend({ check: { finished, preview: NONE }, runs: [] });
     const { result } = render();
@@ -256,7 +273,7 @@ describe("useRedeploy launch check", () => {
 describe("useRedeploy run", () => {
   it("accepting runs the move under the lifecycle, asks once, retries with the answers", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [ASKING, ANSWERED] });
-    const { result, ask, dismissDialog, replaceCatalog } = render((rows) => {
+    const { result, ask, dismissDialog, replaceCatalog, reloadProjectViews } = render((rows) => {
       // Overwrite alpha's folder; delete beta's edited copy.
       expect(rows.map((row) => [row.skillId, row.question])).toEqual([
         ["alpha", "occupied"],
@@ -278,6 +295,7 @@ describe("useRedeploy run", () => {
     expect(runs[1][1]).toEqual([
       {
         question: "occupied",
+        project_id: null,
         skill_id: "alpha",
         folder_key: "agents_skills",
         row_ids: ["row-alpha"],
@@ -287,6 +305,8 @@ describe("useRedeploy run", () => {
       { question: "edited_copy", entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
     ]);
     expect(replaceCatalog).toHaveBeenCalledWith(ANSWERED.skills);
+    // The project world answers for its own views: once, after the retry.
+    expect(reloadProjectViews).toHaveBeenCalledTimes(1);
     expect(result.current.redeploy.pendingCount).toBe(0);
     expect(result.current.reporter.pending).toBeNull();
     // One run recorded, from the merged report.
@@ -343,9 +363,9 @@ describe("useRedeploy run", () => {
     expect(result.current.reporter.pending).toBeNull();
   });
 
-  it("a run that throws re-reads the catalog and the preview", async () => {
+  it("a run that throws re-reads the catalog, the project views and the preview", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
-    const { result, loadManagedSkills } = render();
+    const { result, loadManagedSkills, reloadProjectViews } = render();
     await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
 
     await act(async () => {
@@ -353,14 +373,8 @@ describe("useRedeploy run", () => {
     });
 
     expect(loadManagedSkills).toHaveBeenCalled();
+    expect(reloadProjectViews).toHaveBeenCalledTimes(1);
     expect(calls("getRedeployLaunchCheck").length).toBeGreaterThanOrEqual(2);
-  });
-});
-
-describe("redeployPendingCount", () => {
-  it("counts every move and every journal entry", () => {
-    expect(redeployPendingCount(null)).toBe(0);
-    expect(redeployPendingCount({ ...PREVIEW, journal: 2 })).toBe(5);
   });
 });
 

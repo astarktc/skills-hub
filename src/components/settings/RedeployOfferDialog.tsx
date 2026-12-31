@@ -2,6 +2,7 @@ import { memo } from "react";
 import type { TFunction } from "i18next";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { LayerOf } from "../../hooks/useSurfaceState";
+import { redeployPendingCount } from "../../lib/reportOutcome";
 
 type RedeployOfferDialogProps = {
   /** The offered layer (`surface.layer("redeployOffer")`), or null while closed. */
@@ -23,8 +24,7 @@ type RedeployOfferDialogProps = {
  */
 const RedeployOfferDialog = ({ layer, labelOf, onAccept, onDecline, t }: RedeployOfferDialogProps) => {
   const preview = layer?.preview ?? null;
-  const moves = preview ? preview.global.correction + preview.global.migration : 0;
-  const count = preview ? moves + preview.journal : 0;
+  const count = redeployPendingCount(preview);
   return (
     <ConfirmDialog
       open={layer !== null}

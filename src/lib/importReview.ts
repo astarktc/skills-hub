@@ -142,6 +142,13 @@ export type CopyFate =
   | "linked"
   | "removed"
   | "leftInPlace"
+  /**
+   * A copy with those bytes in a harness's **former** folder, under a deploy:
+   * nothing lands on it, so it goes once the harness has the skill in the
+   * folder it reads now (the backend keeps it while another harness needs it).
+   */
+  | "chosenSuperseded"
+  | "superseded"
   /** A copy that differs, in a harness the deploy reaches: the overwrite ask decides. */
   | "askFirst";
 
@@ -152,6 +159,8 @@ export const COPY_FATE_KEY: Readonly<Record<CopyFate, string>> = {
   linked: "importReview.fate.linked",
   removed: "importReview.fate.removed",
   leftInPlace: "importReview.fate.leftInPlace",
+  chosenSuperseded: "importReview.fate.chosenSuperseded",
+  superseded: "importReview.fate.superseded",
   askFirst: "importReview.fate.askFirst",
 };
 
@@ -274,9 +283,11 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
   const identicalHarnesses: string[] = [];
   let identical = 0;
 
-  const originalFate = (chosen: boolean): CopyFate =>
+  const originalFate = (chosen: boolean, formerDir: boolean): CopyFate =>
     autoDeploy
-      ? chosen ? "chosenLinked" : "linked"
+      ? formerDir
+        ? chosen ? "chosenSuperseded" : "superseded"
+        : chosen ? "chosenLinked" : "linked"
       : choices.removeOriginals
         ? chosen ? "chosenRemoved" : "removed"
         : chosen ? "chosenLeft" : "leftInPlace";
@@ -305,8 +316,13 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
           sameAsManaged: variant.same_as_managed,
           chosen: false,
           // Replace links an identical copy at once; any other copy is the
-          // overwrite ask's to decide (D12), never a silent overwrite.
-          fate: replace ? (variant.same_as_managed === true ? "linked" : "askFirst") : null,
+          // overwrite ask's to decide (D12), never a silent overwrite. In a
+          // former folder no deploy meets it: there is nothing to ask.
+          fate: !replace
+            ? null
+            : variant.same_as_managed === true
+              ? variant.former_dir ? "superseded" : "linked"
+              : variant.former_dir ? "leftInPlace" : "askFirst",
         })),
       });
       continue;
@@ -324,10 +340,10 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       const fate: CopyFate | null = !checked
         ? null
         : same
-          ? originalFate(chosen)
+          ? originalFate(chosen, variant.former_dir)
           : removeOthers
             ? "removed"
-            : autoDeploy && deployTools.includes(variant.tool)
+            : autoDeploy && !variant.former_dir && deployTools.includes(variant.tool)
               ? "askFirst"
               : "leftInPlace";
       return { ...base(variant), sameAsManaged: null, chosen, fate };
@@ -340,7 +356,8 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       copies,
       chosenPath,
       others: group.variants.filter((variant) => !sameAsChosen(group, variant, chosenPath)).length,
-      groupFate: checked && !group.has_conflict ? (autoDeploy ? "linked" : choices.removeOriginals ? "removed" : "leftInPlace") : null,
+      // Copies in former folders have a fate of their own, said per copy.
+      groupFate: checked && !group.has_conflict && !(autoDeploy && group.variants.some((variant) => variant.former_dir)) ? (autoDeploy ? "linked" : choices.removeOriginals ? "removed" : "leftInPlace") : null,
       removeOthers,
       removeOthersThen: removeOthers ? (autoDeploy ? "deployed" : "nothingDeployed") : null,
       harnesses,
@@ -478,31 +495,29 @@ export function importResultRows(
       const error = row.status.status === "failed" || row.status.status === "skipped" ? row.status.error : null;
       lines.push(t("importReview.result.notDeployed", { harness: labelOf(labels, row.tool_key), reason: describeCommandError(error, t) ?? "" }));
     }
-    if (status.status === "imported") {
-      const by = (kindOf: OriginalOutcome["status"]["status"]) =>
-        status.originals.filter((original) => original.status.status === kindOf).map((original) => original.tool);
-      const removed = by("removed");
-      const left = by("left_in_place");
-      const kept = by("kept_divergent");
-      if (removed.length > 0) lines.push(t("importReview.result.removed", { harnesses: list(removed) }));
-      if (left.length > 0) lines.push(t("importReview.result.leftInPlace", { harnesses: list(left) }));
-      if (kept.length > 0) {
-        if (!ctx.keptByChoice?.has(name)) attention = true;
-        lines.push(t("importReview.result.keptDifferent", { harnesses: list(kept) }));
-      }
-      for (const original of status.originals) {
-        if (original.status.status !== "failed") continue;
-        attention = true;
-        const error = original.status.error;
-        lines.push(
-          error.code === "IDENTITY_UNKNOWN"
-            ? t("importReview.result.identityUnknown", { harness: labelOf(labels, original.tool) })
-            : t("importReview.result.removeFailed", {
-                harness: labelOf(labels, original.tool),
-                reason: describeCommandError(error, t) ?? "",
-              }),
-        );
-      }
+    const by = (kindOf: OriginalOutcome["status"]["status"]) =>
+      status.originals.filter((original) => original.status.status === kindOf).map((original) => original.tool);
+    const removed = by("removed");
+    const left = by("left_in_place");
+    const kept = by("kept_divergent");
+    if (removed.length > 0) lines.push(t("importReview.result.removed", { harnesses: list(removed) }));
+    if (left.length > 0) lines.push(t("importReview.result.leftInPlace", { harnesses: list(left) }));
+    if (kept.length > 0) {
+      if (!ctx.keptByChoice?.has(name)) attention = true;
+      lines.push(t("importReview.result.keptDifferent", { harnesses: list(kept) }));
+    }
+    for (const original of status.originals) {
+      if (original.status.status !== "failed") continue;
+      attention = true;
+      const error = original.status.error;
+      lines.push(
+        error.code === "IDENTITY_UNKNOWN"
+          ? t("importReview.result.identityUnknown", { harness: labelOf(labels, original.tool) })
+          : t("importReview.result.removeFailed", {
+              harness: labelOf(labels, original.tool),
+              reason: describeCommandError(error, t) ?? "",
+            }),
+      );
     }
     return { name, status: kind, lines, attention, retryable: false };
   });

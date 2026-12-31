@@ -110,6 +110,8 @@ describe("useToolCatalog", () => {
     expect(result.current.isFolderDetected("goose")).toBe(false);
     expect(result.current.isFolderDetected("gone_tool")).toBe(false);
     expect(result.current.toolLabelById).toMatchObject({ cursor: "Cursor (i18n)", goose: "GOOSE" });
+    // A row may still name a harness that was retired: a label, never a tool.
+    expect(result.current.toolLabelById.clawdbot).toBe(t("tools.clawdbot"));
     expect(result.current.installedToolIds).toEqual(["claude", "pi", "cursor"]);
     expect(result.current.installedTools.map((tool) => tool.id)).toEqual(["claude", "pi", "cursor"]);
     // Only groups of two or more: a standalone tool maps to nothing.

@@ -568,7 +568,15 @@ function App() {
   const handleSyncAllNewTools = useNewHarnessesDeploy({ sync, surface, reporter, actions, t });
   // The redeploy (round 20 #108): the launch check's offer, the run and the
   // Harnesses pane's "Move N Deployments" line.
-  const redeploy = useRedeploy({ t, reporter, surface, library, toolLabelById });
+  const redeploy = useRedeploy({
+    t,
+    reporter,
+    surface,
+    library,
+    toolLabelById,
+    projectLabelById,
+    reloadProjectViews: projects.reloadViews,
+  });
   const { pendingCount: redeployPending, run: runRedeploy } = redeploy;
   const redeployLine = useMemo(
     () => ({ pendingCount: redeployPending, onRun: () => void runRedeploy() }),
