@@ -144,6 +144,7 @@ fn to_project_dto_includes_sync_status() {
         last_error: Some("test error".to_string()),
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: now,
     };
     store.add_project_skill_assignment(&assignment).unwrap();
@@ -195,6 +196,7 @@ fn list_project_dtos_returns_counts() {
             last_error: None,
             synced_at: None,
             content_hash: None,
+            target_path: None,
             created_at: now,
         })
         .unwrap();

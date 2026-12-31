@@ -44,7 +44,7 @@
 //!     and only inside a skills folder the row that proved the occupant its
 //!     own is managed in (`Claim::Within`: a global row's current and former
 //!     registry dirs, `placement::managed_global_dirs`; an assignment's
-//!     project skills dir), so a stored path outside them is refused
+//!     current and former project dirs, `placement::managed_project_dirs`), so a stored path outside them is refused
 //!     (`ResolvesElsewhere`). A refusal is a failure like any other (the row
 //!     is kept `error`).
 //!     The `Skill` scope's own central copy is the one exception, removed
@@ -109,9 +109,7 @@ use crate::core::{
     },
     sync_engine::{remove_central_copy, remove_path_any, typed_removal_failure},
     sync_status::SyncStatus,
-    tool_adapters::{
-        adapter_by_key, ensure_path_within_tool_dirs, installed_set_in, project_skills_dir_in,
-    },
+    tool_adapters::{adapter_by_key, ensure_path_within_tool_dirs, installed_set_in},
 };
 
 /// What an operator asked to remove. Planning input.
@@ -256,7 +254,8 @@ struct RowEvidence {
     deployed: Deployed,
     /// The skills folders the row's artifact may lie in — a global row's
     /// current and former registry dirs of its harness and folder
-    /// (`placement::managed_global_dirs`), an assignment's project skills dir.
+    /// (`placement::managed_global_dirs`), an assignment's project skills dirs,
+    /// as they are and as they were (`placement::managed_project_dirs`).
     /// A removal is admitted physically inside them (`Claim::Within`), so a
     /// stored path outside every managed folder is refused, never removed.
     managed: Vec<PathBuf>,
@@ -762,7 +761,7 @@ impl<'a> TargetBuilder<'a> {
     }
 
     /// Resolve each assignment row's project-scope artifact path. A row whose
-    /// project or tool can no longer be resolved has no locatable artifact,
+    /// project is gone, or that nothing locates, has no artifact to plan,
     /// so it is not planned (and not settled) — the project-side callers own
     /// that case.
     fn push_assignments(&mut self, assignments: Vec<ProjectSkillAssignmentRecord>) -> Result<()> {
@@ -785,21 +784,14 @@ impl<'a> TargetBuilder<'a> {
                 );
                 continue;
             };
-            let Some(adapter) = adapter_by_key(&assignment.tool) else {
-                log::warn!(
-                    "artifact removal: assignment {} names unknown tool {}",
-                    assignment.id,
-                    assignment.tool
-                );
-                continue;
-            };
             let skill = self.skill(&assignment.skill_id)?;
-            // One naming rule for project artifacts: the stored assignment name
-            // (`project_sync::assignment_artifact_name`); the live skill row is
-            // its fallback supplier, read only for an un-backfilled row. A name
-            // that is not one folder name is refused here, nothing read.
+            // Where the row recorded its Deployment
+            // (`project_sync::resolve_assignment_artifact`): never the
+            // registry's current dir, which a correction may have moved past
+            // the artifact. A row with no recorded place whose name is not one
+            // folder name is refused here, nothing read.
             let resolved =
-                resolve_assignment_artifact(Path::new(&project.path), adapter, &assignment, || {
+                resolve_assignment_artifact(Path::new(&project.path), &assignment, || {
                     Ok(skill.as_ref().map(|skill| skill.name.clone()))
                 });
             let resolved = match resolved {
@@ -820,16 +812,18 @@ impl<'a> TargetBuilder<'a> {
             };
             let Some(path) = resolved else {
                 log::warn!(
-                    "artifact removal: assignment {} has no skill name to locate its artifact",
-                    assignment.id
+                    "artifact removal: nothing locates assignment {}'s artifact (tool {})",
+                    assignment.id,
+                    assignment.tool
                 );
                 continue;
             };
             let own = RowEvidence {
                 deployed: Deployed::of_assignment(&assignment, skill.as_ref()),
-                managed: project_skills_dir_in(Path::new(&project.path), adapter)
-                    .into_iter()
-                    .collect(),
+                managed: placement::managed_project_dirs(
+                    Path::new(&project.path),
+                    &assignment.tool,
+                ),
             };
             self.push(path, row_ref, own);
         }
@@ -1091,14 +1085,9 @@ fn live_records_outside(store: &SkillStore, in_scope: &HashSet<RowKey>) -> Resul
             {
                 continue;
             }
-            let Some(adapter) = adapter_by_key(&assignment.tool) else {
-                continue;
-            };
             let live_name = names.get(&assignment.skill_id).cloned();
             if let Ok(Some(path)) =
-                resolve_assignment_artifact(Path::new(&project.path), adapter, &assignment, || {
-                    Ok(live_name)
-                })
+                resolve_assignment_artifact(Path::new(&project.path), &assignment, || Ok(live_name))
             {
                 records.push(LiveRecord {
                     path,

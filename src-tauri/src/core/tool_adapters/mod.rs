@@ -3050,7 +3050,7 @@ pub fn mark_installed_in(roots: &HostRoots, adapter: &ToolAdapter) {
 /// `C:\Users\op\.claude/skills` (#103). Unix spelling is unchanged. A path
 /// recorded with mixed separators still compares equal: `Path` compares
 /// components, and Windows accepts both separators.
-fn join_relative(root: &Path, relative: &str) -> PathBuf {
+pub(crate) fn join_relative(root: &Path, relative: &str) -> PathBuf {
     let mut path = root.to_path_buf();
     path.extend(relative.split('/').filter(|part| !part.is_empty()));
     path

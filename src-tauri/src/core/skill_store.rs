@@ -17,7 +17,7 @@ const LEGACY_APP_IDENTIFIERS: &[&str] = &[
 ];
 
 // Schema versioning: bump when making changes and add a migration step.
-const SCHEMA_VERSION: i32 = 12;
+const SCHEMA_VERSION: i32 = 13;
 
 /// V11: Skill health — the last settled outcome of a skill-level operation
 /// (`core::skill_health`): its kind, the tagged `CommandError` as JSON, and
@@ -43,6 +43,19 @@ const MIGRATION_V12_RELINQUISH: &str =
 UPDATE project_skill_assignments SET synced_at = NULL, content_hash = NULL
   WHERE status = 'disabled';";
 
+/// V13: a project assignment records where its Deployment was written, as a
+/// global row does (round 20 ticket 11, operator 2026-12-31). Existing rows
+/// are backfilled from the place 1.3.6 resolved for them
+/// (`core::assignment_paths`), so a corrected project dir never repoints one.
+const MIGRATION_V13_PATH: &str =
+    "ALTER TABLE project_skill_assignments ADD COLUMN target_path TEXT NULL;";
+
+/// V13: a journal entry's scope — NULL for a global row's, else the project
+/// whose assignment row it names. `CREATE TABLE IF NOT EXISTS` changes nothing
+/// on a database that already holds the journal (1.3.5, 1.3.6), so the column
+/// is added here.
+const MIGRATION_V13_JOURNAL: &str = "ALTER TABLE redeploy_journal ADD COLUMN project_id TEXT NULL;";
+
 /// The redeploy's journal (`core::redeploy`): one entry per old artifact a
 /// redeploy owes a removal of — written in the same transaction as the row
 /// switch that superseded it, deleted once it is removed or reported left
@@ -58,7 +71,8 @@ const REDEPLOY_JOURNAL_DDL: &str = "CREATE TABLE IF NOT EXISTS redeploy_journal 
   new_path TEXT NOT NULL,
   new_entry TEXT NOT NULL,
   state TEXT NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  project_id TEXT NULL
 );";
 
 // Minimal schema for MVP: skills, skill_targets, settings, discovered_skills(optional).
@@ -313,6 +327,15 @@ pub struct ProjectSkillAssignmentRecord {
     pub synced_at: Option<i64>,
     pub content_hash: Option<String>,
     pub created_at: i64,
+    /// Where the row's Deployment was actually written (or, for a row that
+    /// never deployed, would be), as a global row's `target_path` — what every
+    /// reader of the row's artifact resolves it by
+    /// (`project_sync::resolve_assignment_artifact`), never the registry's
+    /// current project dir: a corrected dir must not repoint a row at a place
+    /// nothing was deployed to (ADR-0007 rule 2). Backfilled by V13; `None`
+    /// only for a row nothing could locate then (an unknown harness, a name
+    /// that is not one folder name).
+    pub target_path: Option<String>,
 }
 
 /// One project deployment of a Managed skill as the library listing reads it:
@@ -362,6 +385,8 @@ pub struct RedeployJournalRecord {
     /// artifact; `core::redeploy` owns the rule).
     pub state: String,
     pub created_at: i64,
+    /// The project whose assignment `row_id` names; `None`: a global row.
+    pub project_id: Option<String>,
 }
 
 /// What a redeploy writes to the row that records a Deployment's new place
@@ -490,10 +515,12 @@ pub enum TargetTransition<'a> {
 /// than left to positional `None`s.
 #[derive(Clone, Copy, Debug)]
 pub enum AssignmentTransition<'a> {
-    /// A sync just succeeded: records the mode used, the timestamp, and the
-    /// source content hash (copies only) so drift can be detected later.
+    /// A sync just succeeded: records the mode used, where the artifact was
+    /// written, the timestamp, and the source content hash (copies only) so
+    /// drift can be detected later.
     SyncCompleted {
         mode: SyncMode,
+        target_path: &'a str,
         synced_at: i64,
         content_hash: Option<&'a str>,
     },
@@ -576,8 +603,8 @@ fn insert_journal_entry(conn: &Connection, entry: &RedeployJournalRecord) -> Res
     conn.execute(
         "INSERT INTO redeploy_journal (
            id, row_id, skill_id, tool, old_path, old_entry, old_content_hash,
-           new_path, new_entry, state, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+           new_path, new_entry, state, created_at, project_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         params![
             entry.id,
             entry.row_id,
@@ -589,7 +616,8 @@ fn insert_journal_entry(conn: &Connection, entry: &RedeployJournalRecord) -> Res
             entry.new_path,
             entry.new_entry,
             entry.state,
-            entry.created_at
+            entry.created_at,
+            entry.project_id
         ],
     )?;
     Ok(())
@@ -655,6 +683,8 @@ impl SkillStore {
                 tx.execute_batch(MIGRATION_V11)?;
                 // V12: the deployed Content identity of a global row
                 tx.execute_batch(MIGRATION_V12_COLUMN)?;
+                // V13: where an assignment's Deployment was written
+                tx.execute_batch(MIGRATION_V13_PATH)?;
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             } else if user_version < SCHEMA_VERSION {
                 // Incremental migrations
@@ -736,6 +766,19 @@ impl SkillStore {
                         tx.execute_batch(MIGRATION_V12_COLUMN)?;
                     }
                     tx.execute_batch(MIGRATION_V12_RELINQUISH)?;
+                }
+                if user_version < 13 {
+                    // Both columns presence-guarded like V9–V12; the backfill
+                    // writes only rows without a path, so the step is
+                    // idempotent.
+                    if !column_exists(&tx, "project_skill_assignments", "target_path")? {
+                        tx.execute_batch(MIGRATION_V13_PATH)?;
+                    }
+                    super::assignment_paths::backfill_v13(&tx)?;
+                    tx.execute_batch(REDEPLOY_JOURNAL_DDL)?;
+                    if !column_exists(&tx, "redeploy_journal", "project_id")? {
+                        tx.execute_batch(MIGRATION_V13_JOURNAL)?;
+                    }
                 }
                 tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
             } else if user_version > SCHEMA_VERSION {
@@ -1452,7 +1495,7 @@ impl SkillStore {
     ) -> Result<Vec<ProjectSkillAssignmentRecord>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at
+                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at, target_path
                  FROM project_skill_assignments
                  WHERE skill_id = ?1",
             )?;
@@ -1472,6 +1515,7 @@ impl SkillStore {
                     synced_at: row.get(8)?,
                     content_hash: row.get(9)?,
                     created_at: row.get(10)?,
+                    target_path: row.get(11)?,
                 })
             })?;
             let mut items = Vec::new();
@@ -1482,18 +1526,57 @@ impl SkillStore {
         })
     }
 
+    /// Re-point a project at `new_path`, taking every path recorded under its
+    /// old root along, in one transaction: its assignments' `target_path` and
+    /// its redeploy journal entries. The operator says the project's folder is
+    /// there now, and what the app deployed in it is part of that folder. A
+    /// recorded path elsewhere is left as it is (the removal fence refuses it).
+    /// What stands at the new paths is never assumed: ownership and the
+    /// journal's physical identities are checked when acting.
     pub fn update_project_path(&self, project_id: &str, new_path: &str, now_ms: i64) -> Result<()> {
         self.with_conn(|conn| {
-            let rows = conn.execute(
-                "UPDATE projects SET path = ?1, updated_at = ?2 WHERE id = ?3",
-                params![new_path, now_ms, project_id],
-            )?;
-            if rows == 0 {
+            let tx = conn.unchecked_transaction()?;
+            let old_root: Option<String> = tx
+                .query_row(
+                    "SELECT path FROM projects WHERE id = ?1",
+                    params![project_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(old_root) = old_root else {
                 anyhow::bail!(SignalError::NotFound {
                     kind: "project".to_string(),
                     id: project_id.to_string(),
                 });
+            };
+            for (table, column) in [
+                ("project_skill_assignments", "target_path"),
+                ("redeploy_journal", "old_path"),
+                ("redeploy_journal", "new_path"),
+            ] {
+                let recorded: Vec<(String, String)> = tx
+                    .prepare(&format!(
+                        "SELECT id, {column} FROM {table}
+                         WHERE project_id = ?1 AND {column} IS NOT NULL"
+                    ))?
+                    .query_map(params![project_id], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<rusqlite::Result<_>>()?;
+                for (id, path) in recorded {
+                    let Ok(under_root) = Path::new(&path).strip_prefix(&old_root) else {
+                        continue;
+                    };
+                    let moved = Path::new(new_path).join(under_root);
+                    tx.execute(
+                        &format!("UPDATE {table} SET {column} = ?1 WHERE id = ?2"),
+                        params![moved.to_string_lossy(), id],
+                    )?;
+                }
             }
+            tx.execute(
+                "UPDATE projects SET path = ?1, updated_at = ?2 WHERE id = ?3",
+                params![new_path, now_ms, project_id],
+            )?;
+            tx.commit()?;
             Ok(())
         })
     }
@@ -1629,8 +1712,8 @@ impl SkillStore {
         self.with_conn(|conn| {
             conn.execute(
                 "INSERT INTO project_skill_assignments
-                 (id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                 (id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at, target_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     record.id,
                     record.project_id,
@@ -1642,7 +1725,8 @@ impl SkillStore {
                     record.last_error,
                     record.synced_at,
                     record.content_hash,
-                    record.created_at
+                    record.created_at,
+                    record.target_path
                 ],
             )?;
             Ok(())
@@ -1702,7 +1786,7 @@ impl SkillStore {
     ) -> Result<Vec<ProjectSkillAssignmentRecord>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at
+                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at, target_path
                  FROM project_skill_assignments
                  WHERE project_id = ?1
                  ORDER BY tool ASC, created_at ASC",
@@ -1723,6 +1807,7 @@ impl SkillStore {
                     synced_at: row.get(8)?,
                     content_hash: row.get(9)?,
                     created_at: row.get(10)?,
+                    target_path: row.get(11)?,
                 })
             })?;
 
@@ -1904,11 +1989,16 @@ impl SkillStore {
         assignment_id: &str,
         transition: AssignmentTransition<'_>,
     ) -> Result<()> {
+        let written_at = match transition {
+            AssignmentTransition::SyncCompleted { target_path, .. } => Some(target_path),
+            _ => None,
+        };
         let (status, last_error, mode, claim) = match transition {
             AssignmentTransition::SyncCompleted {
                 mode,
                 synced_at,
                 content_hash,
+                ..
             } => (
                 SyncStatus::Synced,
                 None,
@@ -1937,13 +2027,14 @@ impl SkillStore {
             }
             AssignmentTransition::Reconciled { status } => (status, None, None, ClaimWrite::Keep),
         };
-        let (claim_sql, synced_at, content_hash) = claim.sql(5);
+        let (claim_sql, synced_at, content_hash) = claim.sql(6);
         self.with_conn(|conn| {
             conn.execute(
                 &format!(
                     "UPDATE project_skill_assignments
                      SET status = ?1, last_error = ?2,
-                         mode = COALESCE(?3, mode){claim_sql}
+                         mode = COALESCE(?3, mode),
+                         target_path = COALESCE(?5, target_path){claim_sql}
                      WHERE id = ?4"
                 ),
                 params![
@@ -1951,6 +2042,7 @@ impl SkillStore {
                     last_error,
                     mode.map(SyncMode::as_str),
                     assignment_id,
+                    written_at,
                     synced_at,
                     content_hash
                 ],
@@ -1968,7 +2060,7 @@ impl SkillStore {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error,
-                        synced_at, content_hash, created_at
+                        synced_at, content_hash, created_at, target_path
                  FROM project_skill_assignments
                  WHERE project_id = ?1 AND skill_id = ?2 AND tool = ?3
                  LIMIT 1",
@@ -1991,6 +2083,7 @@ impl SkillStore {
                         synced_at: row.get(8)?,
                         content_hash: row.get(9)?,
                         created_at: row.get(10)?,
+                        target_path: row.get(11)?,
                     }))
                 }
                 None => Ok(None),
@@ -2005,7 +2098,7 @@ impl SkillStore {
     ) -> Result<Vec<ProjectSkillAssignmentRecord>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
-                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at
+                "SELECT id, project_id, skill_id, skill_name, tool, mode, status, last_error, synced_at, content_hash, created_at, target_path
                  FROM project_skill_assignments
                  WHERE project_id = ?1 AND tool = ?2
                  ORDER BY created_at ASC",
@@ -2026,6 +2119,7 @@ impl SkillStore {
                     synced_at: row.get(8)?,
                     content_hash: row.get(9)?,
                     created_at: row.get(10)?,
+                    target_path: row.get(11)?,
                 })
             })?;
 
@@ -2235,7 +2329,7 @@ impl SkillStore {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(
                 "SELECT id, row_id, skill_id, tool, old_path, old_entry, old_content_hash,
-                        new_path, new_entry, state, created_at
+                        new_path, new_entry, state, created_at, project_id
                  FROM redeploy_journal
                  ORDER BY created_at ASC, rowid ASC",
             )?;
@@ -2252,6 +2346,7 @@ impl SkillStore {
                     new_entry: row.get(8)?,
                     state: row.get(9)?,
                     created_at: row.get(10)?,
+                    project_id: row.get(11)?,
                 })
             })?;
             let mut items = Vec::new();

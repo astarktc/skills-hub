@@ -305,6 +305,7 @@ fn seed_assignment(
             last_error: None,
             synced_at: Some(1),
             content_hash: deployed_identity(&target),
+            target_path: None,
             created_at: 1,
         })
         .expect("add assignment");
@@ -1409,6 +1410,7 @@ fn a_project_artifact_under_a_dir_aliased_onto_the_central_repo_is_refused() {
             &row.id,
             crate::core::skill_store::AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Copy,
+                target_path: &target.to_string_lossy(),
                 synced_at: 1,
                 content_hash: deployed_identity(&central).as_deref(),
             },
@@ -1654,6 +1656,7 @@ fn removal_rows_and_markers_name_the_deployment_folder_they_describe() {
                 last_error: None,
                 synced_at: owned.then_some(1),
                 content_hash: None,
+                target_path: None,
                 created_at: 1,
             })
             .unwrap();

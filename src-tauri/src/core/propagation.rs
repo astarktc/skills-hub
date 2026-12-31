@@ -627,7 +627,7 @@ fn propagate_one_assignment(
     let deployed = Deployed::of_assignment(assignment, Some(skill));
     // A stored name that is not one folder name locates no link of ours: the
     // sync below refuses it (`INVALID_PATH`), as this row's report data.
-    let artifact = match resolve_assignment_artifact(&project_path, adapter, assignment, || {
+    let artifact = match resolve_assignment_artifact(&project_path, assignment, || {
         Ok(Some(skill.name.clone()))
     }) {
         Ok(artifact) => artifact,

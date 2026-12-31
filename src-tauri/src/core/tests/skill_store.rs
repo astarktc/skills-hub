@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use crate::core::skill_store::{
     AssignmentTransition, ProjectAggregate, ProjectRecord, ProjectSkillAssignmentRecord,
-    ProjectToolRecord, SkillRecord, SkillStore, SkillTargetRecord, TargetTransition,
+    ProjectToolRecord, RedeployJournalRecord, SkillRecord, SkillStore, SkillTargetRecord,
+    TargetTransition,
 };
 
 fn make_store() -> (tempfile::TempDir, SkillStore) {
@@ -814,6 +815,7 @@ fn delete_project_cascades_tools_and_assignments() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -867,6 +869,7 @@ fn delete_skill_cascades_project_assignments() {
         last_error: None,
         synced_at: Some(100),
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -967,6 +970,7 @@ fn assignment_crud() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -1010,6 +1014,7 @@ fn assignment_unique_constraint() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign1).unwrap();
@@ -1026,6 +1031,7 @@ fn assignment_unique_constraint() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 200,
     };
     assert!(
@@ -1072,6 +1078,7 @@ fn list_project_assignments_by_project() {
         last_error: None,
         synced_at: Some(100),
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     let a2 = ProjectSkillAssignmentRecord {
@@ -1085,6 +1092,7 @@ fn list_project_assignments_by_project() {
         last_error: None,
         synced_at: Some(200),
         content_hash: None,
+        target_path: None,
         created_at: 200,
     };
     store.add_project_skill_assignment(&a1).unwrap();
@@ -1128,6 +1136,7 @@ fn aggregate_sync_status_all_synced() {
         last_error: None,
         synced_at: Some(100),
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     let a2 = ProjectSkillAssignmentRecord {
@@ -1141,6 +1150,7 @@ fn aggregate_sync_status_all_synced() {
         last_error: None,
         synced_at: Some(200),
         content_hash: None,
+        target_path: None,
         created_at: 200,
     };
     store.add_project_skill_assignment(&a1).unwrap();
@@ -1180,6 +1190,7 @@ fn aggregate_sync_status_mixed() {
         last_error: None,
         synced_at: Some(100),
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     let a2 = ProjectSkillAssignmentRecord {
@@ -1193,6 +1204,7 @@ fn aggregate_sync_status_mixed() {
         last_error: Some("symlink failed".to_string()),
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 200,
     };
     store.add_project_skill_assignment(&a1).unwrap();
@@ -1277,6 +1289,7 @@ fn project_aggregates_reads_every_project_in_one_pass() {
                 last_error: None,
                 synced_at: None,
                 content_hash: None,
+                target_path: None,
                 created_at: 1,
             })
             .unwrap();
@@ -1353,6 +1366,7 @@ fn project_aggregate_counts_tools_assignments_and_skills() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -1389,6 +1403,7 @@ fn list_project_skill_assignments_for_project_tool_filters() {
         last_error: None,
         synced_at: Some(100),
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     let a2 = ProjectSkillAssignmentRecord {
@@ -1402,6 +1417,7 @@ fn list_project_skill_assignments_for_project_tool_filters() {
         last_error: None,
         synced_at: Some(200),
         content_hash: None,
+        target_path: None,
         created_at: 200,
     };
     store.add_project_skill_assignment(&a1).unwrap();
@@ -1468,6 +1484,7 @@ fn v5_migration_adds_content_hash() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -1478,6 +1495,7 @@ fn v5_migration_adds_content_hash() {
             "a1",
             AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Copy,
+                target_path: "/proj/.claude/skills/alpha",
                 synced_at: 1000,
                 content_hash: Some("abc123"),
             },
@@ -1521,6 +1539,7 @@ fn update_assignment_status_coalesce() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 100,
     };
     store.add_project_skill_assignment(&assign).unwrap();
@@ -1531,6 +1550,7 @@ fn update_assignment_status_coalesce() {
             "a1",
             AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Symlink,
+                target_path: "/proj/.claude/skills/alpha",
                 synced_at: 1000,
                 content_hash: None,
             },
@@ -1597,6 +1617,7 @@ fn project_aggregate_sync_status_treats_missing_as_error() {
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: 1,
     };
     store.add_project_skill_assignment(&assignment).unwrap();
@@ -1614,10 +1635,93 @@ fn update_project_path_changes_path() {
         updated_at: 1,
     };
     store.register_project(&project).unwrap();
+    store
+        .upsert_skill(&make_skill("s1", "alpha", "/central/alpha", 1))
+        .unwrap();
+    let assignment = |tool: &str, target_path: Option<&str>| ProjectSkillAssignmentRecord {
+        id: tool.to_string(),
+        project_id: "p1".to_string(),
+        skill_id: "s1".to_string(),
+        skill_name: "alpha".to_string(),
+        tool: tool.to_string(),
+        mode: SyncMode::Symlink,
+        status: SyncStatus::Synced,
+        last_error: None,
+        synced_at: Some(1),
+        content_hash: None,
+        created_at: 1,
+        target_path: target_path.map(str::to_string),
+    };
+    for row in [
+        assignment("kilo_code", Some("/tmp/old/.kilocode/skills/alpha")),
+        assignment("mux", Some("/tmp/older/.mux/skills/alpha")),
+        assignment("pi", None),
+    ] {
+        store.add_project_skill_assignment(&row).unwrap();
+    }
+    let entry = |id: &str, project_id: Option<&str>| RedeployJournalRecord {
+        id: id.to_string(),
+        row_id: "kilo_code".to_string(),
+        skill_id: "s1".to_string(),
+        tool: "kilo_code".to_string(),
+        old_path: "/tmp/old/.kilocode/skills/alpha".to_string(),
+        old_entry: "{}".to_string(),
+        old_content_hash: None,
+        new_path: "/tmp/old/.kilo/skills/alpha".to_string(),
+        new_entry: "{}".to_string(),
+        state: "pending".to_string(),
+        created_at: 1,
+        project_id: project_id.map(str::to_string),
+    };
+    for entry in [entry("ours", Some("p1")), entry("global", None)] {
+        store.insert_redeploy_journal_entry(&entry).unwrap();
+    }
+
     store.update_project_path("p1", "/tmp/new", 2).unwrap();
+
     let updated = store.get_project_by_id("p1").unwrap().unwrap();
     assert_eq!(updated.path, "/tmp/new");
     assert_eq!(updated.updated_at, 2);
+    // What the app deployed in the project's folder is part of it: every
+    // place recorded under the old root follows, and nothing else does.
+    let place = |tool: &str| {
+        store
+            .get_project_skill_assignment("p1", "s1", tool)
+            .unwrap()
+            .unwrap()
+            .target_path
+            .map(PathBuf::from)
+    };
+    assert_eq!(
+        place("kilo_code"),
+        Some(PathBuf::from("/tmp/new/.kilocode/skills/alpha"))
+    );
+    assert_eq!(
+        place("mux"),
+        Some(PathBuf::from("/tmp/older/.mux/skills/alpha")),
+        "a folder that only shares the prefix is not the project's"
+    );
+    assert_eq!(place("pi"), None);
+    let journal = store.list_redeploy_journal().unwrap();
+    let paths = |id: &str| {
+        let entry = journal.iter().find(|entry| entry.id == id).unwrap();
+        (
+            PathBuf::from(&entry.old_path),
+            PathBuf::from(&entry.new_path),
+        )
+    };
+    assert_eq!(
+        paths("ours"),
+        (
+            PathBuf::from("/tmp/new/.kilocode/skills/alpha"),
+            PathBuf::from("/tmp/new/.kilo/skills/alpha")
+        )
+    );
+    assert_eq!(
+        paths("global").0,
+        PathBuf::from("/tmp/old/.kilocode/skills/alpha"),
+        "a global entry is not this project's"
+    );
 }
 
 #[test]
@@ -1653,6 +1757,7 @@ fn list_project_skill_assignments_by_skill_returns_correct_rows() {
             last_error: None,
             synced_at: Some(10),
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();
@@ -1668,6 +1773,7 @@ fn list_project_skill_assignments_by_skill_returns_correct_rows() {
             last_error: None,
             synced_at: Some(10),
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();
@@ -1720,6 +1826,7 @@ fn lifecycle_round_trips_every_status_and_mode_through_stored_strings() {
                     last_error: None,
                     synced_at: None,
                     content_hash: None,
+                    target_path: None,
                     created_at: 1,
                 })
                 .unwrap();
@@ -1843,6 +1950,7 @@ fn reconciled_transition_writes_status_and_hash_only() {
             last_error: Some("boom".to_string()),
             synced_at: Some(7),
             content_hash: Some("h1".to_string()),
+            target_path: None,
             created_at: 1,
         })
         .unwrap();
@@ -2386,6 +2494,125 @@ fn v12_migration_records_identity_and_gives_up_disabled_claims() {
     }
 }
 
+/// A database exactly as 1.3.5 and 1.3.6 left it (schema version 12), the
+/// redeploy's journal included: that table has no scope column, and
+/// `CREATE TABLE IF NOT EXISTS` alone would never give it one.
+fn open_v12_database(db: &std::path::Path) {
+    open_v11_database(db);
+    let conn = rusqlite::Connection::open(db).expect("open");
+    conn.execute_batch(super::MIGRATION_V12_COLUMN)
+        .expect("v12");
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS redeploy_journal (
+           id TEXT PRIMARY KEY, row_id TEXT NOT NULL, skill_id TEXT NOT NULL,
+           tool TEXT NOT NULL, old_path TEXT NOT NULL, old_entry TEXT NOT NULL,
+           old_content_hash TEXT NULL, new_path TEXT NOT NULL, new_entry TEXT NOT NULL,
+           state TEXT NOT NULL, created_at INTEGER NOT NULL);",
+    )
+    .expect("1.3.5's journal");
+    conn.pragma_update(None, "user_version", 12).expect("v12");
+}
+
+/// V13 (round 20 ticket 11): every assignment row records where 1.3.6 wrote
+/// its Deployment, whatever the registry says now: the dirs a later
+/// correction left, the retired harnesses' included. A row nothing could
+/// locate keeps none. A 1.3.5 journal gains its scope, its entries global.
+/// Presence-guarded and idempotent: a path already recorded is never rewritten.
+#[test]
+fn v13_migration_records_where_each_assignment_was_deployed() {
+    for columns_already_there in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = dir.path().join("test.db");
+        open_v12_database(&db);
+        let conn = rusqlite::Connection::open(&db).expect("open");
+        if columns_already_there {
+            conn.execute_batch(
+                "ALTER TABLE project_skill_assignments ADD COLUMN target_path TEXT NULL;
+                 ALTER TABLE redeploy_journal ADD COLUMN project_id TEXT NULL;",
+            )
+            .expect("partial v13");
+        }
+        conn.execute_batch(
+            "INSERT INTO skills (id, name, source_type, central_path,
+                                 created_at, updated_at, last_seen_at, status)
+             VALUES ('s1', 'renamed', 'local', '/central/alpha', 1, 1, 1, 'ok');
+             INSERT INTO projects (id, path, created_at, updated_at)
+             VALUES ('p1', '/proj', 1, 1);
+             INSERT INTO redeploy_journal
+             (id, row_id, skill_id, tool, old_path, old_entry, new_path, new_entry, state, created_at)
+             VALUES ('j1', 't1', 's1', 'mux', '/h/.mux/skills/alpha', '{}',
+                     '/h/.xum/skills/alpha', '{}', 'edited', 1);",
+        )
+        .expect("seed v12");
+        let rows = [
+            // Project dirs 1.3.7 corrects, and the retired harnesses'.
+            ("kilo_code", "alpha", Some(".kilocode/skills/alpha")),
+            ("mux", "alpha", Some(".mux/skills/alpha")),
+            ("windsurf", "alpha", Some(".windsurf/skills/alpha")),
+            ("goose", "alpha", Some(".goose/skills/alpha")),
+            ("openhands", "alpha", Some(".openhands/skills/alpha")),
+            ("zencoder", "alpha", Some(".zencoder/skills/alpha")),
+            ("clawdbot", "alpha", Some(".clawdbot/skills/alpha")),
+            ("moltbot", "alpha", Some(".moltbot/skills/alpha")),
+            // Unchanged ones, a harness inside the AGENTS group included.
+            ("openclaw", "alpha", Some("skills/alpha")),
+            ("agents_skills", "alpha", Some(".agents/skills/alpha")),
+            ("cursor", "alpha", Some(".agents/skills/alpha")),
+            // A pre-V6 row stored no name: the skill's current one.
+            ("claude_code", "", Some(".claude/skills/renamed")),
+            // Nothing located these: an unknown harness, a harness with no
+            // project dir, a name that is not one folder name.
+            ("gone_harness", "alpha", None),
+            ("workbuddy", "alpha", None),
+            ("pi", "../../Documents/alpha", None),
+        ];
+        for (tool, name, _) in rows {
+            conn.execute(
+                "INSERT INTO project_skill_assignments
+                 (id, project_id, skill_id, skill_name, tool, mode, status, synced_at, created_at)
+                 VALUES (?1, 'p1', 's1', ?2, ?1, 'symlink', 'synced', 5, 1)",
+                rusqlite::params![tool, name],
+            )
+            .expect("seed assignment");
+        }
+        if columns_already_there {
+            conn.execute_batch(
+                "UPDATE project_skill_assignments SET target_path = '/proj/.trae/skills/alpha'
+                 WHERE tool = 'mux';",
+            )
+            .expect("already recorded");
+        }
+        drop(conn);
+
+        let store = SkillStore::new(db.clone());
+        store.ensure_schema().expect("upgrade");
+        store.ensure_schema().expect("idempotent");
+
+        let version: i32 = rusqlite::Connection::open(&db)
+            .expect("open")
+            .query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, super::SCHEMA_VERSION);
+        for (tool, _, place) in rows {
+            let row = store
+                .get_project_skill_assignment("p1", "s1", tool)
+                .unwrap()
+                .unwrap();
+            let expected = if columns_already_there && tool == "mux" {
+                Some(PathBuf::from("/proj/.trae/skills/alpha"))
+            } else {
+                place.map(|place| PathBuf::from("/proj").join(place))
+            };
+            assert_eq!(row.target_path.map(PathBuf::from), expected, "{tool}");
+            assert_eq!(row.synced_at, Some(5), "{tool}: nothing else changes");
+        }
+        let journal = store.list_redeploy_journal().unwrap();
+        assert_eq!(journal.len(), 1);
+        assert_eq!(journal[0].id, "j1");
+        assert_eq!(journal[0].project_id, None, "a 1.3.5 entry is global");
+    }
+}
+
 /// The claim columns through every transition (ADR-0007): a successful
 /// write records the claim and the deployed identity; a failure keeps both
 /// (ADR-0002); Disable — and a Keep answer over an existing row — gives both
@@ -2497,6 +2724,7 @@ fn transitions_record_keep_and_give_up_the_claim() {
             last_error: None,
             synced_at: Some(5),
             content_hash: Some("h1".into()),
+            target_path: None,
             created_at: 1,
         })
         .unwrap();

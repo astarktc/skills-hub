@@ -39,6 +39,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use super::assignment_paths::{dir_in_1_3_6, dirs_in_1_3_6};
 use super::environment::HostRoots;
 use super::errors::SignalError;
 use super::skill_store::{
@@ -50,7 +51,7 @@ use super::tool_adapters::reads::{
     CLAUDE_PROJECT_DIR, CLAUDE_SKILLS,
 };
 use super::tool_adapters::{
-    adapter_by_key, catalog_rows, deletable_skills_dirs_in, former_skills_dirs_in,
+    adapter_by_key, catalog_rows, deletable_skills_dirs_in, former_skills_dirs_in, join_relative,
     project_skills_dir_in, reader_only_harnesses, skills_dir_in, ToolAdapter, ToolId,
 };
 
@@ -352,6 +353,57 @@ pub fn managed_global_dirs(roots: &HostRoots, key: &str) -> Vec<PathBuf> {
             if !dirs.contains(&dir) {
                 dirs.push(dir);
             }
+        }
+    }
+    dirs
+}
+
+/// The skills folders an assignment row keyed `key` may lie in under
+/// `project_root`: the project counterpart of [`managed_global_dirs`]. The
+/// project skills dirs of the row's own harness and of the folder it describes,
+/// as the registry has them now and as 1.3.6 had them
+/// (`assignment_paths::dir_in_1_3_6`: a row records where its Deployment was
+/// written, which a corrected dir no longer names). A key nothing knows names
+/// no folder of its own, so its row may lie in any of them. The removal and
+/// replacement fences claim these physically; which one a row's artifact is in
+/// is the row's recorded path alone.
+pub fn managed_project_dirs(project_root: &Path, key: &str) -> Vec<PathBuf> {
+    let folder = row_folder(ScopeKind::Project, key);
+    let dirs = under_project(
+        project_root,
+        project_dirs_of(key).chain(project_dirs_of(&folder)),
+    );
+    if dirs.is_empty() {
+        return every_project_dir(project_root);
+    }
+    dirs
+}
+
+/// Every project skills folder under `project_root` the app deploys to, or
+/// deployed to before a correction or a retirement: the claim of a row whose
+/// key nothing knows ([`managed_project_dirs`]), and where Move Library folder
+/// never puts the Library.
+pub fn every_project_dir(project_root: &Path) -> Vec<PathBuf> {
+    under_project(
+        project_root,
+        catalog_rows()
+            .filter_map(|adapter| adapter.project_skills_dir)
+            .chain(dirs_in_1_3_6()),
+    )
+}
+
+/// `key`'s project skills dir now, and the one 1.3.6 deployed it into.
+fn project_dirs_of(key: &str) -> impl Iterator<Item = &'static str> {
+    let current = adapter_by_key(key).and_then(|entry| entry.project_skills_dir);
+    [current, dir_in_1_3_6(key)].into_iter().flatten()
+}
+
+/// Project-relative dirs under `project_root`, each once, in order.
+fn under_project(project_root: &Path, rels: impl Iterator<Item = &'static str>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in rels.map(|rel| join_relative(project_root, rel)) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
         }
     }
     dirs

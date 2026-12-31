@@ -1168,11 +1168,22 @@ mod seams {
         fs::read_to_string(path.join("SKILL.md")).is_ok_and(|text| text.contains("v1"))
     }
 
-    fn set_assignment_name(f: &Fixture, name: &str) {
+    /// A row no place was recorded for (V13 leaves one whose stored name is
+    /// not one folder name), so its stored name still locates it.
+    fn set_unrecorded_assignment_name(f: &Fixture, name: &str) {
         let conn = rusqlite::Connection::open(f.store.db_path()).unwrap();
         conn.execute(
-            "UPDATE project_skill_assignments SET skill_name = ?1",
+            "UPDATE project_skill_assignments SET skill_name = ?1, target_path = NULL",
             [name],
+        )
+        .unwrap();
+    }
+
+    fn record_assignment_at(f: &Fixture, place: &Path) {
+        let conn = rusqlite::Connection::open(f.store.db_path()).unwrap();
+        conn.execute(
+            "UPDATE project_skill_assignments SET target_path = ?1",
+            [place.to_string_lossy()],
         )
         .unwrap();
     }
@@ -1197,7 +1208,7 @@ mod seams {
         let stray = Path::new(&f.project.path).join("Documents/alpha");
         fs::create_dir_all(stray.parent().unwrap()).unwrap();
         fs::rename(&deployed, &stray).unwrap();
-        set_assignment_name(&f, "../../Documents/alpha");
+        set_unrecorded_assignment_name(&f, "../../Documents/alpha");
         f.update_library();
 
         let resync = f.resync();
@@ -1359,22 +1370,23 @@ mod seams {
                     .unwrap();
                 moved.join(".claude/skills/alpha")
             }
-            "assignment name" => {
-                set_assignment_name(f, "alpha2");
-                f.assigned(".claude/skills").with_file_name("alpha2")
+            "recorded place" => {
+                let moved = f.assigned(".claude/skills").with_file_name("alpha2");
+                record_assignment_at(f, &moved);
+                moved
             }
             other => unreachable!("{other}"),
         }
     }
 
-    /// Keep and Overwrite after the project root or the stored assignment
-    /// name changed since the ask: the answer names the asked path, the row
+    /// Keep and Overwrite after the project root or the row's recorded place
+    /// changed since the ask: the answer names the asked path, the row
     /// now resolves elsewhere, so it is stale — `NOT_FOUND`, the folder that
     /// was never asked about survives, the asked one too, the row unchanged.
     /// An answer naming the path the row resolves to now still works.
     #[test]
     fn a_project_answer_applies_only_at_the_path_its_ask_showed() {
-        for change in ["project root", "assignment name"] {
+        for change in ["project root", "recorded place"] {
             for decision in [OverrideDecision::Keep, OverrideDecision::Overwrite] {
                 let f = fixture("claude_code");
                 f.assign();

@@ -1013,6 +1013,7 @@ fn execute(
                     new_entry: serde_json::to_string(&new_entry)?,
                     state: STATE_PENDING.to_string(),
                     created_at: ctx.now,
+                    project_id: None,
                 });
             }
             // Gone already, or physically the new place itself.
@@ -1461,6 +1462,7 @@ fn staged_replace(
         }
         .to_string(),
         created_at: ctx.now,
+        project_id: None,
     };
     if let Err(err) = store.insert_redeploy_journal_entry(&record) {
         discard_stage();
@@ -1529,6 +1531,7 @@ fn staged_replace(
             }
             .to_string(),
             created_at: ctx.now,
+            project_id: None,
         },
     })
 }

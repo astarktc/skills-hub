@@ -39,10 +39,12 @@ pub(crate) fn resolve_project_sync_target(
         .transpose()
 }
 
-/// Which name locates a Project assignment's artifact on disk.
+/// The name a Project assignment's artifact was materialised under: what a
+/// report shows, what a move keeps (`core::redeploy`), and what located the
+/// artifact before rows recorded their place (V13).
 ///
-/// The rule is the **stored** `assignment.skill_name` — the name the artifact
-/// was materialised under — never the live `skill.name`. A Managed skill's
+/// The rule is the **stored** `assignment.skill_name`, never the live
+/// `skill.name`. A Managed skill's
 /// name can change after the assignment row was written (a store update
 /// today; a finalize that renames tomorrow), and the artifact on disk does
 /// not follow: only the stored name still points at it. Propagation, re-sync,
@@ -68,19 +70,39 @@ pub(crate) fn assignment_artifact_name(
     live_name()
 }
 
-/// The path of a Project assignment's artifact: the project's Tool skills
-/// dir joined with [`assignment_artifact_name`] (`live_name` is its
-/// fallback supplier). `None` when the name cannot be resolved, or the Tool
-/// reads no project skills dir. A stored name that is not one folder name
-/// (`../../Documents/alpha`) is the typed refusal ([`resolve_project_sync_target`];
-/// `placement::refused_place` reads where it pointed): nothing may be read,
-/// written or removed for it.
+/// The path of a Project assignment's artifact, and the one answer every
+/// reader of it takes — the listing and its reconcile, re-sync, Enable,
+/// collision answers, Propagation, every removal scope and its in-use rule,
+/// provenance, Move Library folder's relink and the redeploy: the place the
+/// row **recorded** its Deployment at (`target_path`). The registry's current
+/// project dir is never read for a row that has one: a corrected dir would
+/// repoint it at a place nothing was deployed to, so a removal would find
+/// nothing there and orphan the old artifact (ADR-0007 rule 2). Only the
+/// redeploy moves a recorded place, and an updated project path takes it along
+/// (`SkillStore::update_project_path`).
+///
+/// A row with no recorded place is one the V13 backfill could not locate. It
+/// is derived as it always was — the harness's project skills dir joined with
+/// [`assignment_artifact_name`] (`live_name` is its fallback supplier) — which
+/// answers what it did then: `None` for an unknown harness, one with no
+/// project skills dir, or a row with no name; and for a stored name that is not
+/// one folder name (`../../Documents/alpha`) the typed refusal
+/// ([`resolve_project_sync_target`]; `placement::refused_place` reads where it
+/// pointed): nothing may be read, written or removed for it.
+///
+/// Where the answer may be acted on is the fence's question, never this one's:
+/// `placement::managed_project_dirs`.
 pub(crate) fn resolve_assignment_artifact(
     project_path: &Path,
-    adapter: &ToolAdapter,
     assignment: &ProjectSkillAssignmentRecord,
     live_name: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<Option<PathBuf>> {
+    if let Some(recorded) = &assignment.target_path {
+        return Ok(Some(PathBuf::from(recorded)));
+    }
+    let Some(adapter) = tool_adapters::adapter_by_key(&assignment.tool) else {
+        return Ok(None);
+    };
     match assignment_artifact_name(assignment, live_name)? {
         Some(name) => resolve_project_sync_target(project_path, adapter, &name),
         None => Ok(None),
@@ -141,7 +163,7 @@ pub(crate) fn sync_assignment_target(
         });
     }
     let source = Path::new(&ctx.skill.central_path);
-    let target = resolve_assignment_artifact(ctx.project_path, ctx.adapter, assignment, || {
+    let target = resolve_assignment_artifact(ctx.project_path, assignment, || {
         Ok(Some(ctx.skill.name.clone()))
     })?
     .ok_or_else(|| {
@@ -155,12 +177,10 @@ pub(crate) fn sync_assignment_target(
         store: ctx.store,
         skill_id: &ctx.skill.id,
     };
-    // The occupant is replaced only physically inside the project's skills
-    // dir for this folder (`Replace::within`), whatever the rule admitted:
-    // the target is derived, and a derivation is checked where it is used.
-    let managed: Vec<PathBuf> = tool_adapters::project_skills_dir_in(ctx.project_path, ctx.adapter)
-        .into_iter()
-        .collect();
+    // The occupant is replaced only physically inside a project skills folder
+    // managed for this row's harness (`Replace::within`), whatever the rule
+    // admitted: the recorded place is a stored string, checked where it is used.
+    let managed = placement::managed_project_dirs(ctx.project_path, &assignment.tool);
     let outcome = sync_engine::sync_dir_for_tool_within_root(
         ctx.adapter,
         source,
@@ -180,6 +200,7 @@ pub(crate) fn sync_assignment_target(
         &assignment.id,
         AssignmentTransition::SyncCompleted {
             mode: outcome.mode_used,
+            target_path: &target.to_string_lossy(),
             synced_at: ctx.now,
             content_hash: hash.as_deref(),
         },
@@ -294,11 +315,10 @@ fn assign_and_settle(
     };
     // So is a skill whose name is not one folder name: its project path would
     // leave the project skills dir.
-    if let Err(refusal) =
-        resolve_project_sync_target(Path::new(&project.path), adapter, &skill.name)
-    {
-        return Ok(AssignAttempt::Refused(refusal));
-    }
+    let place = match resolve_project_sync_target(Path::new(&project.path), adapter, &skill.name) {
+        Ok(place) => place,
+        Err(refusal) => return Ok(AssignAttempt::Refused(refusal)),
+    };
 
     let record = ProjectSkillAssignmentRecord {
         id: uuid::Uuid::new_v4().to_string(),
@@ -311,6 +331,7 @@ fn assign_and_settle(
         last_error: None,
         synced_at: None,
         content_hash: None,
+        target_path: place.map(|place| place.to_string_lossy().into_owned()),
         created_at: now,
     };
     store.add_project_skill_assignment(&record)?;
@@ -603,8 +624,10 @@ pub(crate) fn assign_skill_to_tools(
                 Some(existing.row.id),
                 ProjectSyncOutcomeStatus::AlreadyAssigned,
             ),
-            None if skill_disabled => match deploy_adapter(tool_key) {
-                Ok(_) => {
+            None if skill_disabled => match deploy_adapter(tool_key).and_then(|adapter| {
+                resolve_project_sync_target(Path::new(&project.path), adapter, &skill.name)
+            }) {
+                Ok(place) => {
                     let record = ProjectSkillAssignmentRecord {
                         id: uuid::Uuid::new_v4().to_string(),
                         project_id: project.id.clone(),
@@ -616,6 +639,7 @@ pub(crate) fn assign_skill_to_tools(
                         last_error: None,
                         synced_at: None,
                         content_hash: None,
+                        target_path: place.map(|place| place.to_string_lossy().into_owned()),
                         created_at: now,
                     };
                     store.add_project_skill_assignment(&record)?;
@@ -1216,15 +1240,10 @@ fn occupied_by_own_artifact(
     ) else {
         return Ok(false);
     };
-    let Ok(adapter) = deploy_adapter(&assignment.tool) else {
-        return Ok(false);
-    };
-    // A stored name that is not one folder name locates nothing of ours.
-    let Ok(Some(path)) =
-        resolve_assignment_artifact(Path::new(&project.path), adapter, assignment, || {
-            Ok(Some(skill.name.clone()))
-        })
-    else {
+    // A row that locates nothing has nothing of ours.
+    let Ok(Some(path)) = resolve_assignment_artifact(Path::new(&project.path), assignment, || {
+        Ok(Some(skill.name.clone()))
+    }) else {
         return Ok(false);
     };
     let deployed = Deployed::of_assignment(assignment, Some(&skill));
@@ -1234,12 +1253,11 @@ fn occupied_by_own_artifact(
     ))
 }
 
-/// Where `assignment`'s artifact belongs now: its project's root, the project
-/// skills dir of the folder it describes ([`deploy_adapter`]) and its stored
-/// name ([`resolve_assignment_artifact`]) — the destination a sync of it
-/// writes. `None` when its project, its folder or its name is gone; the typed
-/// refusal for a name that is not one folder name; a store failure is an `Err`
-/// too.
+/// The destination a sync of `assignment` writes: its recorded place
+/// ([`resolve_assignment_artifact`]). `None` when its project or its folder's
+/// harness is gone, or nothing locates it; the typed refusal for a row with no
+/// recorded place whose name is not one folder name; a store failure is an
+/// `Err` too.
 fn assignment_destination(
     store: &SkillStore,
     assignment: &ProjectSkillAssignmentRecord,
@@ -1247,10 +1265,10 @@ fn assignment_destination(
     let Some(project) = store.get_project_by_id(&assignment.project_id)? else {
         return Ok(None);
     };
-    let Ok(adapter) = deploy_adapter(&assignment.tool) else {
+    if deploy_adapter(&assignment.tool).is_err() {
         return Ok(None);
-    };
-    resolve_assignment_artifact(Path::new(&project.path), adapter, assignment, || {
+    }
+    resolve_assignment_artifact(Path::new(&project.path), assignment, || {
         Ok(store
             .get_skill_by_id(&assignment.skill_id)?
             .map(|skill| skill.name))
@@ -1326,17 +1344,14 @@ fn observe_assignment(
     let source = Path::new(&skill.central_path);
     let source_present = source.exists();
 
-    let target_present = match (project, tool_adapters::adapter_by_key(&assignment.tool)) {
-        (Some(project), Some(adapter)) => {
-            resolve_assignment_artifact(Path::new(&project.path), adapter, assignment, || {
-                Ok(Some(skill.name.clone()))
-            })
-            .ok()
-            .flatten()
-            .is_some_and(|target| target.exists() || target.symlink_metadata().is_ok())
-        }
-        _ => false,
-    };
+    let target_present = project.is_some_and(|project| {
+        resolve_assignment_artifact(Path::new(&project.path), assignment, || {
+            Ok(Some(skill.name.clone()))
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|target| target.exists() || target.symlink_metadata().is_ok())
+    });
 
     // Only copies can drift, and hashing is only worth it when both sides exist.
     let source_hash = if assignment.mode.can_drift() && source_present && target_present {

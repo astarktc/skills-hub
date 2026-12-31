@@ -2377,15 +2377,10 @@ fn asked_path(store: &SkillStore, project_id: &str, skill_id: &str, tool: &str) 
         return String::new();
     };
     let project = store.get_project_by_id(project_id).unwrap().unwrap();
-    project_sync::resolve_assignment_artifact(
-        Path::new(&project.path),
-        project_sync::deploy_adapter(tool).unwrap(),
-        &row,
-        || Ok(None),
-    )
-    .unwrap()
-    .map(|path| path.to_string_lossy().into_owned())
-    .unwrap_or_default()
+    project_sync::resolve_assignment_artifact(Path::new(&project.path), &row, || Ok(None))
+        .unwrap()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// One answer for one (project, skill, claude_code) pair, at the path the
@@ -3050,6 +3045,7 @@ fn dropping_a_harness_removes_its_legacy_assignment_and_keeps_the_folders_row() 
             content_hash: crate::core::content_identity::read(
                 crate::core::content_identity::Source::Directory(&old),
             ),
+            target_path: Some(old.to_string_lossy().into_owned()),
             ..folder_row.clone()
         })
         .unwrap();
@@ -3213,6 +3209,7 @@ fn seed_trae_row(
         last_error: (!owned).then(|| "an earlier first sync failed".to_string()),
         synced_at: owned.then_some(1500),
         content_hash: None,
+        target_path: None,
         created_at: 1500,
     };
     store.add_project_skill_assignment(&record).unwrap();
@@ -3460,6 +3457,7 @@ fn siblings_recording_the_same_path_settle_each_by_its_own_sync() {
             "pa-trae_cn",
             crate::core::skill_store::AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Copy,
+                target_path: &artifact.to_string_lossy(),
                 synced_at: 1500,
                 content_hash: crate::core::content_identity::read(
                     crate::core::content_identity::Source::Directory(&artifact),
@@ -3875,5 +3873,166 @@ fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_deploy() {
         matches!(report.items[0].status, ProjectSyncOutcomeStatus::Synced),
         "{:?}",
         report.items[0].status
+    );
+}
+
+// ---------------------------------------------------------------------------
+// A row records where its Deployment was written (round 20 ticket 11)
+// ---------------------------------------------------------------------------
+
+/// A Kilo assignment as 1.3.6 left it: its link at the project's
+/// `.kilocode/skills/alpha`, recorded there by the V13 backfill, while Kilo's
+/// project dir is `.kilo/skills` now. Answers the old place and the new one.
+fn unmoved_kilo_row(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    skill: &SkillRecord,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let kilo = crate::core::tool_adapters::adapter_by_key("kilo_code").expect("kilo");
+    crate::core::tool_adapters::test_overrides::shadow(crate::core::tool_adapters::ToolAdapter {
+        project_skills_dir: Some(".kilo/skills"),
+        ..kilo.clone()
+    });
+    let old = Path::new(&project.path)
+        .join(".kilocode/skills")
+        .join(&skill.name);
+    our_link(skill, &old);
+    store
+        .add_project_skill_assignment(&crate::core::skill_store::ProjectSkillAssignmentRecord {
+            id: "pa-kilo".to_string(),
+            project_id: project.id.clone(),
+            skill_id: skill.id.clone(),
+            skill_name: skill.name.clone(),
+            tool: "kilo_code".to_string(),
+            mode: SyncMode::Symlink,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1500),
+            content_hash: None,
+            created_at: 1500,
+            target_path: Some(old.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    let new = Path::new(&project.path)
+        .join(".kilo/skills")
+        .join(&skill.name);
+    (old, new)
+}
+
+fn present(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Until the redeploy moves it, a row whose harness's project dir was
+/// corrected keeps its old meaning in every mutation (ADR-0007 rule 2): the
+/// listing finds it, a re-sync, Disable, Enable and an unassign act at the
+/// recorded place, and nothing is written to or read from the new dir. A
+/// reader that re-derived the path would read the row as missing, write a
+/// second copy, or report the old link removed and orphan it.
+#[test]
+fn an_unmoved_row_is_read_written_and_removed_where_it_was_deployed() {
+    use crate::core::environment::HostRoots;
+    use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope};
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    let central = central_repo_of(&store);
+    let roots = HostRoots::under_home(&tmp.path().join("home"));
+    let (old, new) = unmoved_kilo_row(&store, &project, &skill);
+    let status = || row_of(&store, &project, &skill, "kilo_code").map(|row| row.status);
+
+    assert_eq!(
+        list_reconciled(&store, &project.id)[0].status,
+        SyncStatus::Synced
+    );
+
+    fs::remove_file(&old)
+        .or_else(|_| fs::remove_dir(&old))
+        .unwrap();
+    let report = project_sync::resync_project(&store, &central, &project.id, 2000).unwrap();
+    assert_eq!(report.synced(), 1, "{report}");
+    assert!(present(&old), "re-synced where it was deployed");
+
+    let scope = DisableScope::Skill {
+        skill_id: skill.id.clone(),
+    };
+    disable_targets(&store, &central, &roots, &scope, 3000).unwrap();
+    assert!(!present(&old), "Disable takes the artifact off disk");
+    assert_eq!(status(), Some(SyncStatus::Disabled));
+    enable_targets(&store, &central, &roots, &scope, 4000).unwrap();
+    assert!(present(&old), "Enable deploys it at its recorded place");
+    assert_eq!(status(), Some(SyncStatus::Synced));
+    assert!(!present(&new), "no mutation wrote the corrected dir");
+
+    let report = crate::core::artifact_removal::remove_skill(&store, &central, &roots, &skill.id)
+        .expect("delete");
+    assert!(report.record_deleted, "{report}");
+    assert_eq!(report.targets[0].path, old, "{report}");
+    assert!(!present(&old), "Delete never orphans the old link");
+}
+
+/// The recorded place is a stored string, so a removal is claimed inside the
+/// project folders managed for the row's harness, as they are now and as they
+/// were: a record naming another folder of the project is refused, whatever
+/// link stands there.
+#[test]
+fn a_recorded_place_outside_the_harness_project_folders_is_never_removed() {
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    unmoved_kilo_row(&store, &project, &skill);
+    let stray = project_dir.join("Documents/alpha");
+    our_link(&skill, &stray);
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE project_skill_assignments SET target_path = ?1",
+            [stray.to_string_lossy()],
+        )
+        .unwrap();
+
+    let report = project_sync::unassign_skill_from_project(
+        &store,
+        &central_repo_of(&store),
+        &project.id,
+        &skill.id,
+    )
+    .unwrap();
+
+    assert!(
+        matches!(
+            &report.targets[0].status,
+            crate::core::artifact_removal::RemovalTargetStatus::Failed {
+                error: crate::core::errors::CommandError::RemovalRefused {
+                    reason: crate::core::errors::RemovalRefusal::ResolvesElsewhere,
+                    ..
+                }
+            }
+        ),
+        "{report}"
+    );
+    assert!(present(&stray));
+    assert_eq!(
+        row_of(&store, &project, &skill, "kilo_code")
+            .unwrap()
+            .status,
+        SyncStatus::Error,
+        "the row is kept (ADR-0002)"
     );
 }

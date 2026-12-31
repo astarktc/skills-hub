@@ -497,6 +497,7 @@ fn seed_project_copy_assignment(f: &Fixture, project_path: &Path) -> PathBuf {
             last_error: None,
             synced_at: Some(1),
             content_hash: stale_identity(),
+            target_path: None,
             created_at: 1,
         })
         .expect("seed assignment");
@@ -1098,6 +1099,7 @@ fn seed_trae_assignment(
             last_error: None,
             synced_at: owned.then_some(1),
             content_hash: deployed_identity(mode).filter(|_| owned),
+            target_path: None,
             created_at: 1,
         })
         .expect("seed assignment");

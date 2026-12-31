@@ -1389,6 +1389,7 @@ fn propagation_never_overwrites_a_path_the_row_does_not_own() {
             last_error: Some("target exists".into()),
             synced_at: None,
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();
