@@ -743,9 +743,9 @@ pub fn folder_reachable(scope: ScopeKind, folder: &str, installed: &InstalledSet
 
 /// Whether the stored row keyed `key` is reachable for a mutation at
 /// `scope`: a folder row through its folder ([`folder_reachable`]), a legacy
-/// row through its own harness — exactly as before rows were per folder. Only
-/// the redeploy asks it at project scope: a project mutation is the operator's
-/// word on a named project and never gated on a harness being here.
+/// row through its own harness — exactly as before rows were per folder. A
+/// global rule in use: a project deploys to its configured harnesses, detected
+/// or not, so nothing asks it at project scope.
 pub fn row_reachable(scope: ScopeKind, key: &str, installed: &InstalledSet) -> bool {
     if is_folder_row(scope, key) {
         folder_reachable(scope, key, installed)

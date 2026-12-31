@@ -487,8 +487,7 @@ function redeploy(now: number): FixtureState {
  * now; and archived-app, whose folder is missing, skipped whole until it is back.
  */
 function leaveProjectsInOldFolders(state: FixtureState, now: number) {
-  state.installedTools = [...state.installedTools, "goose"];
-  state.seenTools = [...state.installedTools];
+  // Goose is not installed: a project's rows move all the same (Rust `redeploy::plan`).
   const unmoved = (
     projectId: string,
     tool: string,

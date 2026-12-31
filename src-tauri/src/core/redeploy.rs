@@ -1014,6 +1014,14 @@ struct Planned {
 
 /// Every move placement asks for under `settings`, global ones first, then
 /// project by project. Each scope's layout is read once.
+///
+/// Which rows are asked about follows how each scope deploys. **Globally** only
+/// to a detected harness, so a row that is not reachable
+/// (`placement::row_reachable` — a legacy row through its own harness, a folder
+/// row through its folder) stays as recorded. **In a project** to the harnesses
+/// the operator configured, here or not (`core::project_sync` never asks), so
+/// every row is planned: one held back would stay in the old folder while new
+/// assignments go to the current one.
 fn plan(
     store: &SkillStore,
     roots: &HostRoots,
@@ -1031,6 +1039,7 @@ fn plan(
         let rows = store
             .list_skill_targets(&skill.id)?
             .into_iter()
+            .filter(|row| row_reachable(ScopeKind::Global, &row.tool, installed))
             .map(Row::of_target)
             .collect();
         plan.moves.extend(plan_rows(
@@ -1039,7 +1048,6 @@ fn plan(
             |_| skill.name.clone(),
             rows,
             &layout,
-            installed,
         ));
     }
     for project in store.list_projects()? {
@@ -1066,7 +1074,7 @@ fn plan(
                     .unwrap_or_else(|| skill.name.clone())
             };
             let rows = of_skill().cloned().filter_map(Row::of_assignment).collect();
-            moves.extend(plan_rows(&scope, skill, name_of, rows, &layout, installed));
+            moves.extend(plan_rows(&scope, skill, name_of, rows, &layout));
         }
         if project_ops::project_folder_exists(&project) {
             plan.moves.extend(moves);
@@ -1079,11 +1087,9 @@ fn plan(
     Ok(plan)
 }
 
-/// The moves of one skill's `rows` in one scope: its reachable rows grouped by
-/// the folder that serves each row's harness (`placement::row_reachable` — a
-/// legacy row through its own harness, a folder row through its folder; an
-/// unknown key has no placement and is left as it is), keeping a group only
-/// when some row differs from its place there. The folder's own row survives,
+/// The moves of one skill's `rows` in one scope: grouped by the folder that
+/// serves each row's harness (an unknown key has no placement and is left as it
+/// is), keeping a group only when some row differs from its place there. The folder's own row survives,
 /// else the first; `name_of` answers the name that row's place is under.
 fn plan_rows(
     scope: &Scope,
@@ -1091,13 +1097,9 @@ fn plan_rows(
     name_of: impl Fn(&str) -> String,
     rows: Vec<Row>,
     layout: &Placement,
-    installed: &InstalledSet,
 ) -> Vec<Planned> {
     let mut groups: Vec<(&'static str, Vec<Row>)> = Vec::new();
     for row in rows {
-        if !row_reachable(scope.kind(), &row.tool, installed) {
-            continue;
-        }
         let Some(folder) = layout.folder_of(&row.tool) else {
             continue;
         };

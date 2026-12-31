@@ -2403,12 +2403,14 @@ describe("fixture redeploy", () => {
   const NO_PROJECT_WORK = { correction: 0, migration: 0 };
 
   it("the launch check previews every Kilo Deployment still in its old folder", async () => {
-    const { handlers } = backendFor("redeploy");
+    const { handlers, state } = backendFor("redeploy");
     const check = await handlers.getRedeployLaunchCheck();
     expect(check.finished).toBeNull();
     expect(check.preview.global.correction).toBeGreaterThan(2);
     // skills-hub's three (Kilo and Goose), and quartermaster's Clawdbot entry;
-    // archived-app's is not offered while its folder is missing.
+    // archived-app's is not offered while its folder is missing. Neither Goose
+    // nor OpenClaw is installed: a project's rows are planned all the same.
+    expect(state.installedTools).not.toContain("goose");
     expect(check.preview.projects).toEqual({ correction: 3, migration: 1 });
     expect(check.preview.harnesses).toEqual(["kilo_code", "goose", "clawdbot"]);
     const { preview: none } = await backendFor("rich").handlers.getRedeployLaunchCheck();

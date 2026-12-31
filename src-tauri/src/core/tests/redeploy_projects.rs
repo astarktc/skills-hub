@@ -193,20 +193,100 @@ fn a_project_deployment_moves_with_the_global_ones() {
     assert!(f.run(&[]).moves.is_empty(), "a second run is a no-op");
 }
 
-/// A Deployment of a harness that is not on this machine stays as recorded,
-/// in a project as globally: nothing here says the harness left its folder.
+/// The premise of the rule below: a project's harnesses are the operator's
+/// configuration, so an assignment deploys, and re-syncs, whether or not its
+/// harness is on this machine.
 #[test]
-fn a_project_deployment_of_an_undetected_harness_is_left_as_recorded() {
+fn a_project_deploys_for_a_harness_that_is_not_detected() {
     let f = fixture(&[]);
-    project(&f, "p1");
+    let root = project(&f, "p1");
+    add_tools(&f, "p1", &["kilo_code"]);
+    let central = f.central_dir();
+    let place = under(&root, ".kilo/skills/alpha");
+
+    let assigned = crate::core::project_sync::assign_skill_to_project_tools(
+        &f.store, &central, "p1", "alpha", NOW,
+    )
+    .unwrap();
+    assert_eq!(assigned.synced(), 1, "{assigned}");
+    assert!(place.join("SKILL.md").is_file());
+
+    let resynced =
+        crate::core::project_sync::resync_project(&f.store, &central, "p1", NOW).unwrap();
+    assert_eq!(resynced.synced(), 1, "{resynced}");
+}
+
+/// So its Deployments move whether or not it is detected: left behind, they
+/// would stay in the old folder while new ones go to the current one, and
+/// nothing would ever offer the move. A corrected dir and a group join, a
+/// disabled row and the harness entry alike, under the same evidence: the copy
+/// that is ours goes, an edited one is asked about. The same harness's global
+/// row is not planned: globally Skills Hub deploys only to a detected one.
+#[test]
+fn a_project_deployment_moves_whether_or_not_its_harness_is_detected() {
+    let f = fixture(&[]);
+    let root = project(&f, "p1");
+    add_tools(&f, "p1", &["mux", "goose", "openhands"]);
+    let global = f.copy_row("mux", ".mux/skills/alpha");
     let old = deployed(&f, "p1", "mux", ".mux/skills/alpha");
-    let before = rows(&f, "p1");
+    let edited = deployed(&f, "p1", "goose", ".goose/skills/alpha");
+    fs::write(edited.join("local.txt"), "mine").unwrap();
+    seed(
+        &f,
+        "p1",
+        "openhands",
+        ".openhands/skills/alpha",
+        SyncStatus::Disabled,
+        false,
+    );
+    let preview = f.preview();
+    assert_eq!(
+        (preview.global.correction, preview.projects.correction),
+        (0, 2)
+    );
 
-    assert_eq!(f.preview(), RedeployPreview::default());
-    assert!(f.run(&[]).moves.is_empty());
+    let report = f.run(&[]);
 
-    assert!(present(&old));
-    assert_eq!(rows(&f, "p1"), before);
+    let mut scopes: Vec<_> = report
+        .moves
+        .iter()
+        .map(|moved| (moved.project_id.as_deref(), moved.folder_key.as_str()))
+        .collect();
+    scopes.sort();
+    assert_eq!(
+        scopes,
+        vec![(Some("p1"), "agents_skills"), (Some("p1"), "mux")]
+    );
+    assert!(!present(&old), "ours, and removed");
+    assert!(
+        edited.join("local.txt").is_file(),
+        "edited, and asked about"
+    );
+    assert_eq!(report.edited_copies.len(), 1);
+    assert_eq!(
+        rows(&f, "p1"),
+        vec![
+            (
+                "p1-goose".into(),
+                "agents_skills".into(),
+                under(&root, ".agents/skills/alpha"),
+                SyncStatus::Synced
+            ),
+            (
+                "p1-mux".into(),
+                "mux".into(),
+                under(&root, ".xum/skills/alpha"),
+                SyncStatus::Synced
+            ),
+        ]
+    );
+    assert_eq!(tools(&f, "p1"), vec!["mux", "agents_skills"]);
+    assert!(global.join("SKILL.md").is_file());
+    assert_eq!(
+        PathBuf::from(&f.row("mux").unwrap().target_path),
+        global,
+        "the global row stays as recorded"
+    );
 }
 
 /// A disabled row is pointed at the new folder with nothing written, so that
@@ -391,23 +471,38 @@ fn retired_keys_become_openclaw_in_both_scopes() {
     assert!(f.run(&[]).rekeyed.is_empty());
 }
 
-/// With only the old install on the machine (`~/.clawdbot`), its Deployments
-/// still serve it: OpenClaw is not detected, and nothing moves.
+/// With only the old install on the machine (`~/.clawdbot`), its **global**
+/// Deployments still serve it: OpenClaw is not detected, and they stay. A
+/// project's do not ask what is installed: they become OpenClaw's and move to
+/// its project folder.
 #[test]
-fn a_retired_harness_still_installed_alone_keeps_its_deployments() {
+fn a_retired_harness_installed_alone_keeps_only_its_global_deployments() {
     let f = fixture(&[]);
-    project(&f, "p1");
+    let root = project(&f, "p1");
+    add_tools(&f, "p1", &["clawdbot"]);
     fs::create_dir_all(f.at(".clawdbot/state")).unwrap();
     let global = f.copy_row("clawdbot", ".clawdbot/skills/alpha");
     let in_project = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
 
-    assert_eq!(f.preview(), RedeployPreview::default());
     let report = f.run(&[]);
 
-    assert!(report.moves.is_empty(), "{report:#?}");
-    assert!(present(&global) && present(&in_project));
+    assert_eq!(only_move(&report).project_id.as_deref(), Some("p1"));
+    assert!(present(&global));
     assert_eq!(f.rows()[0].tool, "clawdbot");
-    assert_eq!(rows(&f, "p1")[0].1, "clawdbot");
+    assert!(!present(&in_project));
+    let new = under(&root, "skills/alpha");
+    assert!(new.join("SKILL.md").is_file());
+    assert_eq!(
+        rows(&f, "p1"),
+        vec![(
+            "p1-clawdbot".into(),
+            "openclaw".into(),
+            new,
+            SyncStatus::Synced
+        )]
+    );
+    assert_eq!(tools(&f, "p1"), vec!["openclaw"]);
+    assert_eq!(f.preview(), RedeployPreview::default());
 }
 
 /// Trae and Trae CN's rows record one link in the folder they share. The run
