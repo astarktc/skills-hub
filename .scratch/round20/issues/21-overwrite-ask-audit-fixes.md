@@ -1,6 +1,6 @@
 # 21: The overwrite ask: defects found after ticket 16
 
-Status: ready-for-agent
+Status: claimed
 
 **Blocked by:** 16.
 
@@ -60,3 +60,7 @@ build does not have; keep or drop those under the test rules.
 
 - 2026-11-19 (port of ticket 16): opened with the port. Ticket 17 (release 1.4.0) lists this ticket under "Blocked
   by" because item 1 can delete a folder the operator never saw; Alex can lift that.
+- 2026-12-30 (orchestrator): claimed. Verified first: ticket 16 is on `origin/main` (`0cde50f6`); no other thread,
+  worktree, branch or open PR holds this ticket; the reproduction patch applies cleanly. Local `main` was rebased onto
+  `origin/main` (`5dedcb65`, ten featured-skills updates) keeping the three unpublished QM-606 `AGENTS.md` commits;
+  the starting commit is this one. Opus 5.6 (high) implements in a worktree; GPT-6.3 Astra (high) reviews. No release.
