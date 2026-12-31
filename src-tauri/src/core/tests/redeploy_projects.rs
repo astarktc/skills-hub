@@ -280,7 +280,7 @@ fn a_project_deployment_moves_whether_or_not_its_harness_is_detected() {
             ),
         ]
     );
-    assert_eq!(tools(&f, "p1"), vec!["mux", "agents_skills"]);
+    assert_eq!(tools(&f, "p1"), vec!["agents_skills", "mux"]);
     assert!(global.join("SKILL.md").is_file());
     assert_eq!(
         PathBuf::from(&f.row("mux").unwrap().target_path),
