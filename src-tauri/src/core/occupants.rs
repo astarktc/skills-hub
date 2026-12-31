@@ -13,17 +13,61 @@
 //! The record lives as long as the process (the asks and the Notifications
 //! history that can re-raise one are session state) and holds the most
 //! recent [`CAPACITY`] occupants: an older one is no longer admitted, and its
-//! row says so (`NOT_FOUND` `occupant`). Nothing here is ever acted on: it
-//! admits reads and reveals, never a write or a removal.
+//! row says so (`NOT_FOUND` `occupant`). The bound is far above what one
+//! operator action can put in an ask (a bulk deploy meets at most one folder
+//! per skill, harness folder and project), so the ask on screen keeps every
+//! row. Nothing here is ever acted on: it admits reads and reveals, never a
+//! write or a removal.
 
-use std::collections::VecDeque;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 /// How many reported occupants are remembered.
-pub(crate) const CAPACITY: usize = 512;
+pub(crate) const CAPACITY: usize = 16_384;
 
-static REPORTED: Mutex<VecDeque<PathBuf>> = Mutex::new(VecDeque::new());
+/// The reported paths and the order of their latest reports.
+struct Record {
+    by_path: BTreeMap<PathBuf, u64>,
+    by_order: BTreeMap<u64, PathBuf>,
+    next: u64,
+}
+
+impl Record {
+    const fn new() -> Self {
+        Self {
+            by_path: BTreeMap::new(),
+            by_order: BTreeMap::new(),
+            next: 0,
+        }
+    }
+
+    fn report(&mut self, path: &Path) {
+        let path = normal(path);
+        if let Some(earlier) = self.by_path.insert(path.clone(), self.next) {
+            self.by_order.remove(&earlier);
+        }
+        self.by_order.insert(self.next, path);
+        self.next += 1;
+        while self.by_order.len() > CAPACITY {
+            if let Some((_, oldest)) = self.by_order.pop_first() {
+                self.by_path.remove(&oldest);
+            }
+        }
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        self.by_path.contains_key(&normal(path))
+    }
+}
+
+static REPORTED: Mutex<Record> = Mutex::new(Record::new());
+
+fn record() -> MutexGuard<'static, Record> {
+    REPORTED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 /// The spelling an occupant is recorded and matched by: its components
 /// (a trailing separator dropped), never resolved.
@@ -33,35 +77,17 @@ fn normal(path: &Path) -> PathBuf {
 
 /// Record that the app reported `path` as an occupant in an ask.
 pub(crate) fn report(path: &Path) {
-    let path = normal(path);
-    let mut reported = REPORTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    reported.retain(|known| *known != path);
-    reported.push_back(path);
-    while reported.len() > CAPACITY {
-        reported.pop_front();
-    }
+    record().report(path);
 }
 
 /// Every occupant still recorded, oldest first.
 pub fn reported() -> Vec<PathBuf> {
-    REPORTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .cloned()
-        .collect()
+    record().by_order.values().cloned().collect()
 }
 
 /// Whether `path`, spelled as reported, is a recorded occupant.
 pub fn is_reported(path: &Path) -> bool {
-    let path = normal(path);
-    REPORTED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .any(|known| *known == path)
+    record().holds(path)
 }
 
 #[cfg(test)]
