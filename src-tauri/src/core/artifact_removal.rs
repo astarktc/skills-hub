@@ -612,28 +612,49 @@ pub(crate) fn plan(store: &SkillStore, scope: &RemovalScope) -> Result<RemovalPl
     })
 }
 
-/// Every artifact path the app owns, resolved exactly as Delete plans it
-/// (global target rows by their recorded path, project assignments by
-/// `resolve_assignment_artifact`): the paths a removal report can name.
-/// Read-only; what Reveal admits (`core::log_reveal::resolve_reveal_item`).
-/// `roots` only shape the plan's claims, never which paths it names.
+/// Every artifact path the app owns ([`recorded_artifacts`]): the paths a
+/// removal report can name. Read-only; what Reveal admits
+/// (`core::log_reveal::resolve_reveal_item`).
 pub(crate) fn recorded_target_paths(store: &SkillStore, roots: &HostRoots) -> Result<Vec<PathBuf>> {
-    let mut paths = Vec::new();
+    Ok(recorded_artifacts(store, roots)?
+        .into_iter()
+        .map(|artifact| artifact.path)
+        .collect())
+}
+
+/// One artifact the app owns, with the rows of its skill that record it.
+pub(crate) struct RecordedArtifact {
+    pub path: PathBuf,
+    pub rows: Vec<RowRef>,
+}
+
+/// Every artifact the app owns, resolved exactly as Delete plans it (global
+/// target rows by their recorded path, project assignments by
+/// `resolve_assignment_artifact`). Read-only. `roots` only shape the plan's
+/// claims, never which paths it names.
+pub(crate) fn recorded_artifacts(
+    store: &SkillStore,
+    roots: &HostRoots,
+) -> Result<Vec<RecordedArtifact>> {
+    let mut artifacts = Vec::new();
     for skill in store.list_skills()? {
         let scope = RemovalScope::Skill {
             skill_id: skill.id,
             roots: roots.clone(),
         };
-        paths.extend(
+        artifacts.extend(
             plan(store, &scope)?
                 .targets
                 .into_iter()
                 // A refused row names no artifact of ours.
                 .filter(|target| target.refused.is_none())
-                .map(|target| target.path),
+                .map(|target| RecordedArtifact {
+                    path: target.path,
+                    rows: target.rows,
+                }),
         );
     }
-    Ok(paths)
+    Ok(artifacts)
 }
 
 /// Whether the registry can still locate the global folder `folder`: some

@@ -444,13 +444,16 @@ function rich(now: number): FixtureState {
  * `.agents/skills` is detected but off, so turning it on (auto-deploy on)
  * asks with the warning — fx reads Claude Code's and Codex's folders too, so
  * invocation by name breaks there; Goose is selected but not detected, so the
- * closed "Not detected" group says "1 selected".
+ * closed "Not detected" group says "1 selected". Kilo Code's one Deployment
+ * is still in its old folder and was edited there: the launch offers the
+ * move, whose ask is the edited-copy question.
  */
 function registry(now: number): FixtureState {
   const state: FixtureState = { ...rich(now), scenario: "registry" };
   state.installedTools = [...DETECTED_TOOLS, "agents_skills", "opencode", "workbuddy", "codewhale"];
   state.seenTools = [...state.installedTools];
-  state.settings = defaultSettings([...ALL, "opencode", "workbuddy", "codewhale", "goose"]);
+  state.settings = defaultSettings([...ALL, "opencode", "workbuddy", "codewhale", "goose", "kilo_code"]);
+  installKiloInItsOldFolder(state, (name) => name === "handoff");
   return state;
 }
 
@@ -468,14 +471,23 @@ function registry(now: number): FixtureState {
  */
 function redeploy(now: number): FixtureState {
   const state: FixtureState = { ...rich(now), scenario: "redeploy" };
+  state.settings = defaultSettings([...ALL, "kilo_code"]);
+  installKiloInItsOldFolder(state);
+  return state;
+}
+
+/**
+ * Kilo Code installed, with every deployed skill `only` admits still in its
+ * legacy folder: the moves the launch offers.
+ */
+function installKiloInItsOldFolder(state: FixtureState, only: (name: string) => boolean = () => true) {
   state.installedTools = [...state.installedTools, "kilo_code"];
   state.seenTools = [...state.installedTools];
-  state.settings = defaultSettings([...ALL, "kilo_code"]);
   const moves: FixtureRedeployMove[] = [];
   for (const skill of state.skills) {
     const claude = skill.dto.targets.find((target) => target.tool === "claude_code" && target.status === "synced");
-    if (!claude) continue;
     const name = skill.dto.name;
+    if (!claude || !only(name)) continue;
     const edited = name === "handoff";
     const from = `${HOME}/.kilocode/skills/${name}`;
     skill.dto.targets.push({
@@ -497,7 +509,6 @@ function redeploy(now: number): FixtureState {
     });
   }
   state.redeploy = { moves, awaiting: [] };
-  return state;
 }
 
 // ---------------------------------------------------------------------------

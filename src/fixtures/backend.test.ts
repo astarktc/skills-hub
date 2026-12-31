@@ -2155,6 +2155,14 @@ describe("registry", () => {
     expect(project.tools.some((tool) => tool.key === "workbuddy")).toBe(false);
   });
 
+  it("offers a move at launch whose run asks about an edited old copy", async () => {
+    const { handlers } = backendFor("registry");
+    const check = await handlers.getRedeployLaunchCheck();
+    expect(check.preview).toEqual({ global: { correction: 1, migration: 0 }, journal: 0, harnesses: ["kilo_code"] });
+    const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    expect(report.edited_copies.map((copy) => [copy.skill_name, copy.tool])).toEqual([["handoff", "kilo_code"]]);
+  });
+
   it("answers Cursor's cross-read pairs with both sides selected", async () => {
     const { handlers, state } = backendFor("registry");
     const status = await handlers.getToolStatus();
@@ -2413,7 +2421,7 @@ describe("fixture redeploy", () => {
           path: occupied.path,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, decision: "delete" },
+        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );
@@ -2431,20 +2439,24 @@ describe("fixture redeploy", () => {
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     const ahead = first.report.edited_copies.find((c) => c.ahead)!;
     expect(ahead).toMatchObject({ skill_id: zodMove.skillId, entry_id: `${zodMove.skillId}:kilo_code`, path: zodMove.from });
-    const second = await handlers.redeployDeployments(
-      [
-        {
-          question: "occupied",
-          skill_id: occupied.skill_id,
-          folder_key: occupied.folder_key,
-          row_ids: occupied.rows.map((row) => row.id),
-          path: occupied.path,
-          decision: "overwrite",
-        },
-        { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, decision: "delete" },
-      ],
-      sink<RedeployProgress>().channel,
-    );
+    const answer = (decision: "keep" | "overwrite") =>
+      handlers.redeployDeployments(
+        [
+          {
+            question: "occupied",
+            skill_id: occupied.skill_id,
+            folder_key: occupied.folder_key,
+            row_ids: occupied.rows.map((row) => row.id),
+            path: occupied.path,
+            decision,
+          },
+          { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
+        ],
+        sink<RedeployProgress>().channel,
+      );
+    // Kept: the move and its old copy are both still to be decided.
+    expect((await answer("keep")).report.edited_copies.filter((c) => c.ahead)).toEqual([ahead]);
+    const second = await answer("overwrite");
     const zod = second.report.moves.find((m) => m.skill_id === zodMove.skillId)!;
     expect(zod).toMatchObject({ status: { status: "moved" }, overwritten: true });
     expect(second.report.refused_answers).toEqual([]);
@@ -2465,7 +2477,7 @@ describe("fixture redeploy", () => {
           path: occupied.path,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, decision: "delete" },
+        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );

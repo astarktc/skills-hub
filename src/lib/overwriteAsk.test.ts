@@ -26,6 +26,7 @@ import {
   aheadMoveRows,
   askRowCopy,
   editedCopyHints,
+  keepAllLine,
   askRowLabels,
   type OverwriteRow,
 } from "./overwriteAsk";
@@ -324,6 +325,7 @@ describe("the redeploy's ask", () => {
         readers: ["codex"],
         duplicate_readers: [],
         ahead: false,
+        identity: null,
       },
     ],
   };
@@ -376,7 +378,7 @@ describe("the redeploy's ask", () => {
         path: "/h/.agents/skills/a",
         decision: "keep",
       },
-      { question: "edited_copy", entry_id: "e-b", path: "/h/.codex/skills/b", decision: "delete" },
+      { question: "edited_copy", entry_id: "e-b", path: "/h/.codex/skills/b", identity: null, decision: "delete" },
     ]);
     expect(redeployAnswers(rows, ["overwrite", "keep"])[1]).toMatchObject({ decision: "leave" });
   });
@@ -406,7 +408,7 @@ describe("the redeploy's ask", () => {
         { entry_id: "e-b", skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "left_behind" },
       ],
       left_behind: [
-        { skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", reason: "edited", readers: [], duplicate_readers: [], error: null },
+        { skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", reason: "edited", readers: [], duplicate_readers: [], error: null, in_use_by: null },
       ],
     };
     const merged = mergeRedeployRetry(first, retry);
@@ -448,18 +450,31 @@ describe("the redeploy's ask", () => {
     expect(merged.moves.map((m) => m.status.status)).toEqual(["left_old", "moved"]);
   });
 
-  it("an edited copy asked ahead of its move is a row of the same ask, answered by its row (Sol 104)", () => {
+  it("an edited copy asked ahead of its move is a row of the same ask, answered by its row and the folder it showed (Sol 104)", () => {
     const ahead: RedeployReport = {
       ...first,
-      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true }],
+      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true, identity: "folder-a" }],
     };
     const rows = redeployAskRows(ahead, {});
     expect(rows.map((row) => row.question)).toEqual(["occupied", "editedCopy"]);
     expect(rows[1]).toMatchObject({ ahead: true, entryId: "r-a" });
     expect(redeployAnswers(rows, ["overwrite", "overwrite"])).toEqual([
       expect.objectContaining({ question: "occupied", decision: "overwrite" }),
-      { question: "edited_copy", entry_id: "r-a", path: "/h/.codex/skills/a", decision: "delete" },
+      { question: "edited_copy", entry_id: "r-a", path: "/h/.codex/skills/a", identity: "folder-a", decision: "delete" },
     ]);
+  });
+
+  it("a folder the first run kept for a row the retry moved is the retry's to report", () => {
+    const inUse = (skill: string): RedeployReport["left_behind"][number] => ({
+      skill_id: skill, skill_name: skill, tool: "kimi_cli", path: `/h/.codex/skills/${skill}`, reason: "in_use",
+      readers: [], duplicate_readers: [], error: null, in_use_by: ["codex"],
+    });
+    const left = { ...first, left_behind: [inUse("a"), inUse("c")] };
+    const paths = (status: RedeployReport["moves"][number]["status"]) =>
+      mergeRedeployRetry(left, { ...EMPTY, moves: [move("a", status)] }).left_behind.map((item) => item.path);
+    expect(paths({ status: "moved" })).toEqual(["/h/.codex/skills/c"]);
+    // Kept: the row stays where it was, and so does the folder it uses.
+    expect(paths({ status: "kept", reason: "declined" })).toEqual(["/h/.codex/skills/a", "/h/.codex/skills/c"]);
   });
 
   it("an entry the first run left unfinished reads as the retry settled it, once", () => {
@@ -530,6 +545,16 @@ describe("what the ask says per row (round 20 #70)", () => {
       keep: t("overwriteAsk.consequence.keepMove", names),
       overwrite: t("overwriteAsk.consequence.moveOver", names),
     });
+  });
+
+  it("Keep all says a kept move stays pending in a redeploy's ask, and stays off its harness elsewhere", () => {
+    expect(keepAllLine([base, { ...base, scope: { kind: "project", projectId: "p1" } }], t)).toBe(
+      "overwriteAsk.consequence.all",
+    );
+    const occupied: OverwriteRow = { ...base, scope: { kind: "redeploy" }, question: "occupied" };
+    expect(keepAllLine([occupied, { ...occupied, question: "editedCopy", entryId: "e1" }], t)).toBe(
+      "overwriteAsk.consequence.allMoves",
+    );
   });
 
   it("an edited copy's Leave says shows twice only for proven duplicates, else still visible (Sol 102)", () => {

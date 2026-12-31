@@ -2202,6 +2202,9 @@ export function createFixtureBackend(
     };
   };
 
+  /** The folder an ahead question is about, as the answer names it back (Rust `JournaledEntry`). */
+  const folderIdentity = (move: FixtureRedeployMove) => `fixture-entry:${move.from}`;
+
   /**
    * The harnesses showing an old copy left in `move.from`'s folder: Kimi
    * Code's old folder is Amp's own (Rust `placement::readers_of_global_dir`).
@@ -2213,7 +2216,7 @@ export function createFixtureBackend(
    * Rust `redeploy::redeploy`: finish the journal (edited copies awaiting an
    * answer: Delete removes, Leave disowns, no answer asks again), then every
    * move — a folder in the way asks (`TARGET_EXISTS`) unless answered, Keep
-   * leaves the move pending, otherwise the row moves to its folder and an
+   * leaves the move (and its edited old copy's question) pending, otherwise the row moves to its folder and an
    * edited old copy is asked about.
    */
   const redeployDeployments = async (
@@ -2237,6 +2240,7 @@ export function createFixtureBackend(
         // Asked ahead of its move (Sol 104), the question is the moved row.
         entry_id: ahead ? `${move.skillId}:${move.tool}` : (move.entryId ?? ""),
         ahead,
+        identity: ahead ? folderIdentity(move) : null,
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         tool: move.tool,
@@ -2279,6 +2283,7 @@ export function createFixtureBackend(
           readers: oldCopyReaders(move),
           duplicate_readers: [],
           error: null,
+          in_use_by: null,
         });
       }
     }
@@ -2327,6 +2332,8 @@ export function createFixtureBackend(
       if (answer?.decision === "keep") {
         remaining.push(move);
         report.moves.push({ ...base, status: { status: "kept", reason: "declined" } });
+        // The kept move never reaches its edited old copy: still to be decided.
+        if (move.edited) report.edited_copies.push(editedCopy(move, true));
         continue;
       }
       const target = skill?.dto.targets.find((t) => t.tool === move.tool);
@@ -2339,7 +2346,11 @@ export function createFixtureBackend(
       if (overwritten) move.occupied = false;
       // An answer asked ahead of this move: its row and the old copy's path.
       const ahead = answers.find(
-        (a) => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from,
+        (a) =>
+          a.question === "edited_copy" &&
+          a.entry_id === rowId &&
+          a.path === move.from &&
+          a.identity === folderIdentity(move),
       );
       const aheadDecision = ahead?.question === "edited_copy" ? ahead.decision : undefined;
       if (move.edited && aheadDecision === "delete") {
@@ -2354,6 +2365,7 @@ export function createFixtureBackend(
           readers: oldCopyReaders(move),
           duplicate_readers: [],
           error: null,
+          in_use_by: null,
         });
         report.moves.push({ ...base, overwritten, status: { status: "left_old", edited: true } });
       } else if (move.edited) {
@@ -2376,7 +2388,10 @@ export function createFixtureBackend(
       if (
         a.question === "edited_copy" &&
         !state.redeploy.awaiting.some((m) => m.entryId === a.entry_id) &&
-        !state.redeploy.moves.some((m) => `${m.skillId}:${m.tool}` === a.entry_id && m.from === a.path)
+        !(
+          a.identity !== null &&
+          state.redeploy.moves.some((m) => `${m.skillId}:${m.tool}` === a.entry_id && m.from === a.path)
+        )
       ) {
         report.refused_answers.push(refusedAnswer(a.path, a.entry_id));
       }

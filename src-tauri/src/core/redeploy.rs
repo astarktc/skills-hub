@@ -70,8 +70,9 @@
 //! rules of step 3, and what stays is reported left behind. An edited copy
 //! awaiting an answer stays in the journal (`edited`) and is asked again by
 //! the next run. An answer names exactly its question — an
-//! occupied move's rows and place, an edited copy's journal entry and path —
-//! and a stale one is refused with nothing touched. A crash at any step
+//! occupied move's rows and place, an edited copy's journal entry and path,
+//! or, asked ahead of its move, its row, path and the folder shown — and a
+//! stale one is refused with nothing touched. A crash at any step
 //! leaves at most a duplicate, never a missing skill: the old artifact goes
 //! only after the new one is recorded, and a replaced occupant only after the
 //! new artifact is in its place.
@@ -87,7 +88,8 @@ use specta::Type;
 use uuid::Uuid;
 
 use super::artifact_removal::{
-    recorded_target_paths, remove_superseded_artifact_unlocked, Superseded, SupersededAuthority,
+    recorded_artifacts, recorded_target_paths, remove_superseded_artifact_unlocked,
+    RecordedArtifact, RowRef, Superseded, SupersededAuthority,
 };
 use super::content_identity::{self, Source};
 use super::environment::HostRoots;
@@ -97,8 +99,9 @@ use super::mutation_guard;
 use super::no_replace::{ExchangeError, HeldDir};
 use super::ownership::{self, Deployed, Occupancy};
 use super::placement::{
-    self, capability_entry, managed_global_dirs, readers_of_global_dir, row_reachable, DeployMode,
-    InstalledSet, Placement, PlacementScope, PlacementSettings, ScopeKind,
+    self, capability_entry, duplicate_readers_of_global_dirs, managed_global_dirs,
+    readers_of_global_dir, row_reachable, DeployMode, InstalledSet, Placement, PlacementScope,
+    PlacementSettings, ScopeKind,
 };
 use super::removal_fence::{self, Claim, EntryId, Fence, Place, ProtectedLibrary};
 use super::settings;
@@ -162,8 +165,8 @@ pub struct RedeployReport {
     pub moves: Vec<RedeployMove>,
     /// Journal entries an earlier run (or a crash) left, finished first.
     pub journal: Vec<JournalOutcome>,
-    /// Old artifacts left on disk: duplicates, each with the harnesses that
-    /// will show it.
+    /// Old artifacts left on disk, each with the harnesses that will show it:
+    /// duplicates, and a folder another live row still records (`in_use`).
     pub left_behind: Vec<LeftBehindCopy>,
     /// Edited copies awaiting the operator's answer (rows of the one ask).
     pub edited_copies: Vec<EditedCopy>,
@@ -309,11 +312,13 @@ pub struct LeftBehindCopy {
     /// The detected harnesses that read its folder: the copy is still
     /// visible in each.
     pub readers: Vec<String>,
-    /// Those of `readers` that also read the folder the skill is deployed in
-    /// now: a proven duplicate, shown twice (Sol 102).
+    /// Those of `readers` proven to show the skill twice: they also read the
+    /// folder it is deployed in now, and list every copy (Sol 102).
     pub duplicate_readers: Vec<String>,
     /// Why its removal failed (`removal_failed`).
     pub error: Option<CommandError>,
+    /// The keys of the other live rows that record it (`in_use`).
+    pub in_use_by: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -334,6 +339,9 @@ pub enum RedeployLeftReason {
     /// inside it, or resolves into it through an aliased folder: removing it
     /// would remove that Deployment too.
     HoldsDeployment,
+    /// Another live row records it (`in_use_by`): it stays as that row's
+    /// Deployment, whatever its content — the removal's in-use rule.
+    InUse,
 }
 
 /// An edited copy: a row of the one overwrite ask (delete / leave).
@@ -347,6 +355,10 @@ pub struct EditedCopy {
     /// journaled; the answer applies when the answered move removes its old
     /// artifact, in the same retry. Otherwise asked by its journal entry.
     pub ahead: bool,
+    /// Asked ahead: the physical identity of the folder this question is
+    /// about, opaque, which the answer names back (`RedeployAnswer`). A copy
+    /// asked by its journal entry has none: the entry records it.
+    pub identity: Option<String>,
     pub skill_id: String,
     pub skill_name: String,
     /// The key of the row that owned it.
@@ -356,8 +368,8 @@ pub struct EditedCopy {
     /// The detected harnesses that read its folder: if it is left, it stays
     /// visible in each.
     pub readers: Vec<String>,
-    /// Those of `readers` that also read the folder the skill is deployed in:
-    /// a proven duplicate, shown twice if it is left (Sol 102).
+    /// Those of `readers` proven to show the skill twice if it is left: they
+    /// also read the folder it is deployed in, and list every copy (Sol 102).
     pub duplicate_readers: Vec<String>,
 }
 
@@ -392,10 +404,12 @@ pub enum RedeployAnswer {
     /// An edited old copy: delete it, or leave it (disowned). `entry_id` is
     /// the question that asked (`EditedCopy.entry_id`): its journal entry,
     /// or — asked ahead of its move — the moved row whose old artifact it
-    /// is.
+    /// is, with the `identity` the ask reported: the answer is about that
+    /// folder, never about another one at its path since.
     EditedCopy {
         entry_id: String,
         path: String,
+        identity: Option<String>,
         decision: EditedCopyDecision,
     },
 }
@@ -522,6 +536,7 @@ pub(crate) fn redeploy_unlocked(
         let moved = execute(&ctx, &planned, answers, &mut report)?;
         report.moves.push(moved);
     }
+    settle_in_use(&ctx, &mut report)?;
     Ok(report)
 }
 
@@ -841,6 +856,9 @@ fn execute(
     }
     let answer = answer.map(|(_, _, decision)| decision);
     if answer == Some(OverrideDecision::Keep) {
+        // The kept move never reaches its old copies: an edited one is still
+        // to be decided, whatever this run's answers said about it.
+        ask_ahead(ctx, planned, &live, report)?;
         settle_missing_old(ctx, &live, "the operator kept the folder at its new place")?;
         moved.status = RedeployStatus::Kept {
             reason: RedeployKept::Declined,
@@ -929,26 +947,12 @@ fn execute(
             // and that could not be deployed at its new place is not
             // `synced` anywhere — whether the ask is still to come or not.
             // A folder in the way is asked now; so is every edited old copy
-            // the answered move would meet, in the same ask (Sol 104).
-            if matches!(error, CommandError::TargetExists { .. }) {
-                for row in &live {
-                    if edited_ahead(ctx, skill, row, &planned.dest) {
-                        let old = Path::new(&row.target_path);
-                        crate::core::occupants::report(old);
-                        let (readers, duplicate_readers) = readers_of(ctx, old, &planned.dest);
-                        report.edited_copies.push(EditedCopy {
-                            entry_id: row.id.clone(),
-                            ahead: true,
-                            skill_id: skill.id.clone(),
-                            skill_name: skill.name.clone(),
-                            tool: row.tool.clone(),
-                            path: row.target_path.clone(),
-                            modified_at: modified_at(old),
-                            readers,
-                            duplicate_readers,
-                        });
-                    }
-                }
+            // the answered move would meet, in the same ask (Sol 104). An
+            // Overwrite that could not be carried out leaves them to decide.
+            if matches!(error, CommandError::TargetExists { .. })
+                || answer == Some(OverrideDecision::Overwrite)
+            {
+                ask_ahead(ctx, planned, &live, report)?;
             }
             settle_missing_old(
                 ctx,
@@ -980,6 +984,11 @@ fn execute(
         let entry_id = Uuid::new_v4().to_string();
         match JournaledEntry::of(old)? {
             Some(id) if id.id != new_entry.id => {
+                // An answer given ahead is about the folder its ask showed:
+                // that one is journaled, so another folder there since is
+                // settled as `Replaced`, never removed under the answer.
+                let id =
+                    ahead_answer(answers, &row.id, &row.target_path).map_or(id, |(shown, _)| shown);
                 entry_rows.push((entry_id.clone(), row.id.clone()));
                 journal.push(RedeployJournalRecord {
                     id: entry_id,
@@ -1030,13 +1039,15 @@ fn execute(
             .iter()
             .find(|(entry_id, _)| *entry_id == entry.id)
             .map(|(_, row_id)| row_id.as_str());
-        let answer = row_id.and_then(|row_id| ahead_answer(answers, row_id, &entry.old_path));
+        let answer = row_id
+            .and_then(|row_id| ahead_answer(answers, row_id, &entry.old_path))
+            .map(|(_, decision)| decision);
         let settled = settle_entry(ctx, entry, answer)?;
         let stays = match &settled {
             Settled::Awaiting => Some(true),
             Settled::Left { reason, .. } => Some(*reason == RedeployLeftReason::Edited),
             Settled::Unfinished => Some(false),
-            Settled::Finished | Settled::Retained => None,
+            Settled::Finished | Settled::Retained { .. } => None,
         };
         if let Some(edited) = stays {
             left_old = Some(left_old.unwrap_or(false) || edited);
@@ -1604,8 +1615,8 @@ fn same_entry(a: &Path, b: &Path) -> bool {
 enum Settled {
     /// Removed now, or already gone.
     Finished,
-    /// Another live row records it.
-    Retained,
+    /// Another live row records it (`by`: those rows' keys).
+    Retained { by: Vec<String> },
     /// Left on disk, no longer journaled (the new place serves the skill,
     /// or the skill is gone).
     Left {
@@ -1686,7 +1697,7 @@ fn settle_entry(
             return Ok(Settled::Unfinished);
         }
     }
-    if let Some(kept) = protected(ctx, old, old_id, new)? {
+    if let Some(kept) = protected(ctx, old, old_id, new, &[])? {
         return Ok(kept);
     }
     let authority = if entry.state == STATE_OVERWRITTEN {
@@ -1748,12 +1759,14 @@ fn skill_gone(entry: &RedeployJournalRecord) -> Settled {
 /// journaled new place `new` or a recorded Deployment lies inside it or
 /// resolves into it through an aliased folder (`HoldsDeployment`): removing
 /// it would remove that one too. A path that cannot be read counts as
-/// keeping it (never removed blind).
+/// keeping it (never removed blind). `moving` are rows about to leave `old`
+/// (a move asked ahead has not switched its own yet): they keep nothing.
 fn protected(
     ctx: &Ctx<'_>,
     old: &Path,
     old_id: JournaledEntry,
     new: &Path,
+    moving: &[SkillTargetRecord],
 ) -> Result<Option<Settled>> {
     let old_place = if real_dir(old) {
         match Place::of(old) {
@@ -1775,17 +1788,73 @@ fn protected(
     if holds(new) {
         return Ok(Some(left(RedeployLeftReason::HoldsDeployment)));
     }
-    for path in recorded_target_paths(ctx.store, ctx.roots)? {
-        match EntryId::of(&path) {
-            Ok(Some(id)) if id == old_id.id => return Ok(Some(Settled::Retained)),
-            Ok(_) => {}
-            Err(_) => return Ok(Some(Settled::Retained)),
+    let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
+    let by = recorded_by(&artifacts, old_id.id, moving);
+    if !by.is_empty() {
+        return Ok(Some(Settled::Retained { by }));
+    }
+    let holding = artifacts
+        .iter()
+        .any(|artifact| !rows_besides(artifact, moving).is_empty() && holds(&artifact.path));
+    Ok(holding.then(|| left(RedeployLeftReason::HoldsDeployment)))
+}
+
+/// The keys of the rows, `moving` aside, that record the entry `id`; one
+/// whose path cannot be read counts.
+fn recorded_by(
+    artifacts: &[RecordedArtifact],
+    id: EntryId,
+    moving: &[SkillTargetRecord],
+) -> Vec<String> {
+    let mut by: Vec<String> = Vec::new();
+    for artifact in artifacts {
+        if !EntryId::of(&artifact.path).map_or(true, |at| at == Some(id)) {
+            continue;
         }
-        if holds(&path) {
-            return Ok(Some(left(RedeployLeftReason::HoldsDeployment)));
+        for row in rows_besides(artifact, moving) {
+            if !by.iter().any(|tool| tool == row.tool()) {
+                by.push(row.tool().to_string());
+            }
         }
     }
-    Ok(None)
+    by
+}
+
+/// The rows recording `artifact`, `moving` aside.
+fn rows_besides<'a>(
+    artifact: &'a RecordedArtifact,
+    moving: &[SkillTargetRecord],
+) -> Vec<&'a RowRef> {
+    let moves = |row: &RowRef| match row {
+        RowRef::GlobalTarget { id, .. } => moving.iter().any(|moved| moved.id == *id),
+        RowRef::Assignment { .. } => false,
+    };
+    artifact.rows.iter().filter(|row| !moves(row)).collect()
+}
+
+/// The folders this run kept because another row recorded them (`in_use`),
+/// as they stand at its end: a later move of the run may have moved that row
+/// too and settled the folder itself, which its own outcome reports.
+fn settle_in_use(ctx: &Ctx<'_>, report: &mut RedeployReport) -> Result<()> {
+    let in_use = |item: &LeftBehindCopy| item.reason == RedeployLeftReason::InUse;
+    if !report.left_behind.iter().any(in_use) {
+        return Ok(());
+    }
+    let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
+    report.left_behind.retain_mut(|item| {
+        if !in_use(item) {
+            return true;
+        }
+        let by = match EntryId::of(Path::new(&item.path)) {
+            Ok(Some(id)) => recorded_by(&artifacts, id, &[]),
+            Ok(None) => Vec::new(),
+            Err(_) => return true,
+        };
+        let still = !by.is_empty();
+        item.in_use_by = Some(by);
+        still
+    });
+    Ok(())
 }
 
 /// Remove the old artifact `old` of `entry`: by evidence (the old row's
@@ -1933,7 +2002,7 @@ fn settle_replacing(
         // Swapped: the occupant lies at the staged name, owed its removal
         // under the replacement's authority.
         Some(_) => {
-            if let Some(kept) = protected(ctx, stage, occupant, dest)? {
+            if let Some(kept) = protected(ctx, stage, occupant, dest, &[])? {
                 return Ok(match kept {
                     Settled::Left { reason, error, .. } => Settled::Left {
                         reason,
@@ -1988,8 +2057,20 @@ fn record_settled(
             store.delete_redeploy_journal_entry(&entry.id)?;
             JournalStatus::Finished
         }
-        Settled::Retained => {
+        Settled::Retained { by } => {
             store.delete_redeploy_journal_entry(&entry.id)?;
+            let (readers, duplicate_readers) = readers_of(ctx, old, &serving);
+            report.left_behind.push(LeftBehindCopy {
+                skill_id: entry.skill_id.clone(),
+                skill_name,
+                tool: entry.tool.clone(),
+                path: entry.old_path.clone(),
+                reason: RedeployLeftReason::InUse,
+                readers,
+                duplicate_readers,
+                error: None,
+                in_use_by: Some(by),
+            });
             JournalStatus::Retained
         }
         Settled::Left { reason, error, at } => {
@@ -2006,6 +2087,7 @@ fn record_settled(
                 readers,
                 duplicate_readers,
                 error,
+                in_use_by: None,
             });
             JournalStatus::LeftBehind
         }
@@ -2019,6 +2101,7 @@ fn record_settled(
             report.edited_copies.push(EditedCopy {
                 entry_id: entry.id.clone(),
                 ahead: false,
+                identity: None,
                 skill_id: entry.skill_id.clone(),
                 skill_name,
                 tool: entry.tool.clone(),
@@ -2047,6 +2130,7 @@ fn edited_answer(
             entry_id,
             path,
             decision,
+            ..
         } if *entry_id == entry.id => Some((path, *decision)),
         _ => None,
     })?;
@@ -2059,68 +2143,117 @@ fn edited_answer(
 
 /// The answer to an edited-copy question asked **ahead** of its move (Sol
 /// 104): one naming the moved row (`row_id`) and the old artifact's path the
-/// ask showed. It applies only to the journal entry this run wrote for that
-/// row at that path.
+/// ask showed, with the folder it was about — what the journal then records
+/// as the old artifact, so the answer reaches that folder or nothing.
 fn ahead_answer(
     answers: &[RedeployAnswer],
     row_id: &str,
     old_path: &str,
-) -> Option<EditedCopyDecision> {
+) -> Option<(JournaledEntry, EditedCopyDecision)> {
     answers.iter().find_map(|answer| match answer {
         RedeployAnswer::EditedCopy {
             entry_id,
             path,
+            identity,
             decision,
-        } if entry_id == row_id && path == old_path => Some(*decision),
+        } if entry_id == row_id && path == old_path => {
+            Some((shown_entry(identity.as_deref())?, *decision))
+        }
         _ => None,
     })
 }
 
-/// Whether the old artifact of `row` would be an edited copy once its move
-/// deploys at `dest` — asked ahead, in the ask that asks about the folder in
-/// the move's way (Sol 104): a real folder (a link or file is never asked
-/// about), not the new place, that neither the row's recorded identity nor
-/// the Library's proves ours (`remove_old`'s evidence). Read-only; the
-/// answer applies only if the answered move's removal still asks it.
-fn edited_ahead(ctx: &Ctx<'_>, skill: &SkillRecord, row: &SkillTargetRecord, dest: &Path) -> bool {
-    let old = Path::new(&row.target_path);
-    if old == dest || same_entry(old, dest) || !real_dir(old) {
-        return false;
+/// The folder an ahead question was about, as its answer names it back.
+fn shown_entry(identity: Option<&str>) -> Option<JournaledEntry> {
+    serde_json::from_str(identity?).ok()
+}
+
+/// Ask, **ahead** of the move `planned` that does not go ahead now, about
+/// every edited old copy it would meet ([`edited_ahead`]).
+fn ask_ahead(
+    ctx: &Ctx<'_>,
+    planned: &Planned,
+    live: &[&SkillTargetRecord],
+    report: &mut RedeployReport,
+) -> Result<()> {
+    for row in live {
+        let Some(shown) = edited_ahead(ctx, planned, row)? else {
+            continue;
+        };
+        let old = Path::new(&row.target_path);
+        crate::core::occupants::report(old);
+        let (readers, duplicate_readers) = readers_of(ctx, old, &planned.dest);
+        report.edited_copies.push(EditedCopy {
+            entry_id: row.id.clone(),
+            ahead: true,
+            identity: Some(serde_json::to_string(&shown)?),
+            skill_id: planned.skill.id.clone(),
+            skill_name: planned.skill.name.clone(),
+            tool: row.tool.clone(),
+            path: row.target_path.clone(),
+            modified_at: modified_at(old),
+            readers,
+            duplicate_readers,
+        });
     }
-    let central = Path::new(&skill.central_path);
+    Ok(())
+}
+
+/// The old artifact of `row`, when it would be an edited copy once
+/// `planned` deploys — asked ahead, in the ask that asks about the folder in
+/// the move's way (Sol 104): a real folder (a link or file is never asked
+/// about), not the new place, that no live Deployment outside the move keeps
+/// ([`protected`]: the answer could not be carried out), and that neither the
+/// row's recorded identity nor the Library's proves ours (`remove_old`'s
+/// evidence). Read-only; the answer applies only if the answered move's
+/// removal still asks it.
+fn edited_ahead(
+    ctx: &Ctx<'_>,
+    planned: &Planned,
+    row: &SkillTargetRecord,
+) -> Result<Option<JournaledEntry>> {
+    let old = Path::new(&row.target_path);
+    if old == planned.dest || same_entry(old, &planned.dest) || !real_dir(old) {
+        return Ok(None);
+    }
+    let Ok(Some(entry)) = JournaledEntry::of(old) else {
+        return Ok(None);
+    };
+    let central = Path::new(&planned.skill.central_path);
     let library_hash = content_identity::read(Source::Managed {
         store: ctx.store,
-        skill_id: &skill.id,
+        skill_id: &planned.skill.id,
     });
     let evidence = [
         Deployed::recorded(true, Some(central), row.content_hash.as_deref()),
         Deployed::recorded(true, Some(central), library_hash.as_deref()),
     ];
-    !evidence
+    let ours = evidence
         .iter()
-        .any(|deployed| matches!(ownership::check(old, deployed), Ok(Occupancy::Ours)))
+        .any(|deployed| matches!(ownership::check(old, deployed), Ok(Occupancy::Ours)));
+    if ours || protected(ctx, old, entry, &planned.dest, &planned.rows)?.is_some() {
+        return Ok(None);
+    }
+    Ok(Some(entry))
 }
 
-/// Who still shows a copy left at `left` (the detected harnesses reading
-/// its folder) and, of those, who also reads the folder the skill is served
-/// from (`serving`): a proven duplicate, shown twice (Sol 102).
+/// Who still shows a copy left at `left` (the detected harnesses reading its
+/// folder) and, of those, who is proven to show the skill twice beside the
+/// folder it is served from (`serving`, Sol 102).
 fn readers_of(ctx: &Ctx<'_>, left: &Path, serving: &Path) -> (Vec<String>, Vec<String>) {
-    let of = |path: &Path| -> Vec<String> {
-        path.parent()
-            .map(|dir| readers_of_global_dir(ctx.roots, ctx.installed, dir))
-            .unwrap_or_default()
-            .into_iter()
-            .map(str::to_string)
-            .collect()
+    let (Some(left), Some(serving)) = (left.parent(), serving.parent()) else {
+        return Default::default();
     };
-    let readers = of(left);
-    let serving = of(serving);
-    let duplicates = readers
-        .iter()
-        .filter(|reader| serving.contains(reader))
-        .cloned()
-        .collect();
-    (readers, duplicates)
+    let keys = |keys: Vec<&str>| keys.into_iter().map(str::to_string).collect();
+    (
+        keys(readers_of_global_dir(ctx.roots, ctx.installed, left)),
+        keys(duplicate_readers_of_global_dirs(
+            ctx.roots,
+            ctx.installed,
+            left,
+            serving,
+        )),
+    )
 }
 
 /// Refuse every answer that names no question this run asks: an edited-copy
@@ -2135,16 +2268,23 @@ fn refuse_unasked_answers(
 ) {
     for answer in answers {
         match answer {
-            RedeployAnswer::EditedCopy { entry_id, path, .. } => {
+            RedeployAnswer::EditedCopy {
+                entry_id,
+                path,
+                identity,
+                ..
+            } => {
                 // Its journal entry, or — asked ahead — a moved row of a
-                // planned move still recording the path the ask showed.
+                // planned move still recording the path the ask showed, and
+                // the folder it was about.
                 let journaled = journal.iter().any(|entry| entry.id == *entry_id);
-                let ahead = planned.iter().any(|move_| {
-                    move_
-                        .rows
-                        .iter()
-                        .any(|row| row.id == *entry_id && row.target_path == *path)
-                });
+                let ahead = shown_entry(identity.as_deref()).is_some()
+                    && planned.iter().any(|move_| {
+                        move_
+                            .rows
+                            .iter()
+                            .any(|row| row.id == *entry_id && row.target_path == *path)
+                    });
                 if !journaled && !ahead {
                     report.refused_answers.push(refused(path, entry_id));
                 }

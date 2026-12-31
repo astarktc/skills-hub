@@ -95,6 +95,7 @@ const ASKING: RedeployResultDto = {
         readers: ["codex", "cursor"],
         duplicate_readers: ["codex"],
         ahead: false,
+        identity: null,
       },
     ],
   },
@@ -283,7 +284,7 @@ describe("useRedeploy run", () => {
         path: "/home/op/.agents/skills/alpha",
         decision: "overwrite",
       },
-      { question: "edited_copy", entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", decision: "delete" },
+      { question: "edited_copy", entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
     ]);
     expect(replaceCatalog).toHaveBeenCalledWith(ANSWERED.skills);
     expect(result.current.redeploy.pendingCount).toBe(0);

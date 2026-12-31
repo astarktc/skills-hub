@@ -554,6 +554,7 @@ fn edited_answer(f: &Fixture, decision: EditedCopyDecision) -> RedeployAnswer {
     RedeployAnswer::EditedCopy {
         entry_id: journal[0].id.clone(),
         path: f.at(".codex/skills/alpha").to_string_lossy().into_owned(),
+        identity: None,
         decision,
     }
 }
@@ -602,6 +603,7 @@ fn an_edited_copy_answer_naming_another_path_deletes_nothing() {
     let report = f.run(&[RedeployAnswer::EditedCopy {
         entry_id: f.store.list_redeploy_journal().unwrap()[0].id.clone(),
         path: f.at(".codex/skills/other").to_string_lossy().into_owned(),
+        identity: None,
         decision: EditedCopyDecision::Delete,
     }]);
 
@@ -689,6 +691,7 @@ fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
             RedeployAnswer::EditedCopy {
                 entry_id: ahead.entry_id.clone(),
                 path: ahead.path.clone(),
+                identity: ahead.identity.clone(),
                 decision,
             },
         ]);
@@ -714,24 +717,148 @@ fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
     }
 }
 
-/// An ahead answer naming another path than its row records is refused,
-/// touching nothing.
+/// An ahead answer naming another path than its row records, or no folder it
+/// was about, is refused: the old copy stays.
 #[cfg(unix)]
 #[test]
-fn an_ahead_answer_naming_another_path_is_refused() {
+fn an_ahead_answer_that_does_not_name_its_question_is_refused() {
+    for names_the_folder in [true, false] {
+        let f = agents_fixture(&["codex"]);
+        let old = edited_copy(&f);
+        foreign_at(&f, ".agents/skills/alpha");
+        let asked = f.run(&[]).edited_copies[0].clone();
+        let (path, identity) = if names_the_folder {
+            let elsewhere = f.at(".codex/skills/other");
+            (elsewhere.to_string_lossy().into_owned(), asked.identity)
+        } else {
+            (asked.path, None)
+        };
+
+        let retry = f.run(&[
+            occupied(&f, OverrideDecision::Overwrite),
+            RedeployAnswer::EditedCopy {
+                entry_id: "row-codex".into(),
+                path,
+                identity,
+                decision: EditedCopyDecision::Delete,
+            },
+        ]);
+
+        assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
+        assert!(old.join("local.txt").is_file());
+    }
+}
+
+/// The folder in the way was moved aside while the ask was open: the answered
+/// Overwrite replaces nothing, so the move is not recorded `overwritten`.
+#[cfg(unix)]
+#[test]
+fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_move() {
+    let f = agents_fixture(&["codex"]);
+    f.link_row("codex", ".codex/skills/alpha");
+    let foreign = foreign_at(&f, ".agents/skills/alpha");
+    f.run(&[]);
+    fs::rename(&foreign, f.at(".agents/skills/alpha-aside")).unwrap();
+
+    let retry = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
+
+    assert!(matches!(only_move(&retry).status, RedeployStatus::Moved));
+    assert!(!only_move(&retry).overwritten, "{retry:#?}");
+}
+
+/// An answer given ahead is about the folder its ask showed: when another
+/// one stands at the old path since, Delete removes neither, and the report
+/// says what stays there.
+#[cfg(unix)]
+#[test]
+fn an_ahead_delete_spares_a_folder_swapped_in_while_the_ask_was_open() {
     let f = agents_fixture(&["codex"]);
     let old = edited_copy(&f);
     foreign_at(&f, ".agents/skills/alpha");
-    f.run(&[]);
+    let ahead = f.run(&[]).edited_copies[0].clone();
+    let aside = f.at(".codex/skills/alpha-aside");
+    fs::rename(&old, &aside).unwrap();
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("other.txt"), "other content").unwrap();
 
-    let retry = f.run(&[RedeployAnswer::EditedCopy {
-        entry_id: "row-codex".into(),
-        path: f.at(".codex/skills/other").to_string_lossy().into_owned(),
-        decision: EditedCopyDecision::Delete,
-    }]);
+    let retry = f.run(&[
+        occupied(&f, OverrideDecision::Overwrite),
+        RedeployAnswer::EditedCopy {
+            entry_id: ahead.entry_id,
+            path: ahead.path,
+            identity: ahead.identity,
+            decision: EditedCopyDecision::Delete,
+        },
+    ]);
 
-    assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
-    assert!(old.join("local.txt").is_file());
+    assert!(aside.join("local.txt").is_file(), "the copy shown");
+    assert!(old.join("other.txt").is_file(), "the folder never shown");
+    assert!(
+        matches!(
+            only_move(&retry).status,
+            RedeployStatus::LeftOld { edited: false }
+        ),
+        "{retry:#?}"
+    );
+    assert_eq!(retry.left_behind.len(), 1, "{retry:#?}");
+    assert_eq!(retry.left_behind[0].reason, RedeployLeftReason::Replaced);
+    assert_eq!(Path::new(&retry.left_behind[0].path), old);
+}
+
+/// A move that does not go ahead — Keep for the folder in its way, or an
+/// Overwrite this file system cannot carry out — reaches none of its old
+/// copies: an edited one stays, whatever was answered about it, and the
+/// report says it is still to be decided.
+#[cfg(unix)]
+#[test]
+fn an_edited_copy_whose_move_did_not_go_ahead_is_still_reported_undecided() {
+    for decision in [OverrideDecision::Keep, OverrideDecision::Overwrite] {
+        let f = agents_fixture(&["codex"]);
+        let old = edited_copy(&f);
+        foreign_at(&f, ".agents/skills/alpha");
+        let ahead = f.run(&[]).edited_copies[0].clone();
+        if decision == OverrideDecision::Overwrite {
+            test_seams::force_no_exchange();
+        }
+
+        let retry = f.run(&[
+            occupied(&f, decision),
+            RedeployAnswer::EditedCopy {
+                entry_id: ahead.entry_id.clone(),
+                path: ahead.path,
+                identity: ahead.identity,
+                decision: EditedCopyDecision::Delete,
+            },
+        ]);
+
+        assert!(old.join("local.txt").is_file());
+        assert!(!matches!(only_move(&retry).status, RedeployStatus::Moved));
+        assert_eq!(retry.edited_copies.len(), 1, "{retry:#?}");
+        assert!(retry.edited_copies[0].ahead);
+        assert_eq!(retry.edited_copies[0].entry_id, ahead.entry_id);
+    }
+}
+
+/// Reading both folders proves no duplicate by itself: Xum shadows one copy
+/// and Devin's behaviour is unknown, so the old copy stays visible in each,
+/// never "shown twice".
+#[test]
+fn a_harness_not_proven_to_list_both_copies_is_a_reader_never_a_duplicate() {
+    for (tool, former) in [
+        ("mux", ".mux/skills/alpha"),
+        ("windsurf", ".codeium/windsurf/skills/alpha"),
+    ] {
+        let f = fixture(&[tool]);
+        let old = f.copy_row(tool, former);
+        fs::write(old.join("local.txt"), "only here").unwrap();
+
+        let report = f.run(&[]);
+
+        assert_eq!(report.edited_copies.len(), 1, "{report:#?}");
+        let copy = &report.edited_copies[0];
+        assert_eq!(copy.readers, vec![tool]);
+        assert_eq!(copy.duplicate_readers, Vec::<String>::new(), "{tool}");
+    }
 }
 
 /// Astra round 1, finding 2 (answer identity): an Overwrite answered for one
@@ -1017,6 +1144,107 @@ fn amps_artifact_survives_kimis_move() {
         f.at(".kimi-code/skills/alpha")
     );
     assert!(present(&f.at(".kimi-code/skills/alpha")));
+    // The report says why the folder stays.
+    assert_eq!(
+        kept_in_use(&report),
+        vec![(shared, vec!["amp".to_string()])]
+    );
+}
+
+/// The old folders a run kept because another live row records them, each
+/// with those rows' keys.
+fn kept_in_use(report: &RedeployReport) -> Vec<(PathBuf, Vec<String>)> {
+    report
+        .left_behind
+        .iter()
+        .filter(|item| item.reason == RedeployLeftReason::InUse)
+        .map(|item| {
+            (
+                PathBuf::from(&item.path),
+                item.in_use_by.clone().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
+/// An edited old copy another live Deployment records is that Deployment's:
+/// the ask offers no Delete or Leave for it, and the answered move leaves it
+/// and says who uses it.
+#[cfg(unix)]
+#[test]
+fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
+    let f = fixture(&["amp", "kimi_cli"]);
+    let shared = f.copy_row("amp", ".config/agents/skills/alpha");
+    f.seed(
+        "kimi_cli",
+        &shared,
+        SyncMode::Copy,
+        SyncStatus::Synced,
+        true,
+    );
+    fs::write(shared.join("local.txt"), "edited").unwrap();
+    let amp = f.row("amp").unwrap();
+    let foreign = foreign_at(&f, ".kimi-code/skills/alpha");
+
+    let first = f.run(&[]);
+
+    assert!(matches!(
+        only_move(&first).status,
+        RedeployStatus::Failed {
+            error: CommandError::TargetExists { .. }
+        }
+    ));
+    assert!(first.edited_copies.is_empty(), "{first:#?}");
+
+    let retry = f.run(&[RedeployAnswer::Occupied {
+        skill_id: "alpha".into(),
+        folder_key: "kimi_cli".into(),
+        row_ids: vec!["row-kimi_cli".into()],
+        path: foreign.to_string_lossy().into_owned(),
+        decision: OverrideDecision::Overwrite,
+    }]);
+
+    assert!(matches!(only_move(&retry).status, RedeployStatus::Moved));
+    assert!(retry.edited_copies.is_empty(), "{retry:#?}");
+    assert_eq!(
+        kept_in_use(&retry),
+        vec![(shared.clone(), vec!["amp".to_string()])]
+    );
+    assert!(shared.join("local.txt").is_file());
+    let after = f.row("amp").unwrap();
+    assert_eq!(
+        (after.status, after.synced_at, after.content_hash),
+        (amp.status, amp.synced_at, amp.content_hash),
+        "Amp's row is untouched"
+    );
+}
+
+/// Two harnesses leaving one old folder in one run: the first move keeps it
+/// for the second, whose own move then removes it — nothing is reported kept.
+#[test]
+fn a_folder_the_runs_last_row_left_is_not_reported_in_use() {
+    use crate::core::tool_adapters::{test_overrides, RegistryPath, ToolAdapter};
+    const FORMER: &[RegistryPath] = &[RegistryPath::home(".config/agents/skills")];
+    test_overrides::shadow(ToolAdapter {
+        skills_dir: RegistryPath::home(".config/amp/skills"),
+        former_skills_dirs: FORMER,
+        ..adapter_by_key("amp").expect("amp").clone()
+    });
+    let f = fixture(&["amp", "kimi_cli"]);
+    let shared = f.copy_row("amp", ".config/agents/skills/alpha");
+    f.seed(
+        "kimi_cli",
+        &shared,
+        SyncMode::Copy,
+        SyncStatus::Synced,
+        true,
+    );
+
+    let report = f.run(&[]);
+
+    assert_eq!(report.moves.len(), 2, "{report:#?}");
+    assert!(!present(&shared));
+    assert!(report.left_behind.is_empty(), "{report:#?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -1395,6 +1623,7 @@ fn f14_an_answered_delete_keeps_an_old_copy_holding_the_new_deployment() {
     let answer = RedeployAnswer::EditedCopy {
         entry_id: asked.entry_id.clone(),
         path: asked.path.clone(),
+        identity: asked.identity.clone(),
         decision: EditedCopyDecision::Delete,
     };
     let new = nest_the_new_kilo_deployment_in_the_old_copy(&f, &old);

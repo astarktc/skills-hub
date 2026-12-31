@@ -2246,8 +2246,9 @@ export function redeployCounts(report: RedeployReport) {
     skipped,
     /** Moves whose folder in the way the operator's Overwrite replaced. */
     overwritten,
-    review: report.edited_copies.length + collisions,
-    leftBehind: report.left_behind.length,
+    review: report.edited_copies.length - keptEditedCopies(report).size + collisions,
+    /** Not the folders another Deployment still uses: those are that Deployment's. */
+    leftBehind: report.left_behind.filter((item) => item.reason !== "in_use").length,
     removalFailed: report.left_behind.filter((item) => item.reason === "removal_failed").length,
     lostDisables: report.lost_disables.length,
     /** Answers refused as stale: nothing was done for them. */
@@ -2259,13 +2260,27 @@ export function redeployCounts(report: RedeployReport) {
 }
 
 /**
+ * The edited old copies whose move the operator kept (asked ahead of it):
+ * nothing was done to them and they are asked again with the move — the
+ * operator's own answer, a quiet note, never "to review".
+ */
+function keptEditedCopies(report: RedeployReport): ReadonlySet<RedeployReport["edited_copies"][number]> {
+  const kept = new Set(
+    report.moves.filter((move) => move.status.status === "kept").flatMap((move) => move.rows.map((row) => row.id)),
+  );
+  return new Set(report.edited_copies.filter((copy) => copy.ahead && kept.has(copy.entry_id)));
+}
+
+/**
  * Fold a `RedeployReport` (the redeploy's run, or the launch check's journal
  * finish when `resumed`) into one Outcome: a composite headline over the
  * moves, an error per failed move, a "to review" entry per folder in a
  * move's way and per edited copy still awaiting its answer (pending work
  * surfaces — the fold skips no non-failed status), a warning per old copy
  * left behind naming the harnesses that show it twice, one per Disable a
- * collapse no longer honours, and an error per answer refused as stale.
+ * collapse no longer honours, and an error per answer refused as stale. A
+ * folder kept because another Deployment uses it, and an edited copy whose
+ * move was kept, are quiet notes.
  * Nothing reloads: the command answers the catalog.
  */
 export function redeployOutcome(
@@ -2316,7 +2331,12 @@ export function redeployOutcome(
     if (move.overwritten)
       out.notes.push(overwrittenNote(ctx, move.skill_name, move.folder_key, move.path));
   }
+  const keptCopies = keptEditedCopies(report);
   for (const copy of report.edited_copies) {
+    if (keptCopies.has(copy)) {
+      out.notes.push(ctx.t("redeploy.report.editedKeptLine", { name: copy.skill_name, path: copy.path }));
+      continue;
+    }
     out.warnings.push({
       title: ctx.t("redeploy.report.editedTitle", { name: copy.skill_name, path: copy.path }),
       message:
@@ -2335,6 +2355,16 @@ export function redeployOutcome(
     });
   }
   for (const item of report.left_behind) {
+    if (item.reason === "in_use") {
+      const by = item.in_use_by ?? [];
+      out.notes.push(
+        ctx.t("outcome.keptInUseLine", {
+          path: item.path,
+          harnesses: by.map(tool).join(ctx.t("common.listSeparator")),
+        }) + (item.duplicate_readers.length ? `.${readers(item.duplicate_readers, item.duplicate_readers)}` : ""),
+      );
+      continue;
+    }
     const entry: PlainEntry = {
       title: ctx.t("redeploy.report.leftTitle", { name: item.skill_name, path: item.path }),
       message:

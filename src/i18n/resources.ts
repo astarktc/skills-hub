@@ -709,6 +709,8 @@ export const resources = {
           aheadKept:
             "Nothing happens to this copy now: you kept the folder in the way, so {{name}} does not move. It is asked about again at the next move.",
           all: "Keep all — nothing is replaced; each skill stays off the harness whose folder is kept.",
+          allMoves:
+            "Keep all — nothing is replaced; each skill whose folder is kept is not moved and stays where it is, and its move stays pending.",
         },
         leaveShowsTwice: "it shows twice in {{readers}}",
         leaveStillVisible: "it stays visible in {{readers}}",
@@ -2004,6 +2006,8 @@ export const resources = {
           refusedTitle: "An answer about {{path}} no longer applies",
           refusedMessage:
             "That Deployment changed after you were asked, so your answer wasn't used and nothing was changed there. Move Deployments again to answer for what is there now.",
+          editedKeptLine:
+            "{{name}}: nothing was done to your edited copy at {{path}}, because its move was kept. It is asked about again at the next move.",
           readers: "Still visible in {{readers}}.",
           showsTwice: "Shows twice in {{readers}}.",
           editedAheadMessage:
