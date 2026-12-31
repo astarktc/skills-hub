@@ -22,6 +22,7 @@ fn an_occupants_files_are_compared_with_the_skill() {
         &[
             ("SKILL.md", "theirs"),
             ("notes.md", "same"),
+            ("notes..md", "same"),
             ("extra.txt", "x"),
         ],
     );
@@ -30,6 +31,7 @@ fn an_occupants_files_are_compared_with_the_skill() {
         &[
             ("SKILL.md", "ours"),
             ("notes.md", "same"),
+            ("notes..md", "same"),
             ("scripts/run.sh", "echo"),
         ],
     );
@@ -46,11 +48,9 @@ fn an_occupants_files_are_compared_with_the_skill() {
         vec![
             ("SKILL.md", FileComparison::Changed),
             ("extra.txt", FileComparison::OnlyHere),
+            ("notes..md", FileComparison::Same),
             ("notes.md", FileComparison::Same),
-            (
-                Path::new("scripts").join("run.sh").to_str().unwrap(),
-                FileComparison::OnlyInSkill
-            ),
+            ("scripts/run.sh", FileComparison::OnlyInSkill),
         ]
     );
 
@@ -157,4 +157,99 @@ fn same_bytes_compares_by_length_then_streamed_bytes() {
         }
         fs::set_permissions(&b, fs::Permissions::from_mode(0o644)).unwrap();
     }
+}
+
+/// A skill file the view cannot show (over the display limit, not text) is a
+/// failed read, never the absent side a diff would call "only here".
+#[test]
+fn an_unreadable_skill_file_is_a_failure_never_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let occupant = tmp.path().join("occupant");
+    let skill = tmp.path().join("skill");
+    write(&occupant, &[("SKILL.md", "theirs")]);
+    fs::create_dir_all(&skill).unwrap();
+    for bytes in [vec![b'a'; 2 * 1024 * 1024], vec![0xff, 0xfe, 0x00, 0x80]] {
+        fs::write(skill.join("SKILL.md"), bytes).unwrap();
+        assert!(read_occupant_file(&occupant, Some(&skill), "SKILL.md").is_err());
+    }
+}
+
+/// A skill folder that cannot be listed fails the comparison: the occupant's
+/// files are never called "only here" for it.
+#[cfg(unix)]
+#[test]
+fn a_skill_that_cannot_be_listed_fails_the_comparison() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let occupant = tmp.path().join("occupant");
+    let skill = tmp.path().join("skill");
+    write(&occupant, &[("sub/x.md", "x")]);
+    write(&skill, &[("sub/x.md", "x")]);
+    let mode = |mode| fs::set_permissions(skill.join("sub"), fs::Permissions::from_mode(mode));
+    mode(0o000).unwrap();
+    let premise = fs::read_dir(skill.join("sub")).is_err();
+    let listing = list_occupant_files(&occupant, Some(&skill));
+    mode(0o755).unwrap();
+    // Root reads it anyway: nothing to assert there.
+    assert!(listing.is_err() || !premise);
+}
+
+/// The wire spells a nested path with `/` on every platform (the frontend
+/// splits on it), in both listings, and the reads take that spelling back.
+#[test]
+fn a_nested_file_is_listed_and_read_by_its_slash_separated_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let occupant = tmp.path().join("occupant");
+    let skill = tmp.path().join("skill");
+    write(&occupant, &[("scripts/lib/run.sh", "theirs")]);
+    write(
+        &skill,
+        &[("scripts/lib/run.sh", "ours"), ("docs/a.md", "a")],
+    );
+
+    let listed: Vec<String> = list_files(&skill)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.path)
+        .collect();
+    assert_eq!(listed, ["docs/a.md", "scripts/lib/run.sh"]);
+    let compared: Vec<(String, FileComparison)> = list_occupant_files(&occupant, Some(&skill))
+        .unwrap()
+        .entries
+        .into_iter()
+        .map(|file| (file.path, file.compared))
+        .collect();
+    assert_eq!(
+        compared,
+        [
+            ("scripts/lib/run.sh".to_string(), FileComparison::Changed),
+            ("docs/a.md".to_string(), FileComparison::OnlyInSkill),
+        ]
+    );
+    assert_eq!(read_file(&skill, "scripts/lib/run.sh").unwrap(), "ours");
+    let both = read_occupant_file(&occupant, Some(&skill), "scripts/lib/run.sh").unwrap();
+    assert_eq!(both.occupant.as_deref(), Some("theirs"));
+    assert_eq!(both.skill.as_deref(), Some("ours"));
+}
+
+/// The listing's mark and the open file agree on whether the skill has a
+/// file: one the skill holds as a link inside itself is compared, as the
+/// read shows it, never "only here".
+#[cfg(unix)]
+#[test]
+fn a_file_the_skill_holds_as_a_link_is_compared_not_only_here() {
+    let tmp = tempfile::tempdir().unwrap();
+    let occupant = tmp.path().join("occupant");
+    let skill = tmp.path().join("skill");
+    write(&occupant, &[("CLAUDE.md", "text")]);
+    write(&skill, &[("AGENTS.md", "text")]);
+    std::os::unix::fs::symlink("AGENTS.md", skill.join("CLAUDE.md")).unwrap();
+
+    let entries = list_occupant_files(&occupant, Some(&skill))
+        .unwrap()
+        .entries;
+    let read = read_occupant_file(&occupant, Some(&skill), "CLAUDE.md").unwrap();
+    assert_eq!(read.skill.as_deref(), Some("text"));
+    let claude = entries.iter().find(|e| e.path == "CLAUDE.md").unwrap();
+    assert_eq!(claude.compared, FileComparison::Same);
 }

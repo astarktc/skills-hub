@@ -28,7 +28,8 @@ export type SkillDocument = {
   tree: FileTreeNode[];
   /** The file open in the reader (null = none: loading, empty, or unreadable). */
   activeFile: string | null;
-  content: string;
+  /** The open file's text; null in a compared document whose folder has no such file. */
+  content: string | null;
   /**
    * A compared document's open file as the skill has it (null: not a
    * compared document, or the skill has no such file).
@@ -62,7 +63,7 @@ type Listing = {
 
 type Reading = {
   key: string;
-  content: string;
+  content: string | null;
   skillContent: string | null;
   error: CommandError | null;
 };
@@ -127,7 +128,7 @@ export function useSkillDocument(doc: SkillDocumentRef | null): SkillDocument {
         } else {
           const both = await invokeTauri("readOccupantFile", root, comparedWith, activeFile);
           if (!stale)
-            setReading({ key: readKey, content: both.occupant ?? "", skillContent: both.skill, error: null });
+            setReading({ key: readKey, content: both.occupant, skillContent: both.skill, error: null });
         }
       } catch (err) {
         if (!stale) setReading({ key: readKey, content: "", skillContent: null, error: toCommandError(err) });
@@ -169,7 +170,7 @@ export function useSkillDocument(doc: SkillDocumentRef | null): SkillDocument {
     files,
     tree,
     activeFile,
-    content: read?.content ?? "",
+    content: read ? read.content : "",
     skillContent: read?.skillContent ?? null,
     compared: comparedWith !== null,
     truncated: current?.truncated ?? false,

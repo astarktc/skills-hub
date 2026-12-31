@@ -67,6 +67,14 @@ pub enum DuplicateBehaviour {
     Unknown,
 }
 
+impl DuplicateBehaviour {
+    /// Whether a harness reading both copies is proven to show the skill
+    /// twice; anything else hides one, loads none, flags them, or is unknown.
+    pub fn lists_every_copy(self) -> bool {
+        self == DuplicateBehaviour::ShowsAll
+    }
+}
+
 /// How a harness reads one `also_reads` folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReadMode {

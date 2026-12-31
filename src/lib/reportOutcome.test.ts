@@ -1393,6 +1393,26 @@ describe("syncOutcome", () => {
     const refreshed = refreshOutcome({ skills: [] }, { ...ctx, overwritten: [pair] });
     expect(refreshed.notes).toEqual([note]);
     expect(refreshed.toast?.message).toBe(line(["outcome.overwritten", 1]));
+    // Beside an Edit conflict, whose headline is its own, the line still rides along.
+    const conflicted = refreshOutcome(
+      {
+        skills: [
+          {
+            skill_id: "s1",
+            skill_name: "alpha",
+            status: {
+              status: "refreshed",
+              content_hash: null,
+              source_revision: null,
+              targets: [],
+              edit_conflict: { base_mode: "user-and-model", upstream_mode: "model-only", override_mode: "user-only" },
+            },
+          },
+        ],
+      },
+      { ...ctx, single: { name: "alpha", success: "updated" }, overwritten: [pair] },
+    );
+    expect(conflicted.toast).toMatchObject({ tone: "conflict", detail: note });
     const edited = invocationEditOutcome(
       {
         skill_id: "s1",
@@ -1404,26 +1424,25 @@ describe("syncOutcome", () => {
     expect(edited.notes).toEqual([note]);
     expect(edited.toast?.tone).toBe("success");
   });
-  it("a project answer that replaced a folder is recorded with its path", () => {
+  it("a project answer that replaced a folder is recorded with its path, once per project", () => {
+    const paths = ["p1", "p2"].map((project) => `/${project}/.claude/skills/alpha`);
     const report: ProjectSyncReport = {
       skipped_projects: [],
-      items: [
-        {
-          assignment_id: "a1",
-          project_id: "p1",
-          skill_id: "s1",
-          skill_name: "alpha",
-          tool: "claude",
-          folder_key: "claude",
-          status: { status: "overwritten", path: "/p1/.claude/skills/alpha" },
-        },
-      ],
+      items: ["p1", "p2"].map((project, index) => ({
+        assignment_id: `a-${project}`,
+        project_id: project,
+        skill_id: "s1",
+        skill_name: "alpha",
+        tool: "claude",
+        folder_key: "claude",
+        status: { status: "overwritten", path: paths[index] },
+      })),
     };
     const out = projectSyncOutcome(report, { ...ctx, action: "resync" });
-    expect(out.notes).toEqual([
-      t("outcome.overwrittenLine", { name: "alpha", tool: "CLAUDE", path: "/p1/.claude/skills/alpha" }),
-    ]);
-    expect(out.toast?.message).toBe(line(["outcome.overwritten", 1]));
+    expect(out.notes).toEqual(
+      paths.map((path) => t("outcome.overwrittenLine", { name: "alpha", tool: "CLAUDE", path })),
+    );
+    expect(out.toast?.message).toBe(line(["outcome.overwritten", 2]));
   });
   it("a declined toggle says what was kept instead of claiming the sync", () => {
     const out = syncOutcome([declinedRow("ts-reset", "claude")], { ...ctx, action: "toggle" });
@@ -3217,6 +3236,7 @@ describe("redeployOutcome", () => {
             readers: ["codex", "cursor"],
             duplicate_readers: [],
             ahead: false,
+            identity: null,
           },
         ],
       },
@@ -3246,6 +3266,7 @@ describe("redeployOutcome", () => {
             readers: ["cursor", "codex"],
             duplicate_readers: ["codex"],
             ahead: false,
+            identity: null,
           },
         ],
       },
@@ -3269,7 +3290,7 @@ describe("redeployOutcome", () => {
         ...EMPTY,
         moves: [move("a", { status: "left_old", edited: false })],
         left_behind: [
-          { skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", reason: "not_ours", readers: ["cursor"], duplicate_readers: [], error: null },
+          { skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", reason: "not_ours", readers: ["cursor"], duplicate_readers: [], error: null, in_use_by: null },
           {
             skill_id: "b",
             skill_name: "b",
@@ -3279,6 +3300,7 @@ describe("redeployOutcome", () => {
             readers: [],
             duplicate_readers: [],
             error: { code: "REMOVAL_PERMISSION_DENIED", path: "/h/.codex/skills/b", detail: "EACCES" },
+            in_use_by: null,
           },
         ],
       },
@@ -3362,7 +3384,13 @@ describe("redeployOutcome", () => {
       en(),
     );
     expect(outcome.toast).toMatchObject({ tone: "failure", message: "1 answer no longer applies" });
-    expect(outcome.errors.map((e) => e.title)).toEqual(["An answer about /h/.codex/skills/a no longer applies"]);
+    const { t: tr } = en();
+    expect(outcome.errors.map((e) => [e.title, e.message])).toEqual([
+      [tr("redeploy.report.refusedTitle", { path: "/h/.codex/skills/a" }), tr("redeploy.report.refusedMessage")],
+    ]);
+    // No question is left here to move again for: only a pending copy's own line says so.
+    expect(outcome.errors[0].message).not.toContain(tr("redeploy.label"));
+    expect(tr("redeploy.report.editedMessage")).toContain(tr("redeploy.label"));
   });
 
   it("an old copy holding a Deployment is a warning saying why it stays", () => {
@@ -3379,6 +3407,7 @@ describe("redeployOutcome", () => {
             readers: [],
             duplicate_readers: [],
             error: null,
+            in_use_by: null,
           },
         ],
       },
@@ -3388,11 +3417,92 @@ describe("redeployOutcome", () => {
     expect(outcome.errors).toEqual([]);
   });
 
+  it("something else at an old copy's place is reported as that, never as the skill's copy", () => {
+    const { t: tr } = en();
+    const path = "/h/.codex/skills/a";
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        moves: [move("a", { status: "left_old", edited: false })],
+        left_behind: [
+          { skill_id: "a", skill_name: "a", tool: "codex", path, reason: "replaced", readers: [], duplicate_readers: [], error: null, in_use_by: null },
+        ],
+      },
+      en(),
+    );
+    expect(outcome.warnings.map((entry) => [entry.title, entry.message])).toEqual([
+      [tr("redeploy.report.replacedTitle", { name: "a", path }), tr("redeploy.report.left.replaced")],
+    ]);
+    expect(outcome.toast).toMatchObject({ tone: "skipped", message: "1 moved · 1 item left alone" });
+  });
+
+  it("an old copy another Deployment uses is a quiet note saying who, not a copy left behind", () => {
+    const { t: tr } = en();
+    const inUse = (duplicates: string[]): RedeployReport => ({
+      ...EMPTY,
+      moves: [move("a", { status: "moved" })],
+      left_behind: [
+        {
+          skill_id: "a",
+          skill_name: "a",
+          tool: "kimi_cli",
+          path: "/h/.config/agents/skills/a",
+          reason: "in_use",
+          readers: ["amp", ...duplicates],
+          duplicate_readers: duplicates,
+          error: null,
+          in_use_by: ["amp"],
+        },
+      ],
+    });
+    const ctxWithLabels = { t: tr as unknown as typeof t, toolLabelById: { amp: "Amp", cursor: "Cursor" } };
+    const line = tr("outcome.keptInUseLine", { path: "/h/.config/agents/skills/a", harnesses: "Amp" });
+    const outcome = redeployOutcome(inUse([]), ctxWithLabels);
+    expect(outcome.notes).toEqual([line]);
+    expect(outcome.toast).toMatchObject({ tone: "success", detail: line });
+    expect([...outcome.warnings, ...outcome.errors]).toEqual([]);
+    expect(redeployCounts(inUse([])).leftBehind).toBe(0);
+    // A harness proven to show it twice is still named.
+    expect(redeployOutcome(inUse(["cursor"]), ctxWithLabels).notes).toEqual([
+      `${line}. ${tr("redeploy.report.showsTwice", { readers: "Cursor" })}`,
+    ]);
+  });
+
+  it("an edited copy whose move was kept is a quiet note; one whose move failed is to review", () => {
+    const { t: tr } = en();
+    const report = (status: RedeployReport["moves"][number]["status"]): RedeployReport => ({
+      ...EMPTY,
+      moves: [move("a", status)],
+      edited_copies: [
+        {
+          entry_id: "r-a",
+          ahead: true,
+          identity: "token-a",
+          skill_id: "a",
+          skill_name: "a",
+          tool: "codex",
+          path: "/h/.codex/skills/a",
+          modified_at: null,
+          readers: ["codex"],
+          duplicate_readers: [],
+        },
+      ],
+    });
+    const kept = redeployOutcome(report({ status: "kept", reason: "declined" }), en());
+    expect(kept.toast?.tone).toBe("declined");
+    expect(kept.notes).toContain(tr("redeploy.report.editedKeptLine", { name: "a", path: "/h/.codex/skills/a" }));
+    expect(kept.warnings).toEqual([]);
+    const failed = redeployOutcome(report({ status: "failed", error: { code: "OTHER", message: "boom" } }), en());
+    expect(failed.warnings.map((entry) => entry.review)).toEqual([true]);
+  });
+
   it("every left-behind reason has English copy", () => {
     const { t: tr } = en();
     // Exhaustive over the binding: a new backend reason fails the type check until it is listed.
-    const reasons: Record<RedeployLeftReason, true> = {
+    // `in_use` is a note in the removal's own words (`outcome.keptInUseLine`).
+    const reasons: Record<Exclude<RedeployLeftReason, "in_use">, true> = {
       edited: true, not_ours: true, replaced: true, stale: true, removal_failed: true, holds_deployment: true,
+      use_unknown: true,
     };
     for (const reason of Object.keys(reasons) as RedeployLeftReason[]) {
       expect(tr(`redeploy.report.left.${reason}`)).not.toContain("redeploy.report");

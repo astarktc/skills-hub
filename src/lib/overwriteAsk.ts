@@ -72,6 +72,8 @@ export type OverwriteRow = {
    * moved row.
    */
   ahead?: boolean;
+  /** The token issued for an edited copy's question, which its answer must name back. */
+  identity?: string;
   /** The harnesses in which a left edited copy stays visible (labels). */
   readers?: string[];
   /** Of `readers`, those that also read the new place: shown twice (labels, Sol 102). */
@@ -474,6 +476,7 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
       question: "editedCopy",
       entryId: copy.entry_id,
       ...(copy.ahead ? { ahead: true } : {}),
+      ...(copy.identity === null ? {} : { identity: copy.identity }),
       readers: copy.readers.map(label),
       duplicateReaders: copy.duplicate_readers.map(label),
     });
@@ -483,8 +486,9 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
 
 /**
  * The answers for the asked redeploy rows, each naming exactly the question
- * it answers — the move's rows or the edited copy's journal entry — and the
- * path it showed; the backend refuses one whose question changed since.
+ * it answers — the move's rows, or the edited copy's journal entry (asked
+ * ahead: its moved row) and the token issued for it — and the path it showed;
+ * the backend refuses one whose question changed since.
  */
 export function redeployAnswers(
   rows: readonly OverwriteRow[],
@@ -499,6 +503,7 @@ export function redeployAnswers(
             question: "edited_copy",
             entry_id: row.entryId ?? "",
             path: row.path,
+            identity: row.identity ?? null,
             decision: choice === "overwrite" ? "delete" : "leave",
           },
         ]
@@ -547,13 +552,23 @@ export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport)
   const resettled = new Set(
     retry.journal.filter((entry) => entry.status !== "awaiting_answer").map((entry) => entry.entry_id),
   );
+  // A folder the first run kept for a row that moved in the retry: whether it
+  // stays, and why, is the retry's to say.
+  const leftByRetry = new Set(
+    retry.moves
+      .filter((move) => move.status.status !== "failed" && move.status.status !== "kept")
+      .flatMap((move) => move.rows.map((row) => row.from)),
+  );
   return {
     moves: [...moves, ...retry.moves.filter((move) => !firstKeys.has(moveKey(move)))],
     journal: [
       ...first.journal.filter((entry) => !(entry.status === "unfinished" && resettled.has(entry.entry_id))),
       ...retry.journal.filter((entry) => entry.status !== "awaiting_answer"),
     ],
-    left_behind: [...first.left_behind, ...retry.left_behind],
+    left_behind: [
+      ...first.left_behind.filter((item) => !(item.reason === "in_use" && leftByRetry.has(item.path))),
+      ...retry.left_behind,
+    ],
     edited_copies: retry.edited_copies,
     lost_disables: [...first.lost_disables, ...retry.lost_disables],
     refused_answers: [...first.refused_answers, ...retry.refused_answers],
@@ -651,6 +666,19 @@ export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: b
     overwrite,
     voided: null,
   };
+}
+
+/**
+ * What answering Keep for every folder does, by where the ask's rows go: a
+ * kept deploy stays off its harness, a kept move leaves its old Deployment
+ * working and stays pending (an ask is a redeploy's, or has no such row).
+ */
+export function keepAllLine(rows: readonly OverwriteRow[], t: Translate): string {
+  return t(
+    rows.some((row) => row.scope.kind === "redeploy")
+      ? "overwriteAsk.consequence.allMoves"
+      : "overwriteAsk.consequence.all",
+  );
 }
 
 /**

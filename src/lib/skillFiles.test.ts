@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ancestorDirs, buildTree, defaultFile, formatSize, getLang, isMarkdown, lineDiff } from "./skillFiles";
+import { ancestorDirs, buildTree, compareFile, defaultFile, formatSize, getLang, isMarkdown, lineDiff } from "./skillFiles";
+import { resources } from "../i18n/resources";
 
 describe("formatSize", () => {
   it("names bytes, kilobytes and megabytes", () => {
@@ -94,7 +95,7 @@ describe("lineDiff (round 20 #70: a folder in the way against the skill)", () =>
       { kind: "removed", text: "b" },
       { kind: "added", text: "B" },
       { kind: "same", text: "c" },
-      { kind: "added", text: "d" },
+      { kind: "added", text: "d", noNewline: true },
     ]);
   });
   it("a side without the file is all lines on the other", () => {
@@ -104,6 +105,27 @@ describe("lineDiff (round 20 #70: a folder in the way against the skill)", () =>
     ]);
     expect(lineDiff("x", null)).toEqual([{ kind: "removed", text: "x" }]);
     expect(lineDiff("same", "same")).toEqual([{ kind: "same", text: "same" }]);
+  });
+  it.each([
+    ["the same text", "a\n", "a\n", "same"],
+    ["two empty files", "", "", "same"],
+    ["only the folder has it, empty", null, "", "only_here"],
+    ["only the skill has it, empty", "", null, "only_in_skill"],
+    ["the folder lacks the final newline", "line\n", "line", "changed"],
+    ["the skill lacks the final newline", "line", "line\n", "changed"],
+    ["an emptied file", "a\n", "", "changed"],
+    ["gone from both since it was listed", null, null, "gone"],
+  ])("the open file reads as its tree mark: %s", (_case, ours, theirs, kind) => {
+    const { kind: found } = compareFile(ours, theirs);
+    expect(found).toBe(kind);
+    expect(resources.en.translation.overwriteAsk.fileIs[found]).toBeTruthy();
+  });
+  it("a final newline on one side only is a changed last line, marked where it is missing", () => {
+    expect(compareFile("a\nline\n", "a\nline").lines).toEqual([
+      { kind: "same", text: "a" },
+      { kind: "removed", text: "line" },
+      { kind: "added", text: "line", noNewline: true },
+    ]);
   });
   it("a compared file carries its mark into the tree", () => {
     const [node] = buildTree([{ path: "SKILL.md", size: 3, compared: "changed" }]);

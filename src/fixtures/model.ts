@@ -152,6 +152,10 @@ export type FixtureRedeployMove = {
   edited?: boolean;
   /** The journal entry that asks about the edited old copy, once the move journaled it. */
   entryId?: string;
+  /** The physical identity of the folder at `from`; another value once something else took its place. */
+  oldEntry?: string;
+  /** What that folder holds; another value once it was edited again. */
+  oldContent?: string;
 };
 
 /** The redeploy's pending work: moves still to make, edited copies awaiting an answer. */

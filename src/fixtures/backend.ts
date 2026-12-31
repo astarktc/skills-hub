@@ -52,6 +52,7 @@ import type {
   ProjectSyncStatus,
   ProjectViewDto,
   PropagationOutcome,
+  LeftBehindCopy,
   RedeployAnswer,
   RedeployPreview,
   RedeployProgress,
@@ -2202,6 +2203,30 @@ export function createFixtureBackend(
     };
   };
 
+  /** Rust `core::shown_copies`: what each edited-copy question showed, by the token issued for it. */
+  const shownCopies = new Map<string, { question: string; path: string; entry?: string; content?: string }>();
+  const issueToken = (question: string, move: FixtureRedeployMove) => {
+    const token = crypto.randomUUID();
+    shownCopies.set(token, { question, path: move.from, entry: move.oldEntry, content: move.oldContent });
+    return token;
+  };
+  /** What `question` at `path` showed, when `token` was issued for exactly it. */
+  const shownCopy = (token: string | null, question: string, path: string) => {
+    const shown = shownCopies.get(token ?? "");
+    return shown?.question === question && shown.path === path ? shown : undefined;
+  };
+  type EditedAnswer = Extract<RedeployAnswer, { question: "edited_copy" }>;
+  /**
+   * What an admitted answer comes to now: applied, or — what it showed is no
+   * longer there — `replaced` (another entry) or `changed` (other contents).
+   */
+  const answerNow = (answer: EditedAnswer | undefined, question: string, move: FixtureRedeployMove) => {
+    const shown = answer && shownCopy(answer.identity, question, move.from);
+    if (!answer || !shown) return null;
+    if (shown.entry !== move.oldEntry) return "replaced";
+    return shown.content === move.oldContent ? answer.decision : "changed";
+  };
+
   /**
    * The harnesses showing an old copy left in `move.from`'s folder: Kimi
    * Code's old folder is Amp's own (Rust `placement::readers_of_global_dir`).
@@ -2213,7 +2238,7 @@ export function createFixtureBackend(
    * Rust `redeploy::redeploy`: finish the journal (edited copies awaiting an
    * answer: Delete removes, Leave disowns, no answer asks again), then every
    * move — a folder in the way asks (`TARGET_EXISTS`) unless answered, Keep
-   * leaves the move pending, otherwise the row moves to its folder and an
+   * leaves the move (and its edited old copy's question) pending, otherwise the row moves to its folder and an
    * edited old copy is asked about.
    */
   const redeployDeployments = async (
@@ -2233,10 +2258,12 @@ export function createFixtureBackend(
       // Rust `core::occupants`: the ask shows it, so it may be read and revealed.
       const skill = state.skills.find((s) => s.dto.id === move.skillId);
       reportOccupant(move.from, false, skill);
+      // Asked ahead of its move (Sol 104), the question is the moved row.
+      const question = ahead ? `${move.skillId}:${move.tool}` : (move.entryId ?? "");
       return {
-        // Asked ahead of its move (Sol 104), the question is the moved row.
-        entry_id: ahead ? `${move.skillId}:${move.tool}` : (move.entryId ?? ""),
+        entry_id: question,
         ahead,
+        identity: issueToken(question, move),
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         tool: move.tool,
@@ -2247,39 +2274,48 @@ export function createFixtureBackend(
         duplicate_readers: [],
       };
     };
+    const leftBehind = (move: FixtureRedeployMove, reason: "edited" | "replaced"): LeftBehindCopy => ({
+      skill_id: move.skillId,
+      skill_name: nameOf(move.skillId),
+      tool: move.tool,
+      path: move.from,
+      reason,
+      // Something else at that place is not shown to hold the skill.
+      readers: reason === "replaced" ? [] : oldCopyReaders(move),
+      duplicate_readers: [],
+      error: null,
+      in_use_by: null,
+    });
     const total = state.redeploy.awaiting.length + state.redeploy.moves.length;
     let done = 0;
     const awaiting: FixtureRedeployMove[] = [];
     for (const move of state.redeploy.awaiting) {
       emit(onProgress, { done: done++, total, name: nameOf(move.skillId) });
       await pause(120);
-      // An answer names its journal entry and the path it showed; one naming
-      // the entry with another path is refused (Rust `edited_answer`).
-      const named = answers.find((a) => a.question === "edited_copy" && a.entry_id === move.entryId);
-      const answer = named?.question === "edited_copy" && named.path === move.from ? named : undefined;
-      if (named && !answer) report.refused_answers.push(refusedAnswer(named.path, move.entryId ?? ""));
+      // An answer names its journal entry, the path it showed and its token;
+      // any other naming the entry is refused (Rust `edited_answer`).
+      const question = move.entryId ?? "";
+      const named = answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === question);
+      const admitted = named && shownCopy(named.identity, question, named.path) && named.path === move.from;
+      if (named && !admitted) report.refused_answers.push(refusedAnswer(named.path, question));
+      const settled = answerNow(admitted ? named : undefined, question, move);
       const entry = {
-        entry_id: move.entryId ?? "",
+        entry_id: question,
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         tool: move.tool,
         path: move.from,
       };
-      if (!answer) {
+      if (settled === "delete") {
+        report.journal.push({ ...entry, status: "finished" });
+      } else if (settled === "leave" || settled === "replaced") {
+        report.journal.push({ ...entry, status: "left_behind" });
+        report.left_behind.push(leftBehind(move, settled === "leave" ? "edited" : "replaced"));
+      } else {
+        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, question));
         awaiting.push(move);
         report.journal.push({ ...entry, status: "awaiting_answer" });
         report.edited_copies.push(editedCopy(move));
-      } else if (answer.decision === "delete") {
-        report.journal.push({ ...entry, status: "finished" });
-      } else {
-        report.journal.push({ ...entry, status: "left_behind" });
-        report.left_behind.push({
-          ...entry,
-          reason: "edited",
-          readers: oldCopyReaders(move),
-          duplicate_readers: [],
-          error: null,
-        });
       }
     }
     const remaining: FixtureRedeployMove[] = [];
@@ -2327,6 +2363,8 @@ export function createFixtureBackend(
       if (answer?.decision === "keep") {
         remaining.push(move);
         report.moves.push({ ...base, status: { status: "kept", reason: "declined" } });
+        // The kept move never reaches its edited old copy: still to be decided.
+        if (move.edited) report.edited_copies.push(editedCopy(move, true));
         continue;
       }
       const target = skill?.dto.targets.find((t) => t.tool === move.tool);
@@ -2337,27 +2375,21 @@ export function createFixtureBackend(
       }
       const overwritten = answer?.decision === "overwrite" && move.occupied === true;
       if (overwritten) move.occupied = false;
-      // An answer asked ahead of this move: its row and the old copy's path.
-      const ahead = answers.find(
-        (a) => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from,
+      // An answer asked ahead of this move: its row, the old copy's path and its token.
+      const settled = answerNow(
+        answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from),
+        rowId,
+        move,
       );
-      const aheadDecision = ahead?.question === "edited_copy" ? ahead.decision : undefined;
-      if (move.edited && aheadDecision === "delete") {
+      if (!move.edited || settled === "delete") {
         report.moves.push({ ...base, overwritten, status: { status: "moved" } });
-      } else if (move.edited && aheadDecision === "leave") {
-        report.left_behind.push({
-          skill_id: move.skillId,
-          skill_name: nameOf(move.skillId),
-          tool: move.tool,
-          path: move.from,
-          reason: "edited",
-          readers: oldCopyReaders(move),
-          duplicate_readers: [],
-          error: null,
-        });
-        report.moves.push({ ...base, overwritten, status: { status: "left_old", edited: true } });
-      } else if (move.edited) {
+      } else if (settled === "leave" || settled === "replaced") {
+        report.left_behind.push(leftBehind(move, settled === "leave" ? "edited" : "replaced"));
+        report.moves.push({ ...base, overwritten, status: { status: "left_old", edited: settled === "leave" } });
+      } else {
         move.entryId = `journal-${(nextJournalEntry += 1)}`;
+        // Refused by the question it answered, the moved row; the copy asks a new one.
+        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, rowId));
         awaiting.push(move);
         report.edited_copies.push(editedCopy(move));
         report.moves.push({
@@ -2366,8 +2398,6 @@ export function createFixtureBackend(
           overwritten,
           status: { status: "left_old", edited: true },
         });
-      } else {
-        report.moves.push({ ...base, overwritten, status: { status: "moved" } });
       }
     }
     // Answers naming no question this run asked (Rust
@@ -2376,7 +2406,10 @@ export function createFixtureBackend(
       if (
         a.question === "edited_copy" &&
         !state.redeploy.awaiting.some((m) => m.entryId === a.entry_id) &&
-        !state.redeploy.moves.some((m) => `${m.skillId}:${m.tool}` === a.entry_id && m.from === a.path)
+        !(
+          shownCopy(a.identity, a.entry_id, a.path) &&
+          state.redeploy.moves.some((m) => `${m.skillId}:${m.tool}` === a.entry_id && m.from === a.path)
+        )
       ) {
         report.refused_answers.push(refusedAnswer(a.path, a.entry_id));
       }

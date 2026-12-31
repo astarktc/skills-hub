@@ -14,10 +14,10 @@ import { describeCommandError } from "../../commandError";
 import type { SkillDocument } from "../../hooks/useSkillDocument";
 import { parseFrontmatter } from "../../lib/manifestPresentation";
 import {
+  compareFile,
   formatSize,
   getLang,
   isMarkdown,
-  lineDiff,
   type FileComparison,
   type FileTreeNode,
 } from "../../lib/skillFiles";
@@ -172,13 +172,14 @@ FileContent.displayName = "FileContent";
  * skill's lines marked − and this folder's +, in reading order. Words and
  * signs carry it; the grounds only reinforce.
  */
-const FileDiff = memo(({ ours, theirs, t }: { ours: string | null; theirs: string; t: TFunction }) => {
-  const lines = lineDiff(ours, theirs);
-  if (lines.every((line) => line.kind === "same"))
-    return <p className="m-0 p-4 text-sm text-muted-foreground">{t("overwriteAsk.noDifference")}</p>;
+const FileDiff = memo(({ ours, theirs, t }: { ours: string | null; theirs: string | null; t: TFunction }) => {
+  const { kind, lines } = compareFile(ours, theirs);
+  const words = t(`overwriteAsk.fileIs.${kind}`);
+  // Nothing to list: the same file, or one that is empty on its only side.
+  if (lines.length === 0) return <p className="m-0 p-4 text-sm text-muted-foreground">{words}</p>;
   return (
     <div className="flex flex-col">
-      <p className="m-0 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{t("overwriteAsk.diffLegend")}</p>
+      <p className="m-0 border-b border-border px-3 py-1.5 text-xs text-muted-foreground">{words}</p>
       <pre className="m-0 overflow-x-auto p-0 font-mono text-xs leading-5">
         {lines.map((line, index) => (
           <div
@@ -191,6 +192,7 @@ const FileDiff = memo(({ ours, theirs, t }: { ours: string | null; theirs: strin
           >
             {line.kind === "added" ? "+ " : line.kind === "removed" ? "\u2212 " : "  "}
             {line.text}
+            {line.noNewline ? <span className="italic"> {t("overwriteAsk.noFinalNewline")}</span> : null}
           </div>
         ))}
       </pre>
@@ -282,7 +284,7 @@ export default function SkillFiles({ doc, label, layout, t }: SkillFilesProps) {
               ) : doc.compared ? (
                 <FileDiff ours={doc.skillContent} theirs={doc.content} t={t} />
               ) : (
-                <FileContent filename={doc.activeFile} content={doc.content} />
+                <FileContent filename={doc.activeFile} content={doc.content ?? ""} />
               )}
             </div>
           </>

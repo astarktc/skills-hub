@@ -17,6 +17,7 @@ import {
   askRowCopy,
   askRowLabels,
   editedCopyHints,
+  keepAllLine,
   overwriteRowKey,
   type OverwriteChoice,
   type OverwriteRow,
@@ -160,7 +161,7 @@ function OverwriteAsk({
             ))}
           </ul>
           {perRow && occupied > 0 ? (
-            <p className="mt-2 text-xs text-muted-foreground">{t('overwriteAsk.consequence.all')}</p>
+            <p className="mt-2 text-xs text-muted-foreground">{keepAllLine(rows, t)}</p>
           ) : null}
         </DialogBody>
       ) : null}

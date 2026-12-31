@@ -694,6 +694,12 @@ export type EditedCopy = {
 	 *  artifact, in the same retry. Otherwise asked by its journal entry.
 	 */
 	ahead: boolean,
+	/**
+	 *  The token issued for this question (`core::shown_copies`), which its
+	 *  answer names back. `None` when the folder could not be read to be
+	 *  checked again later: an answer is then refused.
+	 */
+	identity: string | null,
 	skill_id: string,
 	skill_name: string,
 	/**  The key of the row that owned it. */
@@ -706,8 +712,8 @@ export type EditedCopy = {
 	 */
 	readers: string[],
 	/**
-	 *  Those of `readers` that also read the folder the skill is deployed in:
-	 *  a proven duplicate, shown twice if it is left (Sol 102).
+	 *  Those of `readers` proven to show the skill twice if it is left: they
+	 *  also read the folder it is deployed in, and list every copy (Sol 102).
 	 */
 	duplicate_readers: string[],
 };
@@ -1112,16 +1118,19 @@ export type LeftBehindCopy = {
 	reason: RedeployLeftReason,
 	/**
 	 *  The detected harnesses that read its folder: the copy is still
-	 *  visible in each.
+	 *  visible in each. None are named where what is at `path` was not
+	 *  established to be the skill's copy (`replaced`, `stale`).
 	 */
 	readers: string[],
 	/**
-	 *  Those of `readers` that also read the folder the skill is deployed in
-	 *  now: a proven duplicate, shown twice (Sol 102).
+	 *  Those of `readers` proven to show the skill twice: they also read the
+	 *  folder it is deployed in now, and list every copy (Sol 102).
 	 */
 	duplicate_readers: string[],
 	/**  Why its removal failed (`removal_failed`). */
 	error: CommandError | null,
+	/**  The keys of the other live rows that record it (`in_use`). */
+	in_use_by: string[] | null,
 };
 
 export type LeftBehindReason =
@@ -1805,9 +1814,10 @@ export type RedeployAnswer =
  *  An edited old copy: delete it, or leave it (disowned). `entry_id` is
  *  the question that asked (`EditedCopy.entry_id`): its journal entry,
  *  or — asked ahead of its move — the moved row whose old artifact it
- *  is.
+ *  is. `identity` is the token that question carried: the answer is about
+ *  what was shown then, never about what its path holds since.
  */
-{ question: "edited_copy"; entry_id: string; path: string; decision: EditedCopyDecision };
+{ question: "edited_copy"; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
 
 /**  Why a move moves — counting only; the mechanism is one. */
 export type RedeployCause = "correction" | "migration";
@@ -1850,7 +1860,18 @@ export type RedeployLeftReason =
  *  inside it, or resolves into it through an aliased folder: removing it
  *  would remove that Deployment too.
  */
-"holds_deployment";
+"holds_deployment" |
+/**
+ *  Another live row records it (`in_use_by`): it stays as that row's
+ *  Deployment, whatever its content — the removal's in-use rule.
+ */
+"in_use" |
+/**
+ *  A recorded Deployment could not be read, so whether it is this
+ *  folder, or lies inside it, is unknown: kept, and no longer journaled.
+ *  Nobody is named.
+ */
+"use_unknown";
 
 /**  One move: a skill's rows that land in one Deployment folder. */
 export type RedeployMove = {
@@ -1903,8 +1924,8 @@ export type RedeployReport = {
 	/**  Journal entries an earlier run (or a crash) left, finished first. */
 	journal: JournalOutcome[],
 	/**
-	 *  Old artifacts left on disk: duplicates, each with the harnesses that
-	 *  will show it.
+	 *  Old artifacts left on disk, each with the harnesses that will show it:
+	 *  duplicates, and a folder another live row still records (`in_use`).
 	 */
 	left_behind: LeftBehindCopy[],
 	/**  Edited copies awaiting the operator's answer (rows of the one ask). */

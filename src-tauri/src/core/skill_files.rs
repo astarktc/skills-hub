@@ -16,8 +16,21 @@ pub(crate) fn is_ignored(entry: &DirEntry) -> bool {
 }
 
 pub struct FileEntry {
+    /// Its path inside the folder, `/`-separated on every platform
+    /// ([`wire_path`]); the reads take the same spelling back.
     pub path: String,
     pub size: u64,
+}
+
+/// A file's path inside its folder as it crosses the wire: `/`-separated on
+/// every platform, what the frontend's tree splits on. Windows accepts it
+/// when it is joined back onto the folder.
+fn wire_path(relative: &Path) -> String {
+    relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 pub fn list_files(central_path: &Path) -> Result<Vec<FileEntry>> {
@@ -56,7 +69,7 @@ fn list_files_within(central_path: &Path, max: usize) -> Result<(Vec<FileEntry>,
 
         let metadata = entry.metadata()?;
         entries.push(FileEntry {
-            path: relative.to_string_lossy().to_string(),
+            path: wire_path(relative),
             size: metadata.len(),
         });
     }
@@ -176,6 +189,10 @@ const OCCUPANT_FILES_MAX: usize = 500;
 /// skill's files the occupant lacks. Read-only, through the same listing as
 /// the file browser (links inside are never followed).
 ///
+/// A listed file the skill's own listing lacks is probed there too: a file
+/// the skill holds as a link inside itself is one [`read_occupant_file`]
+/// reads, so the mark compares it as well.
+///
 /// The occupant's listing is bounded; whether it has each of the skill's
 /// files is probed directly (under [`read_file`]'s containment rule), so a
 /// file cut by the bound is never reported missing — it is listed, compared,
@@ -200,7 +217,9 @@ pub fn list_occupant_files(occupant: &Path, skill: Option<&Path>) -> Result<Occu
         .map(|file| OccupantFileEntry {
             path: file.path.clone(),
             size: file.size,
-            compared: if ours.iter().any(|mine| mine.path == file.path) {
+            compared: if ours.iter().any(|mine| mine.path == file.path)
+                || skill.is_some_and(|skill| contained_file(skill, &file.path).is_some())
+            {
                 compare(&file.path)
             } else {
                 FileComparison::OnlyHere

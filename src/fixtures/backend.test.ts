@@ -2155,6 +2155,14 @@ describe("registry", () => {
     expect(project.tools.some((tool) => tool.key === "workbuddy")).toBe(false);
   });
 
+  it("offers a move at launch whose run asks about an edited old copy", async () => {
+    const { handlers } = backendFor("registry");
+    const check = await handlers.getRedeployLaunchCheck();
+    expect(check.preview).toEqual({ global: { correction: 1, migration: 0 }, journal: 0, harnesses: ["kilo_code"] });
+    const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    expect(report.edited_copies.map((copy) => [copy.skill_name, copy.tool])).toEqual([["handoff", "kilo_code"]]);
+  });
+
   it("answers Cursor's cross-read pairs with both sides selected", async () => {
     const { handlers, state } = backendFor("registry");
     const status = await handlers.getToolStatus();
@@ -2413,7 +2421,7 @@ describe("fixture redeploy", () => {
           path: occupied.path,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, decision: "delete" },
+        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );
@@ -2431,23 +2439,87 @@ describe("fixture redeploy", () => {
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     const ahead = first.report.edited_copies.find((c) => c.ahead)!;
     expect(ahead).toMatchObject({ skill_id: zodMove.skillId, entry_id: `${zodMove.skillId}:kilo_code`, path: zodMove.from });
-    const second = await handlers.redeployDeployments(
-      [
-        {
-          question: "occupied",
-          skill_id: occupied.skill_id,
-          folder_key: occupied.folder_key,
-          row_ids: occupied.rows.map((row) => row.id),
-          path: occupied.path,
-          decision: "overwrite",
-        },
-        { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, decision: "delete" },
-      ],
-      sink<RedeployProgress>().channel,
-    );
+    const answer = (decision: "keep" | "overwrite") =>
+      handlers.redeployDeployments(
+        [
+          {
+            question: "occupied",
+            skill_id: occupied.skill_id,
+            folder_key: occupied.folder_key,
+            row_ids: occupied.rows.map((row) => row.id),
+            path: occupied.path,
+            decision,
+          },
+          { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
+        ],
+        sink<RedeployProgress>().channel,
+      );
+    // Kept: the move and its old copy are both still to be decided.
+    expect((await answer("keep")).report.edited_copies.filter((c) => c.ahead)).toMatchObject([
+      { entry_id: ahead.entry_id, path: ahead.path },
+    ]);
+    const second = await answer("overwrite");
     const zod = second.report.moves.find((m) => m.skill_id === zodMove.skillId)!;
     expect(zod).toMatchObject({ status: { status: "moved" }, overwritten: true });
     expect(second.report.refused_answers).toEqual([]);
+  });
+
+  it("an answer reaches only what its question showed (Rust `shown_copies`)", async () => {
+    // By route: asked by the journal entry, or ahead of a move a folder holds.
+    for (const route of ["journaled", "ahead"] as const) {
+      const ask = async () => {
+        const { handlers, state } = backendFor("redeploy");
+        const move = state.redeploy.moves.find((m) => (route === "ahead" ? m.occupied : m.edited))!;
+        move.edited = true;
+        const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+        const copy = report.edited_copies.find((c) => c.path === move.from)!;
+        const answer = async (identity: string | null, path = copy.path) => {
+          const { report } = await handlers.redeployDeployments(
+            [
+              ...(route === "ahead"
+                ? [{
+                    question: "occupied" as const,
+                    skill_id: move.skillId,
+                    folder_key: move.folderKey,
+                    row_ids: [copy.entry_id],
+                    path: move.to,
+                    decision: "overwrite" as const,
+                  }]
+                : []),
+              { question: "edited_copy", entry_id: copy.entry_id, path, identity, decision: "delete" },
+            ],
+            sink<RedeployProgress>().channel,
+          );
+          return {
+            // By the question the answer named, never one asked since.
+            refused: report.refused_answers.map((r) => [r.path, r.error.code === "NOT_FOUND" ? r.error.id : null]),
+            asked: report.edited_copies.filter((c) => c.path === move.from).length,
+            left: report.left_behind.map((item) => [item.reason, item.readers.length]),
+          };
+        };
+        return { move, copy, answer };
+      };
+      for (const identity of [null, "never-issued"]) {
+        const { copy, answer } = await ask();
+        expect(await answer(identity), route).toEqual({ refused: [[copy.path, copy.entry_id]], asked: 1, left: [] });
+      }
+      const elsewhere = await ask();
+      expect(await elsewhere.answer(elsewhere.copy.identity, "/elsewhere"), route).toEqual({
+        refused: [["/elsewhere", elsewhere.copy.entry_id]],
+        asked: 1,
+        left: [],
+      });
+      const edited = await ask();
+      edited.move.oldContent = "edited again";
+      expect(await edited.answer(edited.copy.identity), route).toEqual({
+        refused: [[edited.copy.path, edited.copy.entry_id]],
+        asked: 1,
+        left: [],
+      });
+      const swapped = await ask();
+      swapped.move.oldEntry = "another folder";
+      expect(await swapped.answer(swapped.copy.identity), route).toEqual({ refused: [], asked: 0, left: [["replaced", 0]] });
+    }
   });
 
   it("answers naming another question are refused and touch nothing (Rust answer identity)", async () => {
@@ -2465,7 +2537,7 @@ describe("fixture redeploy", () => {
           path: occupied.path,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, decision: "delete" },
+        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );

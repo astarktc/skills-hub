@@ -46,7 +46,8 @@ use super::skill_store::{
 };
 use super::sync_status::{SyncMode, SyncStatus};
 use super::tool_adapters::reads::{
-    ReadFacts, SharedRead, AGENTS_PROJECT_DIR, AGENTS_SKILLS, CLAUDE_PROJECT_DIR, CLAUDE_SKILLS,
+    DuplicateBehaviour, ReadFacts, SharedRead, AGENTS_PROJECT_DIR, AGENTS_SKILLS,
+    CLAUDE_PROJECT_DIR, CLAUDE_SKILLS,
 };
 use super::tool_adapters::{
     adapter_by_key, catalog_rows, deletable_skills_dirs_in, former_skills_dirs_in,
@@ -508,6 +509,37 @@ pub fn readers_of_global_dir(
     installed: &InstalledSet,
     dir: &Path,
 ) -> Vec<&'static str> {
+    global_dir_readers(roots, installed, dir)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// The detected harnesses **proven** to show a skill twice when one copy is
+/// in the global folder `left` and one in `serving`: they read both by
+/// default ([`readers_of_global_dir`]) and the registry says they list every
+/// copy (`DuplicateBehaviour::lists_every_copy`). A harness that shadows one
+/// copy, or whose behaviour is unknown, only reads `left`.
+pub fn duplicate_readers_of_global_dirs(
+    roots: &HostRoots,
+    installed: &InstalledSet,
+    left: &Path,
+    serving: &Path,
+) -> Vec<&'static str> {
+    let serving = readers_of_global_dir(roots, installed, serving);
+    global_dir_readers(roots, installed, left)
+        .into_iter()
+        .filter(|(key, duplicates)| duplicates.lists_every_copy() && serving.contains(key))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// [`readers_of_global_dir`], each with what it does with a duplicate.
+fn global_dir_readers(
+    roots: &HostRoots,
+    installed: &InstalledSet,
+    dir: &Path,
+) -> Vec<(&'static str, DuplicateBehaviour)> {
     let rows = scope_rows(ScopeKind::Global);
     let readers = reader_only_harnesses();
     let candidates = rows
@@ -538,14 +570,14 @@ pub fn readers_of_global_dir(
             .and_then(adapter_by_key)
             .map(|entry| entry.skills_dir)
     };
-    let mut keys: Vec<&'static str> = Vec::new();
+    let mut keys: Vec<(&'static str, DuplicateBehaviour)> = Vec::new();
     for adapter in &rows {
         if !installed.contains(adapter.key()) {
             continue;
         }
         if let Some(own) = own_dir(adapter.key()) {
             if adapter.reads.reads_by_default(&dir, &own) {
-                keys.push(adapter.key());
+                keys.push((adapter.key(), adapter.reads.duplicates));
             }
         }
     }
@@ -555,7 +587,7 @@ pub fn readers_of_global_dir(
         }
         if let Some(own) = own_dir(reader.group.entry_id().as_key()) {
             if reader.reads.reads_by_default(&dir, &own) {
-                keys.push(reader.key);
+                keys.push((reader.key, reader.reads.duplicates));
             }
         }
     }

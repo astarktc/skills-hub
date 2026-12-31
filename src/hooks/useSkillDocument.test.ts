@@ -69,6 +69,23 @@ describe("useSkillDocument", () => {
     expect(mockInvoke.mock.calls.map(([command]) => command)).toEqual(["listOccupantFiles", "readOccupantFile"]);
   });
 
+  it("a compared file the folder lacks is null, never an empty text", async () => {
+    stubBackend({
+      listOccupantFiles: async () => ({
+        entries: [{ path: "empty.md", size: 0, compared: "only_in_skill" }],
+        truncated: false,
+      }),
+      readOccupantFile: async () => ({ occupant: null, skill: "" }),
+    });
+    const { result } = renderHook(() =>
+      useSkillDocument({ root: "/home/.claude/skills/alpha", version: 0, comparedWith: "s1" }),
+    );
+    await waitFor(() => expect(result.current.activeFile).toBe("empty.md"));
+    await waitFor(() => expect(result.current.loadingContent).toBe(false));
+    expect(result.current.content).toBeNull();
+    expect(result.current.skillContent).toBe("");
+  });
+
   it("lists the folder and opens SKILL.md, reading it", async () => {
     const { result } = renderHook(() => useSkillDocument({ root: "/central/docx", version: 1 }));
     expect(result.current.loadingFiles).toBe(true);
