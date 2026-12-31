@@ -1974,6 +1974,8 @@ export const resources = {
           resumed: "Interrupted move: {{summary}}",
           leftBehind_one: "{{count}} old copy left",
           leftBehind_other: "{{count}} old copies left",
+          replaced_one: "{{count}} item left alone",
+          replaced_other: "{{count}} items left alone",
           kept_one: "{{count}} kept existing",
           kept_other: "{{count}} kept existing",
           review_one: "{{count}} to review",
@@ -1987,14 +1989,17 @@ export const resources = {
           editedTitle: "{{name}}: your edited copy at {{path}} is waiting for a decision",
           editedMessage: "Move Deployments again to delete it or leave it.",
           leftTitle: "{{name}}: the old copy at {{path}} stays",
+          replacedTitle: "{{name}}: something else is at {{path}} now",
           left: {
             edited: "You chose to leave your edited copy. It is now an unmanaged folder.",
             not_ours: "It isn't the copy Skills Hub deployed, so it was left alone.",
-            replaced: "Something else is at that place now, so it was left alone.",
+            replaced: "It isn't the copy Skills Hub left there, so it was left alone.",
             stale: "Its skill is no longer in your library, or the record of the move could not be read, so it was left alone.",
             removal_failed: "It could not be removed.",
             holds_deployment:
               "A deployment lies inside it through a linked folder, so removing it would remove that one too. It was left alone.",
+            use_unknown:
+              "Skills Hub couldn't read one of your deployments, so it couldn't tell whether that one uses this folder. It was left alone.",
           },
           unfinished_one: "{{count}} move unfinished",
           unfinished_other: "{{count}} moves unfinished",
@@ -2005,7 +2010,7 @@ export const resources = {
           refused_other: "{{count}} answers no longer apply",
           refusedTitle: "An answer about {{path}} no longer applies",
           refusedMessage:
-            "That Deployment changed after you were asked, so your answer wasn't used and nothing was changed there. Move Deployments again to answer for what is there now.",
+            "What is there changed after you were asked, or Skills Hub couldn't check that it hadn't, so your answer wasn't used and nothing was changed there. Move Deployments again to answer for what is there now.",
           editedKeptLine:
             "{{name}}: nothing was done to your edited copy at {{path}}, because its move was kept. It is asked about again at the next move.",
           readers: "Still visible in {{readers}}.",

@@ -38,6 +38,7 @@ pub mod removal_fence;
 pub mod repo_subpath;
 pub mod repoint;
 pub mod settings;
+pub mod shown_copies;
 pub mod skill_catalog;
 pub mod skill_disable;
 pub mod skill_discovery;

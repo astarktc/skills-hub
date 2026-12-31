@@ -25,10 +25,11 @@ use crate::core::global_sync::OverrideDecision;
 use crate::core::placement::PlacementSettings;
 use crate::core::redeploy::{
     finish_journal, preview, redeploy, redeploy_unlocked, take_finished_journal, test_seams,
-    EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployKept,
+    EditedCopy, EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployKept,
     RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus,
 };
 use crate::core::removal_fence::{central_repo_of, EntryId};
+use crate::core::shown_copies;
 use crate::core::skill_store::{SkillRecord, SkillStore, SkillTargetRecord};
 use crate::core::sync_status::{SyncMode, SyncStatus};
 use crate::core::tool_adapters::{adapter_by_key, mark_installed_in};
@@ -546,15 +547,15 @@ fn an_edited_old_copy_is_asked_about_and_kept_until_answered() {
     assert_eq!(f.preview().journal, 1, "the line keeps it");
 }
 
-/// The answer to the one edited copy awaiting it: its journal entry and the
-/// path the ask showed.
-fn edited_answer(f: &Fixture, decision: EditedCopyDecision) -> RedeployAnswer {
-    let journal = f.store.list_redeploy_journal().unwrap();
-    assert_eq!(journal.len(), 1, "one copy awaits");
+/// The answer to the one edited copy `asked` is about, naming its question
+/// back exactly as the report asked it.
+fn edited_answer(asked: &RedeployReport, decision: EditedCopyDecision) -> RedeployAnswer {
+    assert_eq!(asked.edited_copies.len(), 1, "{asked:#?}");
+    let copy = &asked.edited_copies[0];
     RedeployAnswer::EditedCopy {
-        entry_id: journal[0].id.clone(),
-        path: f.at(".codex/skills/alpha").to_string_lossy().into_owned(),
-        identity: None,
+        entry_id: copy.entry_id.clone(),
+        path: copy.path.clone(),
+        identity: copy.identity.clone(),
         decision,
     }
 }
@@ -563,9 +564,9 @@ fn edited_answer(f: &Fixture, decision: EditedCopyDecision) -> RedeployAnswer {
 fn delete_removes_the_edited_copy() {
     let f = agents_fixture(&["codex"]);
     let old = edited_copy(&f);
-    f.run(&[]);
+    let asked = f.run(&[]);
 
-    let report = f.run(&[edited_answer(&f, EditedCopyDecision::Delete)]);
+    let report = f.run(&[edited_answer(&asked, EditedCopyDecision::Delete)]);
 
     assert!(report.refused_answers.is_empty(), "{report:#?}");
     assert_eq!(report.journal.len(), 1);
@@ -579,9 +580,9 @@ fn delete_removes_the_edited_copy() {
 fn leave_disowns_the_edited_copy_and_names_its_readers() {
     let f = agents_fixture(&["codex"]);
     let old = edited_copy(&f);
-    f.run(&[]);
+    let asked = f.run(&[]);
 
-    let report = f.run(&[edited_answer(&f, EditedCopyDecision::Leave)]);
+    let report = f.run(&[edited_answer(&asked, EditedCopyDecision::Leave)]);
 
     assert_eq!(report.journal[0].status, JournalStatus::LeftBehind);
     assert_eq!(report.left_behind.len(), 1);
@@ -592,28 +593,118 @@ fn leave_disowns_the_edited_copy_and_names_its_readers() {
     assert_eq!(f.preview(), RedeployPreview::default());
 }
 
-/// An answer reaches only an entry that was awaiting it: a copy edited
-/// after an answer was given is asked again, never deleted on a stale yes.
+/// How an edited-copy answer can fail to name the question `asked`: what is
+/// wrong, its path, its token.
+fn misnamed(f: &Fixture, asked: &EditedCopy) -> Vec<(&'static str, String, Option<String>)> {
+    let elsewhere = f.at(".codex/skills/other").to_string_lossy().into_owned();
+    let folder = Path::new(&asked.path);
+    // What the folder is now, in the journal's own words: never a token.
+    let id = EntryId::of(folder).unwrap().unwrap();
+    let physical = format!(
+        r#"{{"volume":{},"index":{},"link":false}}"#,
+        id.volume, id.index
+    );
+    // Issued for this very folder, but for another question.
+    let another = shown_copies::issue("another-question", folder);
+    assert!(another.is_some());
+    vec![
+        ("another path", elsewhere, asked.identity.clone()),
+        ("no token", asked.path.clone(), None),
+        ("a token never issued", asked.path.clone(), Some(physical)),
+        ("another question's token", asked.path.clone(), another),
+    ]
+}
+
+/// An answer that does not name its question — with the token the app issued
+/// for exactly it — is refused: the copy stays, still asked about.
 #[test]
-fn an_edited_copy_answer_naming_another_path_deletes_nothing() {
+fn an_edited_copy_answer_that_does_not_name_its_question_is_refused() {
     let f = agents_fixture(&["codex"]);
     let old = edited_copy(&f);
-    f.run(&[]);
+    let asked = f.run(&[]).edited_copies[0].clone();
+    for (wrong, path, identity) in misnamed(&f, &asked) {
+        for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
+            let report = f.run(&[RedeployAnswer::EditedCopy {
+                entry_id: asked.entry_id.clone(),
+                path: path.clone(),
+                identity: identity.clone(),
+                decision,
+            }]);
 
-    let report = f.run(&[RedeployAnswer::EditedCopy {
-        entry_id: f.store.list_redeploy_journal().unwrap()[0].id.clone(),
-        path: f.at(".codex/skills/other").to_string_lossy().into_owned(),
-        identity: None,
+            assert!(old.join("local.txt").is_file(), "{wrong}");
+            assert_eq!(report.journal[0].status, JournalStatus::AwaitingAnswer);
+            assert_eq!(report.edited_copies.len(), 1, "{wrong}: {report:#?}");
+            assert_eq!(report.refused_answers.len(), 1, "{wrong}: {report:#?}");
+            assert!(matches!(
+                &report.refused_answers[0].error,
+                CommandError::NotFound { kind, .. } if kind == "redeploy_question"
+            ));
+        }
+    }
+    // The question as it was asked still answers.
+    f.run(&[RedeployAnswer::EditedCopy {
+        entry_id: asked.entry_id,
+        path: asked.path,
+        identity: asked.identity,
         decision: EditedCopyDecision::Delete,
     }]);
+    assert!(!present(&old));
+}
 
-    assert_eq!(report.journal[0].status, JournalStatus::AwaitingAnswer);
-    assert!(old.join("local.txt").is_file());
-    assert_eq!(report.refused_answers.len(), 1, "{report:#?}");
-    assert!(matches!(
-        &report.refused_answers[0].error,
-        CommandError::NotFound { kind, .. } if kind == "redeploy_question"
-    ));
+/// A copy that cannot be read when it is asked about has nothing its answer
+/// could be checked against: the answer is refused, even once it is readable.
+#[cfg(unix)]
+#[test]
+fn an_answer_about_a_copy_unreadable_when_asked_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = agents_fixture(&["codex"]);
+    let secret = edited_copy(&f).join("local.txt");
+    foreign_at(&f, ".agents/skills/alpha");
+    let mode = |mode| fs::set_permissions(&secret, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read(&secret).is_ok() {
+        // Root ignores permission bits: there is nothing to test here.
+        return;
+    }
+    let asked = f.run(&[]);
+    mode(0o644);
+    assert_eq!(asked.edited_copies[0].identity, None, "{asked:#?}");
+
+    let retry = f.run(&[
+        occupied(&f, OverrideDecision::Overwrite),
+        edited_answer(&asked, EditedCopyDecision::Delete),
+    ]);
+
+    assert!(secret.is_file());
+    assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
+    assert!(retry.edited_copies[0].identity.is_some(), "asked afresh");
+}
+
+/// The folder still has the identity the question was asked about, but not
+/// its contents: it was edited since, or — which the app cannot tell apart —
+/// it is another folder under a recycled index. The answer was about what
+/// was shown, so it is not applied, and what is there now is asked about.
+#[test]
+fn an_answer_about_contents_that_changed_since_is_not_applied() {
+    for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
+        let f = agents_fixture(&["codex"]);
+        let old = edited_copy(&f);
+        let asked = f.run(&[]);
+        fs::write(old.join("local.txt"), "never shown").unwrap();
+
+        let report = f.run(&[edited_answer(&asked, decision)]);
+
+        assert_eq!(
+            fs::read_to_string(old.join("local.txt")).unwrap(),
+            "never shown"
+        );
+        assert_eq!(report.journal[0].status, JournalStatus::AwaitingAnswer);
+        assert!(report.left_behind.is_empty(), "not disowned: {report:#?}");
+        assert_eq!(report.refused_answers.len(), 1, "{report:#?}");
+        // Asked afresh: the new question answers what is there now.
+        f.run(&[edited_answer(&report, EditedCopyDecision::Delete)]);
+        assert!(!present(&old));
+    }
 }
 
 /// Sol 102: a copy left behind is still visible in every harness reading its
@@ -717,36 +808,69 @@ fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
     }
 }
 
-/// An ahead answer naming another path than its row records, or no folder it
-/// was about, is refused: the old copy stays.
+/// Asked ahead of its move, too, an answer that does not name its question is
+/// refused: the move goes ahead, its old copy stays and is asked about.
 #[cfg(unix)]
 #[test]
 fn an_ahead_answer_that_does_not_name_its_question_is_refused() {
-    for names_the_folder in [true, false] {
+    for case in 0..4 {
         let f = agents_fixture(&["codex"]);
         let old = edited_copy(&f);
         foreign_at(&f, ".agents/skills/alpha");
         let asked = f.run(&[]).edited_copies[0].clone();
-        let (path, identity) = if names_the_folder {
-            let elsewhere = f.at(".codex/skills/other");
-            (elsewhere.to_string_lossy().into_owned(), asked.identity)
-        } else {
-            (asked.path, None)
-        };
+        let (wrong, path, identity) = misnamed(&f, &asked).swap_remove(case);
 
         let retry = f.run(&[
             occupied(&f, OverrideDecision::Overwrite),
             RedeployAnswer::EditedCopy {
-                entry_id: "row-codex".into(),
+                entry_id: asked.entry_id,
                 path,
                 identity,
                 decision: EditedCopyDecision::Delete,
             },
         ]);
 
-        assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
-        assert!(old.join("local.txt").is_file());
+        assert_eq!(retry.refused_answers.len(), 1, "{wrong}: {retry:#?}");
+        assert!(old.join("local.txt").is_file(), "{wrong}");
+        assert_eq!(retry.edited_copies.len(), 1, "{wrong}: {retry:#?}");
+        assert!(matches!(
+            only_move(&retry).status,
+            RedeployStatus::LeftOld { edited: true }
+        ));
     }
+}
+
+/// The same staleness ahead of the move: the shown folder's contents changed
+/// while the ask was open, so the Overwrite moves the skill and the Delete
+/// removes nothing.
+#[cfg(unix)]
+#[test]
+fn an_ahead_answer_about_contents_that_changed_since_is_not_applied() {
+    let f = agents_fixture(&["codex"]);
+    let old = edited_copy(&f);
+    foreign_at(&f, ".agents/skills/alpha");
+    let asked = f.run(&[]);
+    fs::write(old.join("local.txt"), "never shown").unwrap();
+
+    let retry = f.run(&[
+        occupied(&f, OverrideDecision::Overwrite),
+        edited_answer(&asked, EditedCopyDecision::Delete),
+    ]);
+
+    assert_eq!(
+        fs::read_to_string(old.join("local.txt")).unwrap(),
+        "never shown"
+    );
+    assert!(
+        matches!(
+            only_move(&retry).status,
+            RedeployStatus::LeftOld { edited: true }
+        ),
+        "{retry:#?}"
+    );
+    assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
+    assert_eq!(retry.edited_copies.len(), 1, "asked afresh");
+    assert!(!retry.edited_copies[0].ahead);
 }
 
 /// The folder in the way was moved aside while the ask was open: the answered
@@ -767,42 +891,43 @@ fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_move() {
 }
 
 /// An answer given ahead is about the folder its ask showed: when another
-/// one stands at the old path since, Delete removes neither, and the report
-/// says what stays there.
+/// one stands at the old path since, neither Delete nor Leave touches it,
+/// and the report says something else is there — not the skill's copy, so no
+/// harness is said to show it.
 #[cfg(unix)]
 #[test]
-fn an_ahead_delete_spares_a_folder_swapped_in_while_the_ask_was_open() {
-    let f = agents_fixture(&["codex"]);
-    let old = edited_copy(&f);
-    foreign_at(&f, ".agents/skills/alpha");
-    let ahead = f.run(&[]).edited_copies[0].clone();
-    let aside = f.at(".codex/skills/alpha-aside");
-    fs::rename(&old, &aside).unwrap();
-    fs::create_dir_all(&old).unwrap();
-    fs::write(old.join("other.txt"), "other content").unwrap();
+fn an_ahead_answer_spares_a_folder_swapped_in_while_the_ask_was_open() {
+    for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
+        let f = agents_fixture(&["codex"]);
+        let old = edited_copy(&f);
+        foreign_at(&f, ".agents/skills/alpha");
+        let asked = f.run(&[]);
+        let aside = f.at(".codex/skills/alpha-aside");
+        fs::rename(&old, &aside).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("other.txt"), "other content").unwrap();
 
-    let retry = f.run(&[
-        occupied(&f, OverrideDecision::Overwrite),
-        RedeployAnswer::EditedCopy {
-            entry_id: ahead.entry_id,
-            path: ahead.path,
-            identity: ahead.identity,
-            decision: EditedCopyDecision::Delete,
-        },
-    ]);
+        let retry = f.run(&[
+            occupied(&f, OverrideDecision::Overwrite),
+            edited_answer(&asked, decision),
+        ]);
 
-    assert!(aside.join("local.txt").is_file(), "the copy shown");
-    assert!(old.join("other.txt").is_file(), "the folder never shown");
-    assert!(
-        matches!(
-            only_move(&retry).status,
-            RedeployStatus::LeftOld { edited: false }
-        ),
-        "{retry:#?}"
-    );
-    assert_eq!(retry.left_behind.len(), 1, "{retry:#?}");
-    assert_eq!(retry.left_behind[0].reason, RedeployLeftReason::Replaced);
-    assert_eq!(Path::new(&retry.left_behind[0].path), old);
+        assert!(aside.join("local.txt").is_file(), "the copy shown");
+        assert!(old.join("other.txt").is_file(), "the folder never shown");
+        assert!(
+            matches!(
+                only_move(&retry).status,
+                RedeployStatus::LeftOld { edited: false }
+            ),
+            "{retry:#?}"
+        );
+        assert_eq!(retry.left_behind.len(), 1, "{retry:#?}");
+        let left = &retry.left_behind[0];
+        assert_eq!(left.reason, RedeployLeftReason::Replaced);
+        assert_eq!(Path::new(&left.path), old);
+        assert!(left.readers.is_empty(), "{retry:#?}");
+        assert!(left.duplicate_readers.is_empty(), "{retry:#?}");
+    }
 }
 
 /// A move that does not go ahead — Keep for the folder in its way, or an
@@ -917,11 +1042,11 @@ fn an_overwrite_for_a_row_recreated_since_is_refused() {
 fn an_old_delete_answer_never_deletes_a_later_entrys_copy() {
     let f = agents_fixture(&["codex"]);
     let old = edited_copy(&f);
-    f.run(&[]);
-    let first = edited_answer(&f, EditedCopyDecision::Delete);
+    let asked = f.run(&[]);
+    let first = edited_answer(&asked, EditedCopyDecision::Delete);
     // Leave settles that entry; then the harness's old folder holds another
     // edited copy, recorded again, and the next run journals it anew.
-    f.run(&[edited_answer(&f, EditedCopyDecision::Leave)]);
+    f.run(&[edited_answer(&asked, EditedCopyDecision::Leave)]);
     fs::write(old.join("local.txt"), "edited again").unwrap();
     f.store
         .upsert_skill_target(&SkillTargetRecord {
@@ -1219,6 +1344,65 @@ fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
     );
 }
 
+/// A recorded Deployment that cannot be read may be the old copy or lie in it,
+/// so the copy stays; but nothing shows that it is, so it is never named.
+#[cfg(unix)]
+#[test]
+fn a_deployment_that_cannot_be_read_keeps_the_old_copy_and_is_not_named() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = agents_fixture(&["codex"]);
+    let old = edited_copy(&f);
+    let asked = f.run(&[]);
+    // Claude Code is not installed: its row is a record, never a move.
+    let unrelated = f.copy_row("claude_code", ".claude/skills/alpha");
+    let dir = unrelated.parent().unwrap();
+    let mode = |mode| fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if unrelated.symlink_metadata().is_ok() {
+        // Root ignores permission bits: there is nothing to test here.
+        mode(0o755);
+        return;
+    }
+
+    let report = f.run(&[edited_answer(&asked, EditedCopyDecision::Delete)]);
+    mode(0o755);
+
+    assert!(old.join("local.txt").is_file());
+    assert_eq!(kept_in_use(&report), vec![], "{report:#?}");
+    assert_eq!(report.left_behind.len(), 1, "{report:#?}");
+    assert_eq!(report.left_behind[0].reason, RedeployLeftReason::UseUnknown);
+    assert_eq!(report.left_behind[0].in_use_by, None);
+}
+
+/// What a cut replacement set aside is what its report names when another
+/// row records it, not the place it was taken from.
+#[cfg(unix)]
+#[test]
+fn a_set_aside_folder_in_use_is_reported_where_it_is() {
+    let (f, _, dest, _) = xum_overwrite_interrupted(test_seams::crash_after_swap);
+    let set_aside = fs::read_dir(f.at(".xum/skills"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| *path != dest)
+        .expect("the folder set aside");
+    f.seed(
+        "claude_code",
+        &set_aside,
+        SyncMode::Copy,
+        SyncStatus::Synced,
+        true,
+    );
+
+    let report = finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
+        .unwrap()
+        .expect("settled");
+
+    assert_eq!(
+        kept_in_use(&report),
+        vec![(set_aside, vec!["claude_code".to_string()])]
+    );
+}
+
 /// Two harnesses leaving one old folder in one run: the first move keeps it
 /// for the second, whose own move then removes it — nothing is reported kept.
 #[test]
@@ -1464,6 +1648,7 @@ fn a_journal_entry_whose_skill_is_gone_is_dropped_touching_nothing() {
 
     assert_eq!(report.journal[0].status, JournalStatus::LeftBehind);
     assert_eq!(report.left_behind[0].reason, RedeployLeftReason::Stale);
+    assert!(report.left_behind[0].readers.is_empty(), "no skill to show");
     assert!(serves_at(&old), "untouched");
     assert!(f.store.list_redeploy_journal().unwrap().is_empty());
 }

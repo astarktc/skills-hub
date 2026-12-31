@@ -72,7 +72,7 @@ export type OverwriteRow = {
    * moved row.
    */
   ahead?: boolean;
-  /** The folder an ahead question is about, opaque, as its answer must name it back. */
+  /** The token issued for an edited copy's question, which its answer must name back. */
   identity?: string;
   /** The harnesses in which a left edited copy stays visible (labels). */
   readers?: string[];
@@ -486,9 +486,9 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
 
 /**
  * The answers for the asked redeploy rows, each naming exactly the question
- * it answers — the move's rows or the edited copy's journal entry (asked
- * ahead: its moved row and the folder shown) — and the path it showed; the
- * backend refuses one whose question changed since.
+ * it answers — the move's rows, or the edited copy's journal entry (asked
+ * ahead: its moved row) and the token issued for it — and the path it showed;
+ * the backend refuses one whose question changed since.
  */
 export function redeployAnswers(
   rows: readonly OverwriteRow[],

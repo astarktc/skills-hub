@@ -2247,8 +2247,10 @@ export function redeployCounts(report: RedeployReport) {
     /** Moves whose folder in the way the operator's Overwrite replaced. */
     overwritten,
     review: report.edited_copies.length - keptEditedCopies(report).size + collisions,
-    /** Not the folders another Deployment still uses: those are that Deployment's. */
-    leftBehind: report.left_behind.filter((item) => item.reason !== "in_use").length,
+    /** Not the folders another Deployment still uses, nor what took an old copy's place. */
+    leftBehind: report.left_behind.filter((item) => item.reason !== "in_use" && item.reason !== "replaced").length,
+    /** Places of an old copy where something else is now. */
+    replaced: report.left_behind.filter((item) => item.reason === "replaced").length,
     removalFailed: report.left_behind.filter((item) => item.reason === "removal_failed").length,
     lostDisables: report.lost_disables.length,
     /** Answers refused as stale: nothing was done for them. */
@@ -2366,7 +2368,7 @@ export function redeployOutcome(
       continue;
     }
     const entry: PlainEntry = {
-      title: ctx.t("redeploy.report.leftTitle", { name: item.skill_name, path: item.path }),
+      title: ctx.t(item.reason === "replaced" ? "redeploy.report.replacedTitle" : "redeploy.report.leftTitle", { name: item.skill_name, path: item.path }),
       message:
         (item.reason === "removal_failed" && item.error
           ? errorMessage(ctx, item.error)
@@ -2409,13 +2411,14 @@ export function redeployOutcome(
   part("outcome.overwritten", counts.overwritten);
   part("redeploy.report.review", counts.review);
   part("redeploy.report.leftBehind", counts.leftBehind);
+  part("redeploy.report.replaced", counts.replaced);
   if (parts.length === 0) parts.push(ctx.t(HEADLINE_DONE_KEY.moved, { count: 0 }));
   const tone: OutcomeTone =
     counts.failed > 0 || counts.removalFailed > 0 || counts.refused > 0 || counts.unfinished > 0
       ? "failure"
       : counts.review > 0
         ? "conflict"
-        : counts.leftBehind > 0 || counts.lostDisables > 0
+        : counts.leftBehind > 0 || counts.replaced > 0 || counts.lostDisables > 0
           ? "skipped"
           : counts.kept > 0
             ? "declined"

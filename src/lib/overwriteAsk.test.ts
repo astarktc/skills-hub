@@ -450,17 +450,17 @@ describe("the redeploy's ask", () => {
     expect(merged.moves.map((m) => m.status.status)).toEqual(["left_old", "moved"]);
   });
 
-  it("an edited copy asked ahead of its move is a row of the same ask, answered by its row and the folder it showed (Sol 104)", () => {
+  it("an edited copy asked ahead of its move is a row of the same ask, answered by its row and its token (Sol 104)", () => {
     const ahead: RedeployReport = {
       ...first,
-      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true, identity: "folder-a" }],
+      edited_copies: [{ ...first.edited_copies[0], entry_id: "r-a", skill_id: "a", skill_name: "a", path: "/h/.codex/skills/a", ahead: true, identity: "token-a" }],
     };
     const rows = redeployAskRows(ahead, {});
     expect(rows.map((row) => row.question)).toEqual(["occupied", "editedCopy"]);
     expect(rows[1]).toMatchObject({ ahead: true, entryId: "r-a" });
     expect(redeployAnswers(rows, ["overwrite", "overwrite"])).toEqual([
       expect.objectContaining({ question: "occupied", decision: "overwrite" }),
-      { question: "edited_copy", entry_id: "r-a", path: "/h/.codex/skills/a", identity: "folder-a", decision: "delete" },
+      { question: "edited_copy", entry_id: "r-a", path: "/h/.codex/skills/a", identity: "token-a", decision: "delete" },
     ]);
   });
 

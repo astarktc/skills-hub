@@ -695,9 +695,9 @@ export type EditedCopy = {
 	 */
 	ahead: boolean,
 	/**
-	 *  Asked ahead: the physical identity of the folder this question is
-	 *  about, opaque, which the answer names back (`RedeployAnswer`). A copy
-	 *  asked by its journal entry has none: the entry records it.
+	 *  The token issued for this question (`core::shown_copies`), which its
+	 *  answer names back. `None` when the folder could not be read to be
+	 *  checked again later: an answer is then refused.
 	 */
 	identity: string | null,
 	skill_id: string,
@@ -1118,7 +1118,8 @@ export type LeftBehindCopy = {
 	reason: RedeployLeftReason,
 	/**
 	 *  The detected harnesses that read its folder: the copy is still
-	 *  visible in each.
+	 *  visible in each. None are named where what is at `path` was not
+	 *  established to be the skill's copy (`replaced`, `stale`).
 	 */
 	readers: string[],
 	/**
@@ -1813,8 +1814,8 @@ export type RedeployAnswer =
  *  An edited old copy: delete it, or leave it (disowned). `entry_id` is
  *  the question that asked (`EditedCopy.entry_id`): its journal entry,
  *  or — asked ahead of its move — the moved row whose old artifact it
- *  is, with the `identity` the ask reported: the answer is about that
- *  folder, never about another one at its path since.
+ *  is. `identity` is the token that question carried: the answer is about
+ *  what was shown then, never about what its path holds since.
  */
 { question: "edited_copy"; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
 
@@ -1864,7 +1865,13 @@ export type RedeployLeftReason =
  *  Another live row records it (`in_use_by`): it stays as that row's
  *  Deployment, whatever its content — the removal's in-use rule.
  */
-"in_use";
+"in_use" |
+/**
+ *  A recorded Deployment could not be read, so whether it is this
+ *  folder, or lies inside it, is unknown: kept, and no longer journaled.
+ *  Nobody is named.
+ */
+"use_unknown";
 
 /**  One move: a skill's rows that land in one Deployment folder. */
 export type RedeployMove = {
