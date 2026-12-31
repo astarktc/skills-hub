@@ -49,3 +49,7 @@ the operator can follow on his own machine.
     copy stays, the report says the answer wasn't used, and the copy is asked about again.
   - **Before release:** BACKLOG #129 (a copy write can delete a deployed copy when the Library copy is missing) is
     read, not run. Reproduce it; if real it is a removal-safety defect in what 1.4.0 ships (ticket 14 widens it).
+- 2026-12-31 (orchestrator): BACKLOG #129 was reproduced in temp dirs and fixed (`4e5b4e53`, PR #33; Astra SHIP, no
+  findings). It was wider than first read: the global batch, Enable and an answered Overwrite also lost a folder.
+  CHANGELOG `[1.4.0]` should name it as a fix (a re-sync or deploy to a copy-only harness while the Library copy was
+  missing deleted the deployed copy). The line above about reproducing it is settled.

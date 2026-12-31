@@ -31,19 +31,7 @@ Harness research behind #92 and #108–#110: `docs/design-inputs/2026-11-05-harn
 
 (Round 20 Wave B is the queue.)
 
-- **#129 A copy write removes the deployed copy before it checks that the Library copy exists.** (Claimed
-  2026-12-31, the "Overwrite ask audit fixes" thread: reproduce in temp dirs, fix if real, independent review.)
-  `sync_engine::copy_with_overwrite` (`sync_engine.rs` ~:356–375) replaces the occupant and only then reads the source;
-  the link path refuses a missing source first (`hybrid_with_overwrite` ~:303, whose comment says copy mode fails the
-  same way). Project re-sync (`resync_assignments_unlocked`), the global batch and both collision answers reach it
-  with no source check; Propagation is guarded (`propagation.rs` ~:320, ~:649). Needs: a copy-mode Deployment (Deep
-  Agents Code today), a skill whose row exists and whose Library folder is gone (an unmounted Library disk does it to
-  every skill), then Sync Project, Sync All, "Sync this" or a bulk deploy. The matrix invites it: the cell reads
-  Missing whenever the source is absent (`sync_status.rs` ~:176) and offers "Sync this". Lost: our own copy (for an
-  imported or detached skill possibly the last one), or a foreign folder after an Overwrite answer. The row settles
-  `error`. **Read, not run** (three readers, 2026-12-30): reproduce in a temp dir first. Likely fix: refuse a missing
-  source in `sync_dir_for_tool` before either branch. **Before ticket 14**, which lets the operator choose copy mode
-  for any folder. Source: `reviews/round20-pre-11-15-read-only-studies.md` § S4 "Found on the way".
+- **#50 is the next removal-safety item, before ticket 14** (see Later). #129 closed 2026-12-31 (`4e5b4e53`).
 
 (Retired: #88 — split 2026-11-05 (operator): physical identity in every destructive seam, onboarding's physical-path
 exclusion included → #107; resumable moves, dir corrections, the launch pass, F14–F16 and the smoke line → #108;
@@ -90,7 +78,9 @@ code before scheduling.)
   sends: a failed member followed by others in one Refresh (`refresh.rs` ~:308), cancel stopping dispatch (~:360), the
   pool's upper bound (~:353), `resolve_target_collisions` on a disabled row / unknown harness / its own artifact
   (`propagation.rs` ~:464–491), `PropagationSkip::UnknownTool`, Propagation recreating an owned link the operator
-  deleted. All from reading, nothing run; the one scoped proof is in
+  deleted. Since #129's fix the engine refuses a missing source for every write, so Propagation's own guards
+  (`propagation.rs` ~:320, ~:494, ~:649) overlap it and no test can tell them apart: repair the test to check the
+  behaviour, and consider dropping the guards. All from reading, nothing run; the one scoped proof is in
   `reviews/round20-pre-11-15-read-only-studies.md` § S4. Not a deletion list: the same study found that a stricter
   keep threshold would drop three behaviours' only proof.
 - **#125 A newly detected harness has no "deploy like the others" path.** Operator, 2026-12-09, work Mac: turning on
@@ -224,6 +214,15 @@ code before scheduling.)
   rendered a state the backend cannot produce (`.scratch/archive/round18/spec.md` § Bake-off).
 - **#50 `PreparedDirReplacement` mechanics** behind `finalize_update`'s backup and Propagation's copy re-materialisation — port the
   staging/backup/rollback, drop its read-time compare-and-swap hash (ADR-0005). Source: `docs/design-inputs/2026-09-24-upstream-v0.10-and-field-survey.md` §B6.
+  **Before ticket 14** (it lets the operator choose copy mode for any folder; today only Deep Agents Code copies).
+  What #129's fix (PR #33) left, read and not run: `sync_engine::copy_with_overwrite` still removes the occupant
+  (~:359) before the copy starts (~:367), so a copy that fails partway (a full disk, an unreadable source file, a
+  source that vanishes in between) loses the folder it replaced, and the next Refresh asks about the app's own debris;
+  an existing but **empty** Library folder passes the source check (~:466) and an empty copy replaces the deployed
+  one; the global batch creates the harness's skills folder before the engine refuses (`global_sync.rs` ~:191).
+  `redeploy.rs` `staged_replace` already stages beside the occupant and swaps by atomic exchange (refused where the
+  OS has none, Windows included): compare before porting. ADR-0005 bars re-hashing the managed central copy only;
+  ADR-0007 still requires hashing the target before replacement.
 
 ## Parked — needs a product decision before it is work
 

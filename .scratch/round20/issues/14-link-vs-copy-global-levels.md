@@ -55,3 +55,6 @@ governs through the redeploy.
     `project_sync.rs` ~:309 and ~:614 (already wrong for Deep Agents Code's recorded mode).
   - **Copy:** `staged_replace` (`redeploy.rs` ~:1366), not `sync_engine`'s in-place overwrite, which has no journal.
   - BACKLOG #50 (copy replacement is not failure-atomic) bears on every copy this ticket adds.
+- 2026-12-31 (orchestrator): BACKLOG #129 is fixed (`4e5b4e53`, PR #33): a missing Library copy now refuses every
+  write before the destination is touched. What it left is BACKLOG #50, still **before this ticket**: a copy that
+  fails partway loses the folder it replaced, and an empty Library folder passes the check.

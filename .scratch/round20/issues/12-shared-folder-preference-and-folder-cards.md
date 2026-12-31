@@ -149,3 +149,7 @@ previews "would move N" and runs as one redeploy action with a report.
   - BACKLOG #128 gets worse here: detection is read once per session (`useToolCatalog.ts` ~:30), core re-detects per
     operation, so a preview and the cards can disagree. #113 gets cheaper (the divergent copy often no longer
     occupies the target).
+- 2026-12-31 (orchestrator): two fixture drifts found by #129's review, for Sol 106: project Propagation's fixture
+  diagnostic says `path not found: …` where Rust writes `invalid path (missing): …`
+  (`src/fixtures/backend.ts` ~:1514; `propagation.rs` ~:217, ~:671), and a newly failed global row is hard-coded
+  `"symlink"` (~:490) where Rust records the adapter's first-attempt mode (`global_sync.rs` ~:952).
