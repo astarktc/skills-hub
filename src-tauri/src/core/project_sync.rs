@@ -259,7 +259,13 @@ fn unmoved_deployment(
         else {
             return Ok(None);
         };
-        if !row.owns_artifact() || at.parent() == Some(&dir) || at.symlink_metadata().is_err() {
+        // A retired harness's row waits for its successor, not for the operator:
+        // whoever deployed it reads it where it is.
+        if tool_adapters::is_retired_key(&row.tool)
+            || !row.owns_artifact()
+            || at.parent() == Some(&dir)
+            || at.symlink_metadata().is_err()
+        {
             return Ok(None);
         }
         unmoved.get_or_insert(at);

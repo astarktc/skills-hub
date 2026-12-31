@@ -38,6 +38,11 @@ pub struct ProjectToolDto {
     /// key its assignment rows carry, so a matrix column reads its cells by it
     /// (Trae and Trae CN share `trae`) and never derives a folder from a path.
     pub folder_key: String,
+    /// `tool` is no entry of the project catalog any more (a harness absorbed
+    /// into a group since, or a retired one): the redeploy re-keys it once no
+    /// assignment carries it. Until then it is configured, and can be dropped,
+    /// under this very key.
+    pub awaits_rekey: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -62,6 +67,10 @@ pub struct ProjectSkillAssignmentDto {
     /// a Disable or unassign would remove (`placement::FolderFacts::deployed`;
     /// presentation only).
     pub deployed: bool,
+    /// Where the Deployment still is, while a redeploy has to move it to the
+    /// folder this row is listed under (`redeploy::pending_places`): `status`
+    /// speaks of that old place. A re-sync does not move it.
+    pub pending_move_from: Option<String>,
 }
 
 pub fn project_name_from_path(path: &str) -> String {
@@ -133,6 +142,7 @@ pub fn project_tool_dtos(store: &SkillStore, project_id: &str) -> Result<Vec<Pro
             id: r.id,
             project_id: r.project_id,
             folder_key: project_sync::project_folder(&r.tool),
+            awaits_rekey: tool_adapters::project_entry_key(&r.tool) != r.tool,
             tool: r.tool,
         })
         .collect())

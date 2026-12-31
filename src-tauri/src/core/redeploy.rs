@@ -100,6 +100,7 @@
 //! central repo (`commands::installer_paths`).
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
@@ -126,7 +127,9 @@ use super::placement::{
 };
 use super::project_ops;
 use super::project_sync::{ProjectSkipReason, ProjectSkipped};
-use super::removal_fence::{self, Claim, EntryId, Fence, Place, ProtectedLibrary};
+use super::removal_fence::{
+    self, resolves_through, Claim, EntryId, Fence, Place, ProtectedLibrary,
+};
 use super::settings;
 use super::shown_copies::{self, ShownCopy};
 use super::skill_store::{
@@ -135,22 +138,28 @@ use super::skill_store::{
 };
 use super::sync_engine::{self, Occupant, Replace, TargetExistsError};
 use super::sync_status::{SyncMode, SyncStatus};
-use super::tool_adapters::{installed_set_in, project_entry_key, ToolAdapter};
+use super::tool_adapters::{installed_set_in, is_retired_key, project_entry_key, ToolAdapter};
 
 // ---------------------------------------------------------------------------
 // Wire types
 // ---------------------------------------------------------------------------
 
-/// What a redeploy would do, answered before anything is written.
+/// What a redeploy would do, answered before anything is written. Three kinds
+/// of work, told apart here once so that no surface calls a record a move:
+/// Deployments that move on disk (`moves`), records that change with nothing
+/// moved (`records`, `harness_entries`), and old copies still owed (`journal`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RedeployPreview {
     /// Global Deployments whose place differs from placement's answer.
     pub global: RedeployCounts,
     /// The same for every project whose folder is there. A project whose
     /// folder is missing counts nothing until it is back: a run could not move
-    /// it. A project's harness entry stored under a key the project catalog no
-    /// longer lists, with no Deployment left to carry it, is a `migration` too.
+    /// it.
     pub projects: RedeployCounts,
+    /// Stored harness keys to rewrite with nothing deployed under them: a
+    /// project's harness entries ([`stale_project_tools`]) and the saved
+    /// selection's. (A row's own key is rewritten by its move.)
+    pub harness_entries: u32,
     /// Journal entries still owed: an old artifact a crash left, or an edited
     /// copy awaiting the operator's answer (a missing project's aside).
     pub journal: u32,
@@ -159,17 +168,19 @@ pub struct RedeployPreview {
     pub harnesses: Vec<String>,
 }
 
-/// Moves per cause at one scope.
+/// A scope's planned work, by whether anything on disk moves.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct RedeployCounts {
-    /// The Deployment's place on disk changes (its folder or its mode).
-    pub correction: u32,
-    /// Only the record changes: rows converted into their folder's one row,
-    /// at the path they already have.
-    pub migration: u32,
+    /// A live Deployment is not at its place, or not in its mode.
+    pub moves: u32,
+    /// Only the record changes: rows converted into their folder's one row
+    /// where they already are, a switched-off or never-deployed one pointed at
+    /// its folder.
+    pub records: u32,
 }
 
-/// Why a move moves — counting only; the mechanism is one.
+/// Why a move is planned: its rows' place is wrong (`correction`), or only
+/// their keys are (`migration`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum RedeployCause {
@@ -254,6 +265,9 @@ impl RedeployReport {
 /// question's identity — the journal entry, or the move's rows).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct RefusedAnswer {
+    /// The project it was about; `None`: a global Deployment, or an answer
+    /// whose question is not known any more.
+    pub project_id: Option<String>,
     /// The path the answer's ask showed.
     pub path: String,
     pub error: CommandError,
@@ -274,6 +288,12 @@ pub struct RedeployMove {
     /// The rows as recorded before the move.
     pub rows: Vec<MovedRow>,
     pub status: RedeployStatus,
+    /// The token issued for the question this move raises (a `TARGET_EXISTS`
+    /// `failed`), which an Overwrite answer names back
+    /// (`core::shown_copies`). `None` when no question was raised, or what is
+    /// in the way could not be read to be checked again: an Overwrite is then
+    /// refused.
+    pub identity: Option<String>,
     /// The operator's Overwrite replaced the folder that stood at the new
     /// place (round 20 #70): recorded in the run beside `kept`.
     pub overwritten: bool,
@@ -306,8 +326,8 @@ pub enum RedeployStatus {
     LeftOld { edited: bool },
     /// Not moved: the operator kept the folder in the way. Still pending.
     Kept { reason: RedeployKept },
-    /// Re-recorded at the new place with nothing written, or (a skill whose
-    /// Disable left an artifact) not touched.
+    /// Nothing written, by design: re-recorded at the new place, or
+    /// (`disable_unfinished`) not even that.
     Skipped { reason: RedeploySkip },
     /// Not moved; nothing was switched. Still pending.
     Failed { error: CommandError },
@@ -326,6 +346,11 @@ pub enum RedeploySkip {
     Disabled,
     /// Never deployed (no claim): re-recorded with nothing written.
     NotDeployed,
+    /// Its skill is off everywhere, but the Disable left the artifact on disk
+    /// (ADR-0002): nothing was written **or** re-recorded, or the artifact
+    /// would lose its row. Still pending; finishing the Disable, or Enable,
+    /// frees it.
+    DisableUnfinished,
 }
 
 /// A journal entry an earlier run or a crash left, as this run settled it.
@@ -401,8 +426,8 @@ pub enum RedeployLeftReason {
     /// Its removal failed or was refused.
     RemovalFailed,
     /// A live Deployment (the journaled new one, or another row's) lies
-    /// inside it, or resolves into it through an aliased folder: removing it
-    /// would remove that Deployment too.
+    /// inside it, or is reached through it (an aliased folder, a link to this
+    /// one): removing it would take that Deployment too.
     HoldsDeployment,
     /// Another live row records it (`in_use_by`): it stays as that row's
     /// Deployment, whatever its content — the removal's in-use rule.
@@ -467,13 +492,17 @@ pub enum RedeployAnswer {
     /// The folder in a move's way (`TARGET_EXISTS`): Overwrite or Keep.
     /// `row_ids` are the move's rows as the ask's report listed them
     /// (`RedeployMove.rows`); the move must still be exactly those rows, in the
-    /// same scope (`RedeployMove.project_id`).
+    /// same scope (`RedeployMove.project_id`). `identity` is the token that
+    /// question carried (`RedeployMove.identity`): an Overwrite is about what
+    /// was shown then, never about what the path holds since. Keep replaces
+    /// nothing and needs none.
     Occupied {
         project_id: Option<String>,
         skill_id: String,
         folder_key: String,
         row_ids: Vec<String>,
         path: String,
+        identity: Option<String>,
         decision: OverrideDecision,
     },
     /// An edited old copy: delete it, or leave it (disowned). `entry_id` is
@@ -527,17 +556,20 @@ pub fn preview(
             Scope::Global => &mut preview.global,
             Scope::Project(_) => &mut preview.projects,
         };
-        match planned.cause {
-            RedeployCause::Correction => counts.correction += 1,
-            RedeployCause::Migration => counts.migration += 1,
+        if planned.moves_on_disk() {
+            counts.moves += 1;
+        } else {
+            counts.records += 1;
         }
         for row in &planned.rows {
             name(&row.tool, &mut preview);
         }
     }
-    for stale in &plan.stale_tools {
-        preview.projects.migration += 1;
-        name(&stale.from, &mut preview);
+    let selection = settings::retired_selection_keys(store, &installed)?;
+    let project_entries = plan.stale_tools.iter().map(|stale| stale.from.clone());
+    for from in project_entries.chain(selection.into_iter().map(|(from, _)| from)) {
+        preview.harness_entries += 1;
+        name(&from, &mut preview);
     }
     Ok(preview)
 }
@@ -632,7 +664,7 @@ pub(crate) fn redeploy_unlocked(
         report.moves.push(moved);
     }
     settle_in_use(&ctx, &mut report)?;
-    rekey_harnesses(store, &mut report)?;
+    rekey_harnesses(store, &installed, &mut report)?;
     Ok(report)
 }
 
@@ -657,9 +689,14 @@ fn workable_journal(
 /// any more as the one it became (`tool_adapters::project_entry_key`) in the
 /// saved selection, and in each project ([`stale_project_tools`] — a key some
 /// row of the project still carries stays, or dropping that harness would no
-/// longer reach the row).
-fn rekey_harnesses(store: &SkillStore, report: &mut RedeployReport) -> Result<()> {
-    for (from, to) in settings::rekey_folder_selection(store)? {
+/// longer reach the row). A retired key waits for its successor, as its rows do
+/// ([`plan`]).
+fn rekey_harnesses(
+    store: &SkillStore,
+    installed: &InstalledSet,
+    report: &mut RedeployReport,
+) -> Result<()> {
+    for (from, to) in settings::rekey_folder_selection(store, installed)? {
         report.rekeyed.push(RekeyedHarness {
             project_id: None,
             from,
@@ -670,7 +707,7 @@ fn rekey_harnesses(store: &SkillStore, report: &mut RedeployReport) -> Result<()
         if !project_ops::project_folder_exists(&project) {
             continue;
         }
-        for stale in stale_project_tools(store, &project)? {
+        for stale in stale_project_tools(store, &project, installed)? {
             store.rekey_project_tool(&project.id, &stale.from, &stale.to)?;
             report.rekeyed.push(stale);
         }
@@ -680,13 +717,18 @@ fn rekey_harnesses(store: &SkillStore, report: &mut RedeployReport) -> Result<()
 
 /// The harness entries of `project` stored under a key its catalog lists no
 /// more — a harness absorbed into a group, a retired one — that no assignment
-/// row carries any more.
-fn stale_project_tools(store: &SkillStore, project: &ProjectRecord) -> Result<Vec<RekeyedHarness>> {
+/// row carries any more; a retired one only once its successor is detected.
+fn stale_project_tools(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    installed: &InstalledSet,
+) -> Result<Vec<RekeyedHarness>> {
     let rows = store.list_project_skill_assignments(&project.id)?;
     Ok(store
         .list_project_tools(&project.id)?
         .into_iter()
         .filter(|entry| rows.iter().all(|row| row.tool != entry.tool))
+        .filter(|entry| !waits_for_successor(&entry.tool, installed))
         .filter_map(|entry| {
             let to = project_entry_key(&entry.tool).to_string();
             (to != entry.tool).then(|| RekeyedHarness {
@@ -1021,7 +1063,9 @@ struct Planned {
 /// row through its folder) stays as recorded. **In a project** to the harnesses
 /// the operator configured, here or not (`core::project_sync` never asks), so
 /// every row is planned: one held back would stay in the old folder while new
-/// assignments go to the current one.
+/// assignments go to the current one. **At either scope** a row under a retired
+/// key waits until the harness it became is detected ([`waits_for_successor`]):
+/// before that, only the old install can be reading it, where it is.
 fn plan(
     store: &SkillStore,
     roots: &HostRoots,
@@ -1051,40 +1095,89 @@ fn plan(
         ));
     }
     for project in store.list_projects()? {
-        let scope = Scope::Project(ProjectScope {
-            id: project.id.clone(),
-            root: PathBuf::from(&project.path),
-        });
-        let layout = placement::place(
-            PlacementScope::Project(Path::new(&project.path)),
-            installed,
-            settings,
-        );
-        let assignments = store.list_project_skill_assignments(&project.id)?;
-        let mut moves = Vec::new();
-        for skill in &skills {
-            let of_skill = || assignments.iter().filter(|row| row.skill_id == skill.id);
-            // A move keeps the name the row was deployed under, never the
-            // skill's current one: a rename is not this module's to apply.
-            let name_of = |id: &str| {
-                of_skill()
-                    .find(|row| row.id == id)
-                    .map(|row| row.skill_name.clone())
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or_else(|| skill.name.clone())
-            };
-            let rows = of_skill().cloned().filter_map(Row::of_assignment).collect();
-            moves.extend(plan_rows(&scope, skill, name_of, rows, &layout));
-        }
+        let moves = plan_project(store, &project, &skills, installed, settings)?;
         if project_ops::project_folder_exists(&project) {
             plan.moves.extend(moves);
             plan.stale_tools
-                .extend(stale_project_tools(store, &project)?);
+                .extend(stale_project_tools(store, &project, installed)?);
         } else if !moves.is_empty() {
             plan.missing_projects.push(project.id);
         }
     }
     Ok(plan)
+}
+
+/// The moves of one project's assignments ([`plan`]), whether or not its folder
+/// is there.
+fn plan_project(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    skills: &[SkillRecord],
+    installed: &InstalledSet,
+    settings: &PlacementSettings,
+) -> Result<Vec<Planned>> {
+    let root = Path::new(&project.path);
+    let scope = Scope::Project(ProjectScope {
+        id: project.id.clone(),
+        root: root.to_path_buf(),
+    });
+    let layout = placement::place(PlacementScope::Project(root), installed, settings);
+    let mut assignments = store.list_project_skill_assignments(&project.id)?;
+    assignments.retain(|row| !waits_for_successor(&row.tool, installed));
+    let mut moves = Vec::new();
+    for skill in skills {
+        let of_skill = || assignments.iter().filter(|row| row.skill_id == skill.id);
+        // A move keeps the name the row was deployed under, never the
+        // skill's current one: a rename is not this module's to apply.
+        let name_of = |id: &str| {
+            of_skill()
+                .find(|row| row.id == id)
+                .map(|row| row.skill_name.clone())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| skill.name.clone())
+        };
+        let rows = of_skill().cloned().filter_map(Row::of_assignment).collect();
+        moves.extend(plan_rows(&scope, skill, name_of, rows, &layout));
+    }
+    Ok(moves)
+}
+
+/// Whether what is stored under `key` stays as it is because `key` is a retired
+/// harness's and the harness it became is not on this machine: the old install,
+/// if there is one, reads its old folder and knows nothing of the new one.
+fn waits_for_successor(key: &str, installed: &InstalledSet) -> bool {
+    is_retired_key(key) && !installed.contains(key)
+}
+
+/// Where a project's Deployments still are that a redeploy would move, by
+/// `(skill id, folder key)`: what the project view marks pending. Read-only,
+/// and the plan's own answer, so a surface never calls pending what no run
+/// would move. A row that deployed nothing has nothing to move.
+pub fn pending_places(
+    store: &SkillStore,
+    roots: &HostRoots,
+    project_id: &str,
+) -> Result<HashMap<(String, String), String>> {
+    let Some(project) = store.get_project_by_id(project_id)? else {
+        return Ok(HashMap::new());
+    };
+    let moves = plan_project(
+        store,
+        &project,
+        &store.list_skills()?,
+        &installed_set_in(roots),
+        &PlacementSettings::default(),
+    )?;
+    Ok(moves
+        .iter()
+        .filter_map(|planned| {
+            let unmoved = planned.live().find(|row| !planned.holds(row))?;
+            Some((
+                (planned.skill.id.clone(), planned.folder_key.to_string()),
+                unmoved.target_path.clone(),
+            ))
+        })
+        .collect())
 }
 
 /// The moves of one skill's `rows` in one scope: grouped by the folder that
@@ -1160,6 +1253,39 @@ impl Planned {
             && self.skill.id == skill_id
             && self.folder_key == folder_key
     }
+
+    /// Its rows with something deployed.
+    fn live(&self) -> impl Iterator<Item = &Row> {
+        self.rows
+            .iter()
+            .filter(|row| row.owns_artifact() && row.status != SyncStatus::Disabled)
+    }
+
+    /// Whether `row`'s artifact already is the new place (the record names it,
+    /// or an aliased folder makes it physically the same entry) in its mode.
+    fn holds(&self, row: &Row) -> bool {
+        let at = Path::new(&row.target_path);
+        (at == self.dest || same_entry(at, &self.dest)) && mode_holds(self.mode, row)
+    }
+
+    /// Whether carrying it out moves a Deployment, or only changes records.
+    fn moves_on_disk(&self) -> bool {
+        self.live().any(|row| !self.holds(row))
+    }
+
+    /// The identity of the question this move raises about the folder in its
+    /// way: its scope, skill, folder and rows.
+    fn question(&self) -> String {
+        let mut rows: Vec<&str> = self.rows.iter().map(|row| row.id.as_str()).collect();
+        rows.sort_unstable();
+        let project = self.scope.project_id().unwrap_or_default();
+        format!(
+            "occupied\n{project}\n{}\n{}\n{}",
+            self.skill.id,
+            self.folder_key,
+            rows.join("\n")
+        )
+    }
 }
 
 /// Whether a row's recorded mode is what its folder's mode asks for. Only a
@@ -1219,6 +1345,7 @@ fn execute(
             })
             .collect(),
         status: RedeployStatus::Unchanged,
+        identity: None,
         overwritten: false,
     };
     if let Some(refused) = &planned.refused {
@@ -1229,18 +1356,14 @@ fn execute(
     }
 
     let skill_disabled = store.skill_disabled_at(&skill.id)?.is_some();
-    let live: Vec<&Row> = planned
-        .rows
-        .iter()
-        .filter(|row| row.owns_artifact() && row.status != SyncStatus::Disabled)
-        .collect();
+    let live: Vec<&Row> = planned.live().collect();
     // A skill off everywhere whose Disable left an artifact (its rows kept
     // `error`, ADR-0002): nothing is written for it and nothing re-recorded,
     // or the artifact would lose its row. Finishing the Disable or Enable
     // settles it; the move stays pending.
     if skill_disabled && planned.rows.iter().any(Row::owns_artifact) {
         moved.status = RedeployStatus::Skipped {
-            reason: RedeploySkip::Disabled,
+            reason: RedeploySkip::DisableUnfinished,
         };
         return Ok(moved);
     }
@@ -1307,13 +1430,14 @@ fn execute(
             folder_key,
             row_ids,
             path,
+            identity,
             decision,
         } if planned.is_named_by(project_id.as_deref(), skill_id, folder_key) => {
-            Some((row_ids, path.as_str(), *decision))
+            Some((row_ids, path.as_str(), identity.as_deref(), *decision))
         }
         _ => None,
     });
-    if let Some((row_ids, asked, _)) = answer {
+    if let Some((row_ids, asked, ..)) = answer {
         if Path::new(asked) != planned.dest || !same_rows(row_ids, &planned.rows) {
             moved.status = RedeployStatus::Failed {
                 error: if Path::new(asked) != planned.dest {
@@ -1328,8 +1452,7 @@ fn execute(
             return Ok(moved);
         }
     }
-    let answer = answer.map(|(_, _, decision)| decision);
-    if answer == Some(OverrideDecision::Keep) {
+    if matches!(answer, Some((.., OverrideDecision::Keep))) {
         // The kept move never reaches its old copies: an edited one is still
         // to be decided, whatever this run's answers said about it.
         ask_ahead(ctx, planned, &live, report)?;
@@ -1345,16 +1468,10 @@ fn execute(
         return Ok(moved);
     }
 
-    // Every live artifact already is the new place (the record names it, or an
-    // aliased folder on the way makes it physically the same entry) and its
-    // mode holds: only the record changes. Nothing is written or removed, and
+    // Every live artifact already is the new place, in its mode
+    // (`Planned::holds`): only the record changes. Nothing is written or removed, and
     // the folder's row keeps what the artifact's own row recorded about it.
-    let in_place = live.iter().all(|row| {
-        (Path::new(&row.target_path) == planned.dest
-            || same_entry(Path::new(&row.target_path), &planned.dest))
-            && mode_holds(planned.mode, row)
-    });
-    if in_place {
+    if !planned.moves_on_disk() {
         let recorded = live
             .iter()
             .find(|row| row.status != SyncStatus::Synced)
@@ -1384,6 +1501,23 @@ fn execute(
         return Ok(moved);
     }
 
+    // An Overwrite applies only to what its question showed: named by the
+    // token issued for it, and still there right before the swap (`deploy`).
+    // Without the token it is refused, and the move goes on unanswered: what is
+    // in the way is asked about afresh.
+    let question = planned.question();
+    let overwrite = answer.map(|(_, asked, identity, _)| {
+        let shown = shown_copies::shown(identity, &question, asked);
+        if shown.is_none() {
+            report
+                .refused_answers
+                .push(refused(moved.project_id.clone(), asked, &question));
+        }
+        shown
+    });
+    let answered = overwrite.is_some();
+    let overwrite = overwrite.flatten();
+
     // The new place and a live Deployment must not nest (an aliased folder
     // can put one inside the other): writing there would change that
     // Deployment, and removing the old one later would take the new one with
@@ -1408,7 +1542,7 @@ fn execute(
         };
         return Ok(moved);
     };
-    let deployment = match deploy(ctx, planned, &survivor.id, capability, answer) {
+    let deployment = match deploy(ctx, planned, &survivor.id, capability, overwrite.as_ref()) {
         Ok(deployment) => deployment,
         Err(err) => {
             let error = match err
@@ -1429,10 +1563,20 @@ fn execute(
             // A folder in the way is asked now; so is every edited old copy
             // the answered move would meet, in the same ask (Sol 104). An
             // Overwrite that could not be carried out leaves them to decide.
-            if matches!(error, CommandError::TargetExists { .. })
-                || answer == Some(OverrideDecision::Overwrite)
-            {
+            let asks = matches!(error, CommandError::TargetExists { .. });
+            if asks || answered {
                 ask_ahead(ctx, planned, &live, report)?;
+            }
+            if asks {
+                // What the answer was about is not there any more.
+                if overwrite.is_some() {
+                    report.refused_answers.push(refused(
+                        moved.project_id.clone(),
+                        &dest,
+                        &question,
+                    ));
+                }
+                moved.identity = shown_copies::issue(&question, &planned.dest);
             }
             settle_missing_old(
                 ctx,
@@ -1589,14 +1733,21 @@ enum Judged {
 /// Step 1, the deploy at the new place. Nothing there: a first write. An
 /// acceptable occupant (ours, or identical content) is adopted as it is. A
 /// replacement — ours in the wrong mode, or a folder the operator answered
-/// Overwrite for — is staged ([`staged_replace`]). Anything else is the
-/// typed `TARGET_EXISTS` for the ask.
+/// Overwrite for (`overwrite`: what the question showed, still there now) — is
+/// staged ([`staged_replace`]). Anything else is the typed `TARGET_EXISTS` for
+/// the ask.
+///
+/// Two things are never taken, whatever they hold and whatever was answered: a
+/// folder a skill was added from ([`local_source_at`]), neither adopted nor
+/// replaced, and a live Deployment another row records ([`recorded_by_other`]),
+/// not replaced (adopting writes nothing there). Refused before the ask, so no
+/// answer is raised that could not be carried out.
 fn deploy(
     ctx: &Ctx<'_>,
     planned: &Planned,
     survivor: &str,
     capability: &ToolAdapter,
-    answer: Option<OverrideDecision>,
+    overwrite: Option<&ShownCopy>,
 ) -> Result<Deployment> {
     let store = ctx.store;
     let skill = &planned.skill;
@@ -1642,7 +1793,30 @@ fn deploy(
                     || same_entry(Path::new(&row.target_path), &planned.dest))
         })
         .collect();
-    let (answered, evidence_hash) = match judge_occupant(ctx, planned, &at_dest, occupant)? {
+    let judged = judge_occupant(ctx, planned, &at_dest, occupant)?;
+    // A link of ours leads to the Library: it is never the operator's folder.
+    let foreign = matches!(judged, Judged::Foreign);
+    if foreign || !occupant.link {
+        if let Some(source) =
+            local_source_at(store, &planned.dest, !foreign && !at_dest.is_empty())?
+        {
+            anyhow::bail!(refuse_place(
+                &planned.dest,
+                &source,
+                DestinationRefusal::LocalSource
+            ));
+        }
+    }
+    if !matches!(judged, Judged::Acceptable { .. }) {
+        if let Some(other) = recorded_by_other(ctx, planned, occupant)? {
+            anyhow::bail!(refuse_place(
+                &planned.dest,
+                &other,
+                DestinationRefusal::UsedByDeployment
+            ));
+        }
+    }
+    let (shown, evidence_hash) = match judged {
         Judged::Acceptable { mode, content_hash } => {
             return Ok(Deployment {
                 mode,
@@ -1654,14 +1828,16 @@ fn deploy(
             })
         }
         Judged::Ours => (
-            false,
+            None,
             at_dest.iter().find_map(|row| row.content_hash.clone()),
         ),
-        Judged::Foreign if answer == Some(OverrideDecision::Overwrite) => (true, None),
-        Judged::Foreign => anyhow::bail!(TargetExistsError {
-            target: planned.dest.clone(),
-            occupant: Occupant::observe(identity(), &planned.dest, Some(store)),
-        }),
+        Judged::Foreign => match overwrite.filter(|shown| shown.still_there()) {
+            Some(shown) => (Some(shown), Some(shown.content.clone())),
+            None => anyhow::bail!(TargetExistsError {
+                target: planned.dest.clone(),
+                occupant: Occupant::observe(identity(), &planned.dest, Some(store)),
+            }),
+        },
     };
     let staged = staged_replace(
         ctx,
@@ -1670,7 +1846,7 @@ fn deploy(
         capability,
         occupant,
         Authority {
-            answered,
+            shown,
             evidence_hash,
         },
         &managed,
@@ -1682,7 +1858,7 @@ fn deploy(
         adopted: false,
         replacing: Some(staged.replacing),
         set_aside: Some(staged.set_aside),
-        overwritten: answered,
+        overwritten: shown.is_some(),
     })
 }
 
@@ -1811,11 +1987,12 @@ fn real_dir(path: &Path) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Why a staged replacement may remove the occupant it sets aside.
-struct Authority {
-    /// The operator answered Overwrite for it.
-    answered: bool,
-    /// What the move's row recorded deploying there (evidence the occupant
-    /// is ours, beside the Library link).
+struct Authority<'a> {
+    /// The operator answered Overwrite for what this showed.
+    shown: Option<&'a ShownCopy>,
+    /// What it must still hold when it is removed, journaled with it: what the
+    /// question showed (`ShownCopy::content`), or — ours — what the move's row
+    /// recorded deploying there (evidence beside the Library link).
     evidence_hash: Option<String>,
 }
 
@@ -1861,11 +2038,12 @@ fn staged_replace(
     survivor: &str,
     capability: &ToolAdapter,
     occupant: JournaledEntry,
-    authority: Authority,
+    authority: Authority<'_>,
     managed: &[PathBuf],
     library: &ProtectedLibrary<'_>,
 ) -> Result<Staged> {
     let store = ctx.store;
+    let answered = authority.shown.is_some();
     let skill = &planned.skill;
     let dest = &planned.dest;
     let central = Path::new(&skill.central_path);
@@ -1926,7 +2104,7 @@ fn staged_replace(
         old_content_hash: authority.evidence_hash.clone(),
         new_path: stage.to_string_lossy().into_owned(),
         new_entry: serde_json::to_string(&staged)?,
-        state: if authority.answered {
+        state: if answered {
             STATE_REPLACING_ANSWERED
         } else {
             STATE_REPLACING
@@ -1946,8 +2124,11 @@ fn staged_replace(
     };
     #[cfg(test)]
     test_seams::before_swap();
-    // 4. The occupant is still the one judged; swap the new one in.
-    if JournaledEntry::of(dest)? != Some(occupant) {
+    // 4. The occupant is still the one judged, holding what was shown; swap
+    // the new one in.
+    let unchanged = JournaledEntry::of(dest)? == Some(occupant)
+        && authority.shown.is_none_or(ShownCopy::still_there);
+    if !unchanged {
         return undo(anyhow::anyhow!(TargetExistsError {
             target: dest.clone(),
             occupant: Occupant::observe(
@@ -1995,7 +2176,7 @@ fn staged_replace(
             old_content_hash: authority.evidence_hash,
             new_path: dest.to_string_lossy().into_owned(),
             new_entry: serde_json::to_string(&staged)?,
-            state: if authority.answered {
+            state: if answered {
                 STATE_OVERWRITTEN
             } else {
                 STATE_PENDING
@@ -2005,6 +2186,59 @@ fn staged_replace(
             project_id: planned.scope.project_id(),
         },
     })
+}
+
+/// The refusal to take the place `dest`, naming what is in the way.
+fn refuse_place(dest: &Path, resolved: &Path, reason: DestinationRefusal) -> SignalError {
+    SignalError::DestinationRefused {
+        path: dest.to_string_lossy().into_owned(),
+        resolved: resolved.to_string_lossy().into_owned(),
+        reason,
+    }
+}
+
+/// The folder a `local` skill (any) was added from that `dest` physically is
+/// or contains, or lies inside (that only while `recorded` is false: a copy of
+/// ours a row records inside a repository the operator added a skill from is no
+/// source). Taking such a folder over would make the operator's own files the
+/// app's to delete.
+fn local_source_at(store: &SkillStore, dest: &Path, recorded: bool) -> Result<Option<PathBuf>> {
+    let at = Place::of(dest)?;
+    for source in local_sources(store)? {
+        let place = Place::of(&source)?;
+        if place.within(&at) || (!recorded && at.within(&place)) {
+            return Ok(Some(source));
+        }
+    }
+    Ok(None)
+}
+
+/// Every folder a `local` skill was added from.
+fn local_sources(store: &SkillStore) -> Result<Vec<PathBuf>> {
+    Ok(store
+        .list_skills()?
+        .into_iter()
+        .filter(|skill| skill.source_type == "local")
+        .filter_map(|skill| skill.source_ref.map(PathBuf::from))
+        .filter(|source| source.is_absolute())
+        .collect())
+}
+
+/// The recorded place of a live Deployment **outside this move** (either table,
+/// any skill) that the occupant of the new place is, or is reached through:
+/// replacing the occupant would take it. Asked before the occupant is touched:
+/// once it is set aside under another name, no row finds it any more. One that
+/// cannot be read counts.
+fn recorded_by_other(
+    ctx: &Ctx<'_>,
+    planned: &Planned,
+    occupant: JournaledEntry,
+) -> Result<Option<PathBuf>> {
+    Ok(recorded_artifacts(ctx.store, ctx.roots)?
+        .into_iter()
+        .filter(|artifact| rows_besides(&artifact.rows, &planned.rows).next().is_some())
+        .map(|artifact| artifact.path)
+        .find(|path| *path == planned.dest || resolves_through(path, occupant.id).unwrap_or(true)))
 }
 
 /// The refusal to replace the occupant at `dest` (`cannotReplaceSafely`):
@@ -2154,9 +2388,11 @@ fn settle_answered(
     if let (Some((shown, _)), None, Settled::Awaiting) = (&answer, applies, &settled) {
         // By the question it answered: asked ahead, that was the moved row,
         // not this entry.
-        report
-            .refused_answers
-            .push(refused(&entry.old_path, &shown.question));
+        report.refused_answers.push(refused(
+            entry.project_id.clone(),
+            &entry.old_path,
+            &shown.question,
+        ));
     }
     Ok(settled)
 }
@@ -2221,7 +2457,7 @@ fn settle_entry(
             return Ok(Settled::Unfinished);
         }
     }
-    if let Some(kept) = protected(ctx.store, ctx.roots, old, old_id, new, &[])? {
+    if let Some(kept) = protected(ctx, old, old_id, new, &[])? {
         return Ok(kept);
     }
     let authority = if entry.state == STATE_OVERWRITTEN {
@@ -2275,18 +2511,18 @@ fn nothing_owed(entry: &RedeployJournalRecord) -> Settled {
 
 /// Whether a live Deployment keeps the old artifact `old` (identity
 /// `old_id`): another row (any skill, either scope) records it — it is that
-/// row's Deployment (`Retained`) — or, `old` being a real folder, the
-/// journaled new place `new` or a recorded Deployment lies inside it or
-/// resolves into it through an aliased folder (`HoldsDeployment`): removing
-/// it would remove that one too. A path that cannot be read keeps it as well
+/// row's Deployment (`Retained`) — or the journaled new place `new` or a
+/// recorded Deployment depends on it (`HoldsDeployment`): it lies inside it,
+/// resolves into it, or passes through it on the way to where it resolves
+/// (`removal_fence::resolves_through` — a link to this link reaches the Library
+/// only while this one is there). Removing it would take that one too. A path that cannot be read keeps it as well
 /// (never removed blind), but shows nothing: only what was read is named, and
 /// uncertainty alone is `UseUnknown`. Each artifact's identity is read once,
 /// and that one answer decides ([`recorders`]). `moving` are rows about to
 /// leave `old` (a move asked ahead has not switched its own yet): they keep
 /// nothing.
 fn protected(
-    store: &SkillStore,
-    roots: &HostRoots,
+    ctx: &Ctx<'_>,
     old: &Path,
     old_id: JournaledEntry,
     new: &Path,
@@ -2300,10 +2536,16 @@ fn protected(
     } else {
         None
     };
-    // Its parent chain runs through the old folder, or the entry itself
-    // resolves into it.
+    // Resolving it passes through the old entry (a link to the old link), its
+    // parent chain runs through the old folder, or the entry itself resolves
+    // into it.
     let unread_place = Cell::new(false);
     let holds = |path: &Path| {
+        match resolves_through(path, old_id.id) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => unread_place.set(true),
+        }
         let Some(old_place) = &old_place else {
             return false;
         };
@@ -2318,7 +2560,7 @@ fn protected(
                 }
             })
     };
-    let artifacts = recorded_artifacts(store, roots)?;
+    let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
     let Recorders { by, unread } = recorders(observe(&artifacts), old_id.id, moving);
     if !by.is_empty() {
         return Ok(Some(Settled::Retained { by, at: None }));
@@ -2331,24 +2573,6 @@ fn protected(
         Some(left(RedeployLeftReason::HoldsDeployment))
     } else {
         (!unread.is_empty() || unread_place.get()).then(|| left(RedeployLeftReason::UseUnknown))
-    })
-}
-
-/// Whether a recorded Deployment is, or lies inside, the folder at `path`, or
-/// could be ([`protected`]: what cannot be read counts): removing it could take
-/// that Deployment too. `new` is where the skill the folder held is deployed
-/// now. For a removal outside a move that supersedes a folder the same way
-/// (Onboarding import's originals in a former dir).
-pub(crate) fn may_hold_deployment(
-    store: &SkillStore,
-    roots: &HostRoots,
-    path: &Path,
-    new: &Path,
-) -> Result<bool> {
-    Ok(match JournaledEntry::of(path) {
-        Ok(Some(entry)) => protected(store, roots, path, entry, new, &[])?.is_some(),
-        Ok(None) => false,
-        Err(_) => true,
     })
 }
 
@@ -2474,8 +2698,19 @@ fn remove_old(
         error: Some(CommandError::from_anyhow(err)),
         at: Some(old.to_path_buf()),
     };
+    // A folder the operator added a skill from is theirs, whatever a row says.
+    if real_dir(old) && local_source_at(store, old, true)?.is_some() {
+        return Ok(left_at(RedeployLeftReason::NotOurs, old));
+    }
     if entry.state == STATE_OVERWRITTEN {
-        // The operator answered Overwrite for exactly this folder.
+        // The operator answered Overwrite for exactly what was shown: it is
+        // removed only while it still holds that. An entry that recorded no
+        // such evidence (an earlier version's) vouches for nothing.
+        match &entry.old_content_hash {
+            Some(content) if shown_copies::holds(old, content) => {}
+            Some(_) => return Ok(left_at(RedeployLeftReason::Replaced, old)),
+            None => return Ok(left_at(RedeployLeftReason::NotOurs, old)),
+        }
         return Ok(match removal(SupersededAuthority::Answered) {
             Ok(_) => Settled::Finished,
             Err(err) => failed(err),
@@ -2588,7 +2823,7 @@ fn settle_replacing(
         // Swapped: the occupant lies at the staged name, owed its removal
         // under the replacement's authority.
         Some(_) => {
-            if let Some(kept) = protected(ctx.store, ctx.roots, stage, occupant, dest, &[])? {
+            if let Some(kept) = protected(ctx, stage, occupant, dest, &[])? {
                 let at = Some(stage.to_path_buf());
                 return Ok(match kept {
                     Settled::Left { reason, error, .. } => Settled::Left { reason, error, at },
@@ -2736,7 +2971,9 @@ fn edited_answer(
             return Some((shown, decision));
         }
     }
-    report.refused_answers.push(refused(path, &entry.id));
+    report
+        .refused_answers
+        .push(refused(entry.project_id.clone(), path, &entry.id));
     None
 }
 
@@ -2813,6 +3050,9 @@ fn edited_ahead(ctx: &Ctx<'_>, planned: &Planned, row: &Row) -> Result<bool> {
     if old == planned.dest || same_entry(old, &planned.dest) || !real_dir(old) {
         return Ok(false);
     }
+    if local_source_at(ctx.store, old, true)?.is_some() {
+        return Ok(false);
+    }
     let Ok(Some(entry)) = JournaledEntry::of(old) else {
         return Ok(false);
     };
@@ -2828,16 +3068,7 @@ fn edited_ahead(ctx: &Ctx<'_>, planned: &Planned, row: &Row) -> Result<bool> {
     let ours = evidence
         .iter()
         .any(|deployed| matches!(ownership::check(old, deployed), Ok(Occupancy::Ours)));
-    Ok(!ours
-        && protected(
-            ctx.store,
-            ctx.roots,
-            old,
-            entry,
-            &planned.dest,
-            &planned.rows,
-        )?
-        .is_none())
+    Ok(!ours && protected(ctx, old, entry, &planned.dest, &planned.rows)?.is_none())
 }
 
 /// Who is known to still show a copy left at `left` (the detected harnesses
@@ -2903,7 +3134,7 @@ fn refuse_unasked_answers(
                             .any(|row| row.id == *entry_id && row.target_path == *path)
                     });
                 if !journaled && !ahead {
-                    report.refused_answers.push(refused(path, entry_id));
+                    report.refused_answers.push(refused(None, path, entry_id));
                 }
             }
             RedeployAnswer::Occupied {
@@ -2918,9 +3149,11 @@ fn refuse_unasked_answers(
                     .iter()
                     .any(|move_| move_.is_named_by(project_id.as_deref(), skill_id, folder_key));
                 if !asked {
-                    report
-                        .refused_answers
-                        .push(refused(path, &row_ids.join(",")));
+                    report.refused_answers.push(refused(
+                        project_id.clone(),
+                        path,
+                        &row_ids.join(","),
+                    ));
                 }
             }
         }
@@ -2935,8 +3168,9 @@ fn stale_answer(id: &str) -> CommandError {
     })
 }
 
-fn refused(path: &str, id: &str) -> RefusedAnswer {
+fn refused(project_id: Option<String>, path: &str, id: &str) -> RefusedAnswer {
     RefusedAnswer {
+        project_id,
         path: path.to_string(),
         error: stale_answer(id),
     }

@@ -1623,6 +1623,26 @@ fn a_selection_under_a_retired_key_selects_the_harness_it_became() {
     }
 }
 
+/// The one-time translation of the old harness row keeps a retired key as it is
+/// stored: re-keying it is the redeploy's, once its successor is on the machine.
+#[test]
+fn the_folder_translation_leaves_a_retired_key_to_the_redeploy() {
+    let (_dir, store) = make_store();
+    raw(
+        &store,
+        "global_selected_tools_v1",
+        r#"["moltbot","claude_code"]"#,
+    );
+    assert!(super::migrate_tool_selection_to_folders(&store).unwrap());
+    assert_eq!(
+        store
+            .get_setting("global_selected_folders_v2")
+            .unwrap()
+            .as_deref(),
+        Some(r#"["moltbot","claude_code"]"#)
+    );
+}
+
 /// Round 20 relabels (Xum, Devin, QwenPaw, Zenflow) keep every stored key: a
 /// selection saved under the old keys still saves and reads back unchanged.
 #[test]

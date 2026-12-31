@@ -2946,6 +2946,11 @@ pub fn current_key(key: &str) -> &str {
         .map_or(key, |(_, became)| became.as_key())
 }
 
+/// Whether `key` is a retired harness's ([`current_key`]).
+pub fn is_retired_key(key: &str) -> bool {
+    current_key(key) != key
+}
+
 /// The registry record for `key` (a retired key's successor, [`current_key`]),
 /// borrowed from the `static` registry: every fact about a tool has exactly one
 /// instance, so callers cannot mutate a copy.

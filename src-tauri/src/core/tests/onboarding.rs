@@ -231,6 +231,87 @@ fn a_former_dir_another_harness_uses_now_is_listed_once_as_the_others() {
     );
 }
 
+/// Reading an entry can fail, and a failed reading is never "not ours": the
+/// recorded path is out as spelled whatever its reading answered, an entry that
+/// may be an unread one by another spelling is out, and so is one that could
+/// not itself be read or placed.
+#[test]
+fn what_could_not_be_read_is_never_a_candidate() {
+    use crate::core::removal_fence::EntryId;
+    let id = |index| EntryId { volume: 1, index };
+    let failed = || Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+    let at = |path: &str| std::path::PathBuf::from(path);
+    let recorded = super::Recorded::from_readings([
+        (Ok(Some(id(1))), at("/h/.claude/skills/read")),
+        (failed(), at("/h/.claude/skills/unread")),
+        (Ok(None), at("/h/.claude/skills/gone")),
+    ]);
+    for (case, path, reading, in_library, admitted) in [
+        (
+            "another folder",
+            "/h/.pi/skills/new",
+            Ok(Some(id(2))),
+            Some(false),
+            true,
+        ),
+        (
+            "by identity",
+            "/h/alias/read",
+            Ok(Some(id(1))),
+            Some(false),
+            false,
+        ),
+        (
+            "by its path, unread when recorded",
+            "/h/.claude/skills/unread",
+            Ok(Some(id(3))),
+            Some(false),
+            false,
+        ),
+        (
+            "by its path, there since",
+            "/h/.claude/skills/gone",
+            Ok(Some(id(4))),
+            Some(false),
+            false,
+        ),
+        (
+            "maybe the unread one, aliased",
+            "/h/alias/unread",
+            Ok(Some(id(5))),
+            Some(false),
+            false,
+        ),
+        (
+            "itself unread",
+            "/h/.pi/skills/new",
+            failed(),
+            Some(false),
+            false,
+        ),
+        (
+            "in the Library",
+            "/h/.pi/skills/new",
+            Ok(Some(id(6))),
+            Some(true),
+            false,
+        ),
+        (
+            "not placed",
+            "/h/.pi/skills/new",
+            Ok(Some(id(7))),
+            None,
+            false,
+        ),
+    ] {
+        assert_eq!(
+            recorded.admits(Path::new(path), &reading, in_library),
+            admitted,
+            "{case}"
+        );
+    }
+}
+
 /// A Deployment the redeploy has not moved is recorded, so it is never an
 /// original to import, whichever key its row carries: Clawdbot's row in the
 /// folder that is OpenClaw's former one now. One the app does not record is.

@@ -367,7 +367,7 @@ fn a_second_run_is_a_no_op() {
     let f = agents_fixture(&["codex", "kilo_code"]);
     f.link_row("codex", ".codex/skills/alpha");
     f.link_row("kilo_code", ".kilocode/skills/alpha");
-    assert_eq!(f.preview().global.correction, 2);
+    assert_eq!(f.preview().global.moves, 2);
 
     assert_eq!(f.run(&[]).moves.len(), 2);
 
@@ -433,17 +433,36 @@ fn a_different_folder_at_the_new_place_is_asked_about() {
     assert!(f.row("codex").is_some(), "the row is unchanged");
 }
 
-/// The answer the ask raised for Codex's move: its one row and the place
-/// it showed.
-fn occupied(f: &Fixture, decision: OverrideDecision) -> RedeployAnswer {
+/// The answer to the one folder in a move's way `asked` is about, naming its
+/// question back exactly as the report asked it, its token included.
+pub(super) fn occupied_answer(
+    asked: &RedeployReport,
+    decision: OverrideDecision,
+) -> RedeployAnswer {
+    let mut questions = asked.moves.iter().filter(|moved| {
+        matches!(
+            &moved.status,
+            RedeployStatus::Failed {
+                error: CommandError::TargetExists { .. }
+            }
+        )
+    });
+    let moved = questions.next().unwrap_or_else(|| panic!("{asked:#?}"));
+    assert!(questions.next().is_none(), "one question: {asked:#?}");
     RedeployAnswer::Occupied {
-        project_id: None,
-        skill_id: "alpha".into(),
-        folder_key: "agents_skills".into(),
-        row_ids: vec!["row-codex".into()],
-        path: f.at(".agents/skills/alpha").to_string_lossy().into_owned(),
+        project_id: moved.project_id.clone(),
+        skill_id: moved.skill_id.clone(),
+        folder_key: moved.folder_key.clone(),
+        row_ids: moved.rows.iter().map(|row| row.id.clone()).collect(),
+        path: moved.path.clone(),
+        identity: moved.identity.clone(),
         decision,
     }
+}
+
+/// Ask what is in the way now, and answer it.
+fn occupied(f: &Fixture, decision: OverrideDecision) -> RedeployAnswer {
+    occupied_answer(&f.run(&[]), decision)
 }
 
 /// Keep leaves the move undone and pending: both folders and the row stay.
@@ -466,7 +485,7 @@ fn keep_leaves_the_move_undone_and_pending() {
     assert!(foreign.join("SKILL.md").is_file());
     let row = f.row("codex").expect("unchanged");
     assert_eq!(row.status, SyncStatus::Synced);
-    assert_eq!(f.preview().global.correction, 1, "still pending");
+    assert_eq!(f.preview().global.moves, 1, "still pending");
 }
 
 /// Overwrite replaces the folder in the way, then the move completes.
@@ -509,6 +528,7 @@ fn an_answer_naming_another_path_is_stale_and_touches_nothing() {
         folder_key: "agents_skills".into(),
         row_ids: vec!["row-codex".into()],
         path: f.at("elsewhere/alpha").to_string_lossy().into_owned(),
+        identity: None,
         decision: OverrideDecision::Overwrite,
     }]);
 
@@ -905,10 +925,10 @@ fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_move() {
     let f = agents_fixture(&["codex"]);
     f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
-    f.run(&[]);
+    let answer = occupied(&f, OverrideDecision::Overwrite);
     fs::rename(&foreign, f.at(".agents/skills/alpha-aside")).unwrap();
 
-    let retry = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
+    let retry = f.run(&[answer]);
 
     assert!(matches!(only_move(&retry).status, RedeployStatus::Moved));
     assert!(!only_move(&retry).overwritten, "{retry:#?}");
@@ -1038,7 +1058,7 @@ fn an_overwrite_for_a_row_recreated_since_is_refused() {
     });
     f.store.upsert_skill_target(&recreated[0]).unwrap();
 
-    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
+    let report = f.run(&[occupied_answer(&asked, OverrideDecision::Overwrite)]);
 
     assert!(
         matches!(
@@ -1252,7 +1272,12 @@ fn a_disabled_skill_with_an_artifact_left_is_not_touched() {
 
     let report = f.run(&[]);
 
-    assert!(skipped!(&only_move(&report).status, RedeploySkip::Disabled));
+    // Not "re-recorded": the row still names the old place, and it is pending.
+    assert!(skipped!(
+        &only_move(&report).status,
+        RedeploySkip::DisableUnfinished
+    ));
+    assert_eq!(f.preview().global.moves, 1);
     assert!(present(&old));
     assert!(!present(&f.at(".agents/skills/alpha")));
     assert_eq!(f.row("codex").unwrap().status, SyncStatus::Error);
@@ -1333,7 +1358,7 @@ fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
     );
     fs::write(shared.join("local.txt"), "edited").unwrap();
     let amp = f.row("amp").unwrap();
-    let foreign = foreign_at(&f, ".kimi-code/skills/alpha");
+    foreign_at(&f, ".kimi-code/skills/alpha");
 
     let first = f.run(&[]);
 
@@ -1345,14 +1370,7 @@ fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
     ));
     assert!(first.edited_copies.is_empty(), "{first:#?}");
 
-    let retry = f.run(&[RedeployAnswer::Occupied {
-        project_id: None,
-        skill_id: "alpha".into(),
-        folder_key: "kimi_cli".into(),
-        row_ids: vec!["row-kimi_cli".into()],
-        path: foreign.to_string_lossy().into_owned(),
-        decision: OverrideDecision::Overwrite,
-    }]);
+    let retry = f.run(&[occupied_answer(&first, OverrideDecision::Overwrite)]);
 
     assert!(matches!(only_move(&retry).status, RedeployStatus::Moved));
     assert!(retry.edited_copies.is_empty(), "{retry:#?}");
@@ -1576,8 +1594,8 @@ fn per_harness_rows_on_one_folder_collapse_with_nothing_written() {
         true,
     );
     let preview = f.preview();
-    assert_eq!(preview.global.migration, 1);
-    assert_eq!(preview.global.correction, 0);
+    assert_eq!(preview.global.records, 1);
+    assert_eq!(preview.global.moves, 0);
 
     let report = f.run(&[]);
 
@@ -1868,7 +1886,7 @@ fn f14_a_new_folder_aliased_into_the_old_copy_is_refused() {
     assert_eq!(Path::new(&row.target_path), old);
     assert_eq!(row.status, SyncStatus::Synced);
     assert!(f.store.list_redeploy_journal().unwrap().is_empty());
-    assert_eq!(f.preview().global.correction, 1, "still pending");
+    assert_eq!(f.preview().global.moves, 1, "still pending");
 }
 
 /// Lays the Kilo nesting out after a crash left its journal entry: the new
@@ -1972,6 +1990,7 @@ fn f14_a_destination_holding_the_old_copy_is_refused_even_on_overwrite() {
         folder_key: "kilo_code".into(),
         row_ids: vec!["row-kilo_code".into()],
         path: holder.to_string_lossy().into_owned(),
+        identity: None,
         decision: OverrideDecision::Overwrite,
     }]);
 
@@ -2178,7 +2197,7 @@ fn without_an_exchange_the_only_deployment_is_never_replaced() {
     let row = f.row("deep_agents_code").unwrap();
     assert_eq!(row.status, SyncStatus::Synced);
     assert_eq!(row.mode, SyncMode::Symlink);
-    assert_eq!(f.preview().global.correction, 1, "still pending");
+    assert_eq!(f.preview().global.moves, 1, "still pending");
 }
 
 /// An Overwrite over a folder in the way is staged the same way: interrupted
@@ -2229,7 +2248,7 @@ fn xum_overwrite_interrupted(arm: fn()) -> (Fixture, PathBuf, PathBuf, RedeployA
     let f = fixture(&["mux"]);
     let old = f.copy_row("mux", ".mux/skills/alpha");
     let dest = foreign_at(&f, ".xum/skills/alpha");
-    let answer = xum_overwrite(&dest);
+    let answer = occupied(&f, OverrideDecision::Overwrite);
     arm();
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         redeploy_unlocked(
@@ -2325,7 +2344,7 @@ fn assert_overwrite_refused(f: &Fixture, report: &RedeployReport, old: &Path, de
     let row = f.row("mux").unwrap();
     assert_eq!(row.status, SyncStatus::Synced, "the old copy still serves");
     assert_eq!(Path::new(&row.target_path), old, "not switched");
-    assert_eq!(f.preview().global.correction, 1, "still pending");
+    assert_eq!(f.preview().global.moves, 1, "still pending");
 }
 
 /// Without an atomic exchange an Overwrite is refused before the folder in
@@ -2341,7 +2360,7 @@ fn an_overwrite_without_an_exchange_is_refused_and_touches_nothing() {
     test_seams::force_no_exchange();
     test_seams::crash_after_swap();
 
-    let report = f.run(&[xum_overwrite(&dest)]);
+    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
 
     assert_overwrite_refused(&f, &report, &old, &dest);
     assert_eq!(EntryId::of(&old).unwrap(), old_id);
@@ -2357,20 +2376,9 @@ fn windows_refuses_an_overwrite_for_want_of_an_exchange() {
     let old = f.copy_row("mux", ".mux/skills/alpha");
     let dest = foreign_at(&f, ".xum/skills/alpha");
 
-    let report = f.run(&[xum_overwrite(&dest)]);
+    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
 
     assert_overwrite_refused(&f, &report, &old, &dest);
-}
-
-fn xum_overwrite(dest: &Path) -> RedeployAnswer {
-    RedeployAnswer::Occupied {
-        project_id: None,
-        skill_id: "alpha".into(),
-        folder_key: "mux".into(),
-        row_ids: vec!["row-mux".into()],
-        path: dest.to_string_lossy().into_owned(),
-        decision: OverrideDecision::Overwrite,
-    }
 }
 
 /// A usable copy of the skill that is not the Library's (an older edit).
@@ -2395,7 +2403,7 @@ fn an_overwrite_with_no_old_copy_and_no_exchange_never_touches_the_only_copy() {
     test_seams::force_no_exchange();
     test_seams::crash_after_swap();
 
-    let report = f.run(&[xum_overwrite(&dest)]);
+    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
 
     assert!(
         refused_unsafe(&only_move(&report).status, &dest),
@@ -2408,7 +2416,7 @@ fn an_overwrite_with_no_old_copy_and_no_exchange_never_touches_the_only_copy() {
     let row = f.row("mux").unwrap();
     assert_eq!(row.status, SyncStatus::Error, "not synced anywhere (F14)");
     assert_eq!(Path::new(&row.target_path), old, "not switched");
-    assert_eq!(f.preview().global.correction, 1, "still pending");
+    assert_eq!(f.preview().global.moves, 1, "still pending");
 }
 
 /// Finding 7, the one interruption point a refusal leaves (after staging,
@@ -2430,7 +2438,7 @@ fn an_overwrite_with_no_old_copy_interrupted_before_the_swap_keeps_the_only_copy
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[xum_overwrite(&dest)],
+            &[occupied(&f, OverrideDecision::Overwrite)],
             NOW,
             |_| {},
         )
@@ -2477,7 +2485,7 @@ fn r5_pre_swap_missing_old_unusable_destination_keeps_recovery() {
     let old = f.copy_row("mux", ".mux/skills/alpha");
     fs::remove_dir_all(&old).unwrap();
     let dest = foreign_at(&f, ".xum/skills/alpha");
-    let answer = xum_overwrite(&dest);
+    let answer = occupied(&f, OverrideDecision::Overwrite);
     test_seams::crash_before_swap();
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         redeploy_unlocked(
@@ -2594,7 +2602,7 @@ fn f11_a_copy_reached_through_the_destination_is_refused_without_an_exchange() {
     test_seams::force_no_exchange();
     test_seams::crash_after_swap();
 
-    let report = f.run(&[xum_overwrite(&dest)]);
+    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
 
     assert_overwrite_refused(&f, &report, &old, &dest);
     assert_eq!((placement_of(&old), placement_of(&dest)), before);
@@ -2629,7 +2637,7 @@ fn f11_a_library_alias_through_the_destination_is_refused_without_an_exchange() 
     test_seams::force_no_exchange();
     test_seams::crash_after_swap();
 
-    let report = f.run(&[xum_overwrite(&dest)]);
+    let report = f.run(&[occupied(&f, OverrideDecision::Overwrite)]);
 
     assert_overwrite_refused(&f, &report, &old, &dest);
     assert_eq!((placement_of(&old), placement_of(&dest)), before);
@@ -2660,7 +2668,7 @@ fn f12_layout() -> (Fixture, PathBuf, PathBuf, RedeployAnswer) {
         fs::read_to_string(dest.join("SKILL.md")).unwrap(),
         "someone else's"
     );
-    let answer = xum_overwrite(&dest);
+    let answer = occupied(&f, OverrideDecision::Overwrite);
     (f, old, dest, answer)
 }
 
@@ -2874,8 +2882,8 @@ fn the_preview_counts_moves_and_names_their_harnesses() {
 
     let preview = f.preview();
 
-    assert_eq!(preview.global.correction, 2);
-    assert_eq!(preview.global.migration, 0);
+    assert_eq!(preview.global.moves, 2);
+    assert_eq!(preview.global.records, 0);
     assert_eq!(preview.journal, 0);
     assert_eq!(preview.harnesses, vec!["codex", "kilo_code"]);
 }
@@ -2947,7 +2955,7 @@ fn the_global_batch_leaves_a_pending_move_to_the_redeploy() {
     );
     assert!(!present(&f.at(".agents/skills/alpha")), "nothing written");
     assert_eq!(Path::new(&f.row("codex").unwrap().target_path), old);
-    assert_eq!(f.preview().global.correction, 1, "still the redeploy's");
+    assert_eq!(f.preview().global.moves, 1, "still the redeploy's");
 }
 
 /// An edited copy awaiting its answer is asked again by the next run, not

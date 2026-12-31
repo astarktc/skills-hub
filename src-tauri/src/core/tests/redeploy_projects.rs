@@ -13,16 +13,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::tests::{copy_of, fixture, only_move, present, Fixture, NOW};
+#[cfg(unix)]
+use super::tests::link;
+use super::tests::{copy_of, fixture, occupied_answer, only_move, present, Fixture, NOW};
 use crate::core::content_identity::{self, Source};
-use crate::core::errors::CommandError;
+use crate::core::errors::{CommandError, DestinationRefusal};
 use crate::core::global_sync::OverrideDecision;
 use crate::core::placement::PlacementSettings;
 use crate::core::project_sync::{ProjectSkipReason, ProjectSkipped};
 use crate::core::redeploy::{
-    finish_journal, redeploy_unlocked, take_finished_journal, test_seams, EditedCopyDecision,
-    JournalStatus, RedeployAnswer, RedeployCause, RedeployCounts, RedeployKept, RedeployLeftReason,
-    RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus, RekeyedHarness,
+    finish_journal, pending_places, redeploy_unlocked, take_finished_journal, test_seams,
+    EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployCounts, RedeployKept,
+    RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus,
+    RekeyedHarness,
 };
 use crate::core::skill_store::{
     ProjectRecord, ProjectSkillAssignmentRecord, ProjectToolRecord, SkillTargetRecord,
@@ -152,8 +155,8 @@ fn a_project_deployment_moves_with_the_global_ones() {
     let global = f.copy_row("kilo_code", ".kilocode/skills/alpha");
     let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/before-the-rename");
     let once = RedeployCounts {
-        correction: 1,
-        migration: 0,
+        moves: 1,
+        records: 0,
     };
     let preview = f.preview();
     assert_eq!((&preview.global, &preview.projects), (&once, &once));
@@ -240,10 +243,7 @@ fn a_project_deployment_moves_whether_or_not_its_harness_is_detected() {
         false,
     );
     let preview = f.preview();
-    assert_eq!(
-        (preview.global.correction, preview.projects.correction),
-        (0, 2)
-    );
+    assert_eq!((preview.global.moves, preview.projects.moves), (0, 2));
 
     let report = f.run(&[]);
 
@@ -396,16 +396,59 @@ fn a_harness_entry_follows_its_last_row() {
     assert_eq!(
         preview.projects,
         RedeployCounts {
-            correction: 0,
-            migration: 1
+            moves: 0,
+            records: 0
         }
     );
+    assert_eq!(preview.harness_entries, 1);
     assert_eq!(preview.harnesses, vec!["goose"]);
     let report = f.run(&[]);
     assert!(report.moves.is_empty());
     assert_eq!(report.rekeyed.len(), 1);
     assert_eq!(tools(&f, "p1"), vec!["agents_skills"]);
     assert_eq!(f.preview(), RedeployPreview::default());
+}
+
+/// A project configured for a harness that is no entry of the catalog any more
+/// says so, and that harness can be dropped under its own key before anything
+/// moved: its Deployment is removed where it is, and nothing of another's.
+#[test]
+fn a_harness_awaiting_its_rekey_can_be_dropped_under_its_own_key() {
+    for (key, dir) in [
+        ("goose", ".goose/skills/alpha"),
+        ("moltbot", ".moltbot/skills/alpha"),
+    ] {
+        let f = fixture(&[]);
+        project(&f, "p1");
+        add_tools(&f, "p1", &[key, "claude_code"]);
+        let old = deployed(&f, "p1", key, dir);
+        let kept = deployed(&f, "p1", "claude_code", ".claude/skills/alpha");
+        let awaiting: Vec<_> = crate::core::project_ops::project_tool_dtos(&f.store, "p1")
+            .unwrap()
+            .into_iter()
+            .map(|tool| (tool.tool, tool.awaits_rekey))
+            .collect();
+        assert_eq!(
+            awaiting.iter().filter(|(_, awaits)| *awaits).count(),
+            1,
+            "{awaiting:?}"
+        );
+        assert!(awaiting.contains(&(key.to_string(), true)));
+
+        crate::core::project_ops::configure_project_tools(
+            &f.store,
+            &f.central_dir(),
+            "p1",
+            &["claude_code".to_string()],
+            None,
+        )
+        .unwrap();
+
+        assert!(!present(&old), "{key}");
+        assert!(present(&kept));
+        assert_eq!(tools(&f, "p1"), vec!["claude_code"]);
+        assert_eq!(f.preview(), RedeployPreview::default(), "{key}");
+    }
 }
 
 /// Everything stored for Clawdbot and MoltBot becomes OpenClaw's (Q6), in both
@@ -471,38 +514,123 @@ fn retired_keys_become_openclaw_in_both_scopes() {
     assert!(f.run(&[]).rekeyed.is_empty());
 }
 
-/// With only the old install on the machine (`~/.clawdbot`), its **global**
-/// Deployments still serve it: OpenClaw is not detected, and they stay. A
-/// project's do not ask what is installed: they become OpenClaw's and move to
-/// its project folder.
+/// With only the old install on the machine, everything stored for it waits, in
+/// both scopes: OpenClaw is not detected, only the old install can be reading
+/// those folders, and it knows nothing of OpenClaw's. Nothing is offered, moved
+/// or re-keyed, and nothing of it reads as pending.
 #[test]
-fn a_retired_harness_installed_alone_keeps_only_its_global_deployments() {
+fn a_retired_harness_waits_until_its_successor_is_detected() {
+    for (key, dir) in [("clawdbot", ".clawdbot"), ("moltbot", ".moltbot")] {
+        let f = fixture(&[]);
+        project(&f, "p1");
+        add_tools(&f, "p1", &[key]);
+        // Configured, with nothing deployed under the key.
+        project(&f, "p2");
+        add_tools(&f, "p2", &[key]);
+        let selection = format!(r#"["{key}","claude_code"]"#);
+        crate::core::settings::overwrite_folder_selection(&f.store, &selection);
+        fs::create_dir_all(f.at(dir).join("state")).unwrap();
+        let global = f.copy_row(key, &format!("{dir}/skills/alpha"));
+        let in_project = deployed(&f, "p1", key, &format!("{dir}/skills/alpha"));
+        let before = rows(&f, "p1");
+
+        assert_eq!(f.preview(), RedeployPreview::default(), "{key}");
+        assert!(pending_places(&f.store, &f.roots, "p1").unwrap().is_empty());
+        let report = f.run(&[]);
+
+        assert!(
+            report.moves.is_empty() && report.rekeyed.is_empty(),
+            "{key}"
+        );
+        assert!(present(&global) && present(&in_project), "{key}");
+        assert_eq!(f.rows()[0].tool, key);
+        assert_eq!(rows(&f, "p1"), before);
+        assert_eq!(
+            (tools(&f, "p1"), tools(&f, "p2")),
+            (vec![key.into()], vec![key.into()])
+        );
+
+        // Its successor arrives: all of it is offered and moves.
+        f.install("openclaw");
+        let preview = f.preview();
+        assert_eq!((preview.global.moves, preview.projects.moves), (1, 1));
+        assert_eq!(preview.harness_entries, 2, "the selection's and p2's");
+        let report = f.run(&[]);
+        assert_eq!(report.moves.len(), 2, "{key}: {report:#?}");
+        assert!(!present(&global) && !present(&in_project), "{key}");
+        assert_eq!(tools(&f, "p1"), vec!["openclaw"]);
+        assert_eq!(tools(&f, "p2"), vec!["openclaw"]);
+        assert_eq!(f.preview(), RedeployPreview::default());
+    }
+}
+
+/// The preview tells moves from records, and the project view what waits: a live
+/// Deployment out of place moves; a switched-off one, or rows collapsing where
+/// they are, only change a record.
+#[test]
+fn the_preview_tells_a_move_from_a_record() {
     let f = fixture(&[]);
     let root = project(&f, "p1");
-    add_tools(&f, "p1", &["clawdbot"]);
-    fs::create_dir_all(f.at(".clawdbot/state")).unwrap();
-    let global = f.copy_row("clawdbot", ".clawdbot/skills/alpha");
-    let in_project = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+    seed(
+        &f,
+        "p1",
+        "mux",
+        ".mux/skills/alpha",
+        SyncStatus::Disabled,
+        false,
+    );
+    deployed(&f, "p1", "trae_cn", ".trae/skills/alpha");
+
+    assert_eq!(
+        f.preview().projects,
+        RedeployCounts {
+            moves: 1,
+            records: 2
+        }
+    );
+    let pending = pending_places(&f.store, &f.roots, "p1").unwrap();
+    assert_eq!(
+        pending.into_iter().collect::<Vec<_>>(),
+        vec![(
+            ("alpha".to_string(), "kilo_code".to_string()),
+            old.to_string_lossy().into_owned()
+        )]
+    );
+
+    f.run(&[]);
+    assert!(pending_places(&f.store, &f.roots, "p1").unwrap().is_empty());
+    assert!(under(&root, ".kilo/skills/alpha").is_dir());
+}
+
+/// A project Deployment whose skill-wide Disable left its artifact is not
+/// re-recorded: its row keeps the place the artifact is at, and it stays pending.
+#[test]
+fn a_project_row_whose_disable_did_not_finish_is_not_re_recorded() {
+    let f = fixture(&[]);
+    project(&f, "p1");
+    let old = seed(
+        &f,
+        "p1",
+        "kilo_code",
+        ".kilocode/skills/alpha",
+        SyncStatus::Error,
+        true,
+    );
+    copy_of(&f.central, &old);
+    f.store.set_skill_disabled_at("alpha", Some(1)).unwrap();
+    let before = rows(&f, "p1");
 
     let report = f.run(&[]);
 
-    assert_eq!(only_move(&report).project_id.as_deref(), Some("p1"));
-    assert!(present(&global));
-    assert_eq!(f.rows()[0].tool, "clawdbot");
-    assert!(!present(&in_project));
-    let new = under(&root, "skills/alpha");
-    assert!(new.join("SKILL.md").is_file());
-    assert_eq!(
-        rows(&f, "p1"),
-        vec![(
-            "p1-clawdbot".into(),
-            "openclaw".into(),
-            new,
-            SyncStatus::Synced
-        )]
-    );
-    assert_eq!(tools(&f, "p1"), vec!["openclaw"]);
-    assert_eq!(f.preview(), RedeployPreview::default());
+    assert!(matches!(
+        only_move(&report).status,
+        RedeployStatus::Skipped {
+            reason: RedeploySkip::DisableUnfinished
+        }
+    ));
+    assert!(present(&old));
+    assert_eq!(rows(&f, "p1"), before);
 }
 
 /// Trae and Trae CN's rows record one link in the folder they share. The run
@@ -575,7 +703,7 @@ fn a_missing_project_folder_is_skipped_once_and_moves_when_it_is_back() {
     let before = (rows(&f, "gone"), f.store.list_redeploy_journal().unwrap());
 
     let preview = f.preview();
-    assert_eq!((preview.projects.correction, preview.journal), (1, 0));
+    assert_eq!((preview.projects.moves, preview.journal), (1, 0));
     assert!(
         finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
             .unwrap()
@@ -644,22 +772,6 @@ fn a_project_folder_that_vanishes_mid_move_is_never_recreated() {
 // The ask
 // ---------------------------------------------------------------------------
 
-fn occupied(
-    project_id: Option<&str>,
-    row_ids: &[&str],
-    path: &Path,
-    decision: OverrideDecision,
-) -> RedeployAnswer {
-    RedeployAnswer::Occupied {
-        project_id: project_id.map(str::to_string),
-        skill_id: "alpha".into(),
-        folder_key: "kilo_code".into(),
-        row_ids: row_ids.iter().map(|id| id.to_string()).collect(),
-        path: path.to_string_lossy().into_owned(),
-        decision,
-    }
-}
-
 /// A folder in a project move's way is asked about. An answer is about exactly
 /// one move: one naming another scope, a row recreated since, or another place
 /// is refused with nothing touched. Keep means what it means in the redeploy,
@@ -674,7 +786,6 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
     let new = under(&root, ".kilo/skills/alpha");
     foreign_at(&new);
     let before = rows(&f, "p1");
-    let ids = ["p1-kilo_code"];
 
     let asked = f.run(&[]);
     assert!(
@@ -687,20 +798,36 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
     );
 
     use OverrideDecision::{Keep, Overwrite};
+    type Change<'a> = &'a dyn Fn(&mut Option<String>, &mut Vec<String>, &mut String);
+    let named = |change: Change<'_>| {
+        let mut answer = occupied_answer(&asked, Overwrite);
+        let RedeployAnswer::Occupied {
+            project_id,
+            row_ids,
+            path,
+            ..
+        } = &mut answer
+        else {
+            unreachable!()
+        };
+        change(project_id, row_ids, path);
+        answer
+    };
     let elsewhere = under(&root, ".kilo/skills/beta");
+    let elsewhere = elsewhere.to_string_lossy();
     for (case, stale) in [
-        ("another scope", occupied(None, &ids, &new, Overwrite)),
+        ("another scope", named(&|project, _, _| *project = None)),
         (
             "another project",
-            occupied(Some("p2"), &ids, &new, Overwrite),
+            named(&|project, _, _| *project = Some("p2".into())),
         ),
         (
             "a row recreated since",
-            occupied(Some("p1"), &["p1-was"], &new, Overwrite),
+            named(&|_, rows, _| *rows = vec!["p1-was".into()]),
         ),
         (
             "another place",
-            occupied(Some("p1"), &ids, &elsewhere, Overwrite),
+            named(&|_, _, path| *path = elsewhere.clone().into_owned()),
         ),
     ] {
         let report = f.run(&[stale]);
@@ -716,7 +843,7 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
         assert_eq!(rows(&f, "p1"), before, "{case}");
     }
 
-    let kept = f.run(&[occupied(Some("p1"), &ids, &new, Keep)]);
+    let kept = f.run(&[occupied_answer(&asked, Keep)]);
     assert!(matches!(
         only_move(&kept).status,
         RedeployStatus::Kept {
@@ -725,9 +852,9 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
     ));
     assert!(is_foreign(&new) && present(&old));
     assert_eq!(rows(&f, "p1"), before, "not disabled");
-    assert_eq!(f.preview().projects.correction, 1, "still pending");
+    assert_eq!(f.preview().projects.moves, 1, "still pending");
 
-    let moved = f.run(&[occupied(Some("p1"), &ids, &new, Overwrite)]);
+    let moved = f.run(&[occupied_answer(&asked, Overwrite)]);
     assert!(matches!(only_move(&moved).status, RedeployStatus::Moved));
     assert!(only_move(&moved).overwritten);
     assert!(new.join("a.txt").is_file() && !present(&old));
@@ -736,6 +863,148 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
         .map(|entry| entry.unwrap().file_name())
         .collect();
     assert_eq!(left, vec!["alpha"], "no staged leftover in the project");
+}
+
+/// A4: an Overwrite is about the folder its ask showed. In both scopes, one
+/// put there while the ask was open, or the same one with other contents, is
+/// untouched: the answer is refused and what is there now is asked about, with
+/// a token of its own that then works.
+#[cfg(unix)]
+#[test]
+fn an_overwrite_never_reaches_what_its_ask_did_not_show() {
+    for in_project in [true, false] {
+        for swapped in [true, false] {
+            let case = format!("project {in_project}, swapped {swapped}");
+            let f = fixture(&["kilo_code"]);
+            let (old, new) = if in_project {
+                let root = project(&f, "p1");
+                (
+                    deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha"),
+                    under(&root, ".kilo/skills/alpha"),
+                )
+            } else {
+                (
+                    f.copy_row("kilo_code", ".kilocode/skills/alpha"),
+                    f.at(".kilo/skills/alpha"),
+                )
+            };
+            foreign_at(&new);
+            let asked = f.run(&[]);
+            if swapped {
+                fs::rename(&new, f.home().with_file_name("aside")).unwrap();
+                fs::create_dir_all(&new).unwrap();
+            }
+            fs::write(new.join("notes.txt"), "never shown").unwrap();
+
+            let report = f.run(&[occupied_answer(&asked, OverrideDecision::Overwrite)]);
+
+            assert_eq!(
+                fs::read_to_string(new.join("notes.txt")).ok().as_deref(),
+                Some("never shown"),
+                "{case}: {report:#?}"
+            );
+            assert!(present(&old), "{case}");
+            assert_eq!(report.refused_answers.len(), 1, "{case}");
+            assert_eq!(
+                report.refused_answers[0].project_id.is_some(),
+                in_project,
+                "{case}"
+            );
+            assert!(f.store.list_redeploy_journal().unwrap().is_empty());
+
+            let answered = f.run(&[occupied_answer(&report, OverrideDecision::Overwrite)]);
+            assert!(only_move(&answered).overwritten, "{case}: {answered:#?}");
+            assert!(new.join("a.txt").is_file() && !new.join("notes.txt").exists());
+        }
+    }
+}
+
+/// A4: only the token issued for this very question admits an Overwrite. Any
+/// other is refused with nothing touched, and the question is asked again.
+#[cfg(unix)]
+#[test]
+fn an_overwrite_needs_the_token_of_its_own_question() {
+    let f = fixture(&["kilo_code"]);
+    let (one, two) = (project(&f, "p1"), project(&f, "p2"));
+    for (id, root) in [("p1", &one), ("p2", &two)] {
+        deployed(&f, id, "kilo_code", ".kilocode/skills/alpha");
+        foreign_at(&under(root, ".kilo/skills/alpha"));
+    }
+    let asked = f.run(&[]);
+    let token = |id: &str| {
+        asked
+            .moves
+            .iter()
+            .find(|moved| moved.project_id.as_deref() == Some(id))
+            .unwrap()
+            .identity
+            .clone()
+    };
+    assert!(token("p1").is_some() && token("p1") != token("p2"));
+    let new = under(&one, ".kilo/skills/alpha");
+    for (case, identity) in [
+        ("no token", None),
+        ("one never issued", Some("never-issued".to_string())),
+        ("another question's", token("p2")),
+    ] {
+        let report = f.run(&[RedeployAnswer::Occupied {
+            project_id: Some("p1".into()),
+            skill_id: "alpha".into(),
+            folder_key: "kilo_code".into(),
+            row_ids: vec!["p1-kilo_code".into()],
+            path: new.to_string_lossy().into_owned(),
+            identity,
+            decision: OverrideDecision::Overwrite,
+        }]);
+
+        assert_eq!(report.refused_answers.len(), 1, "{case}: {report:#?}");
+        assert!(is_foreign(&new), "{case}");
+        assert!(
+            report.moves.iter().all(|moved| moved.identity.is_some()),
+            "{case}: both asked again"
+        );
+    }
+}
+
+/// A4, recovery: an answered replacement cut right after its swap left the
+/// folder it replaced at the staged name. The launch check removes it only
+/// while it is what was shown: written to since, it stays and is reported.
+#[cfg(unix)]
+#[test]
+fn a_set_aside_folder_changed_since_it_was_shown_is_not_removed() {
+    for changed in [false, true] {
+        let f = fixture(&["kilo_code"]);
+        let root = project(&f, "p1");
+        deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+        let new = under(&root, ".kilo/skills/alpha");
+        foreign_at(&new);
+        let answer = occupied_answer(&f.run(&[]), OverrideDecision::Overwrite);
+        interrupt_with(&f, test_seams::crash_after_swap, &[answer]);
+        assert!(new.join("a.txt").is_file(), "swapped");
+        let aside = fs::read_dir(new.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| *path != new)
+            .expect("set aside");
+        if changed {
+            fs::write(aside.join("notes.txt"), "written since").unwrap();
+        }
+
+        let report = finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
+            .unwrap()
+            .expect("settled");
+
+        assert_eq!(present(&aside), changed, "{report:#?}");
+        let left: Vec<_> = report.left_behind.iter().map(|left| left.reason).collect();
+        assert_eq!(
+            left,
+            if changed {
+                vec![RedeployLeftReason::Replaced]
+            } else {
+                vec![]
+            }
+        );
+    }
 }
 
 /// An edited project copy never holds the move and is asked about, answered
@@ -881,6 +1150,10 @@ fn an_old_copy_both_scopes_leave_is_removed_by_the_last_of_them() {
 }
 
 fn interrupt(f: &Fixture, arm: fn()) {
+    interrupt_with(f, arm, &[]);
+}
+
+fn interrupt_with(f: &Fixture, arm: fn(), answers: &[RedeployAnswer]) {
     arm();
     let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         redeploy_unlocked(
@@ -888,7 +1161,7 @@ fn interrupt(f: &Fixture, arm: fn()) {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[],
+            answers,
             NOW,
             |_| {},
         )
@@ -932,33 +1205,41 @@ fn an_interrupted_project_move_is_finished_at_startup() {
     }
 }
 
-/// An entry acts only while its row and both identities still match: another
-/// folder at the old place is left alone, and a new place that no longer serves
-/// the skill keeps the old copy, which may be all that does.
+/// An entry removes only the old entry it journaled, and only while the new
+/// place serves the skill. Another folder at the old path is left, though it
+/// holds the very same skill; a new place taken by something else keeps the old
+/// copy, which may be all that serves. The new place is judged by what it holds,
+/// not by its identity: an identical copy put there since still serves.
 #[test]
-fn a_project_entry_that_no_longer_matches_touches_nothing() {
-    for lost in ["old", "new"] {
+fn a_project_entry_removes_only_what_it_journaled_while_the_new_place_serves() {
+    let old_rel = ".kilocode/skills/alpha";
+    let new_rel = ".kilo/skills/alpha";
+    for (changed, with_the_skill, expected, owed) in [
+        (old_rel, true, JournalStatus::LeftBehind, 0),
+        (old_rel, false, JournalStatus::LeftBehind, 0),
+        (new_rel, false, JournalStatus::Unfinished, 1),
+        (new_rel, true, JournalStatus::Finished, 0),
+    ] {
+        let case = format!("{changed}, the skill's content {with_the_skill}");
         let f = fixture(&["kilo_code"]);
         let root = project(&f, "p1");
-        let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+        let old = deployed(&f, "p1", "kilo_code", old_rel);
         interrupt(&f, test_seams::crash_after_switch);
-        let changed = match lost {
-            "old" => old.clone(),
-            _ => under(&root, ".kilo/skills/alpha"),
-        };
+        let changed = under(&root, changed);
         fs::rename(&changed, changed.with_file_name("aside")).unwrap();
-        foreign_at(&changed);
+        if with_the_skill {
+            copy_of(&f.central, &changed);
+        } else {
+            foreign_at(&changed);
+        }
 
         let report = finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
             .unwrap()
             .expect("settled");
 
-        assert!(present(&old) && is_foreign(&changed), "{lost}");
-        let (status, owed) = match lost {
-            "old" => (JournalStatus::LeftBehind, 0),
-            _ => (JournalStatus::Unfinished, 1),
-        };
-        assert_eq!(report.journal[0].status, status, "{lost}");
+        assert_eq!(report.journal[0].status, expected, "{case}");
+        assert_eq!(present(&old), expected != JournalStatus::Finished, "{case}");
+        assert!(present(&changed) || changed == old, "{case}");
         assert_eq!(f.store.list_redeploy_journal().unwrap().len(), owed);
     }
 }
@@ -1011,4 +1292,219 @@ fn a_report_recorded_by_an_earlier_version_is_still_handed_out() {
 
     assert_eq!(report.journal[0].project_id, None);
     assert!(report.skipped_projects.is_empty() && report.rekeyed.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Review round 1: what a move may never take away
+// ---------------------------------------------------------------------------
+
+/// A live link of ours at `rel`, recorded by the row of `tool`.
+#[cfg(unix)]
+fn linked(f: &Fixture, id: &str, tool: &str, rel: &str) -> PathBuf {
+    let place = seed(f, id, tool, rel, SyncStatus::Synced, true);
+    link(&f.central, &place);
+    rusqlite::Connection::open(f.store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE project_skill_assignments SET mode = 'symlink', content_hash = NULL
+             WHERE id = ?1",
+            [format!("{id}-{tool}")],
+        )
+        .unwrap();
+    place
+}
+
+/// A1: the operator made the new place a link to the old Deployment. It
+/// resolves to the Library, so it is adopted, but only through the old link:
+/// removing that would leave the skill nowhere. In both scopes, settled in the
+/// run or by the launch check after a crash, the old link stays and is
+/// reported, and the skill is readable where the harness looks.
+#[cfg(unix)]
+#[test]
+fn a_new_place_reached_through_the_old_link_keeps_it() {
+    for in_project in [true, false] {
+        for crash in [false, true] {
+            let f = fixture(&["kilo_code"]);
+            let (old, new) = if in_project {
+                let root = project(&f, "p1");
+                (
+                    linked(&f, "p1", "kilo_code", ".kilocode/skills/alpha"),
+                    under(&root, ".kilo/skills/alpha"),
+                )
+            } else {
+                (
+                    f.link_row("kilo_code", ".kilocode/skills/alpha"),
+                    f.at(".kilo/skills/alpha"),
+                )
+            };
+            // Through a folder link too: every hop counts, not only the leaf.
+            let hop = f.home().with_file_name("hop");
+            link(old.parent().unwrap(), &hop);
+            link(&hop.join("alpha"), &new);
+
+            let report = if crash {
+                interrupt(&f, test_seams::crash_after_switch);
+                finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
+                    .unwrap()
+                    .expect("settled")
+            } else {
+                f.run(&[])
+            };
+
+            let case = format!("project {in_project}, crash {crash}");
+            assert!(new.join("SKILL.md").is_file(), "{case}: still served");
+            assert!(present(&old), "{case}: the hop stays");
+            let left: Vec<_> = report
+                .left_behind
+                .iter()
+                .map(|left| (left.reason, PathBuf::from(&left.path)))
+                .collect();
+            assert_eq!(
+                left,
+                vec![(RedeployLeftReason::HoldsDeployment, old)],
+                "{case}"
+            );
+        }
+    }
+}
+
+/// A1, another row's Deployment: Xum's link in this project resolves through
+/// the old Kilo link. Kilo moves; the link stays for the one that needs it.
+#[cfg(unix)]
+#[test]
+fn an_old_link_another_deployment_resolves_through_is_kept() {
+    let f = fixture(&[]);
+    let root = project(&f, "p1");
+    let old = linked(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+    let xum = seed(
+        &f,
+        "p1",
+        "mux",
+        ".xum/skills/alpha",
+        SyncStatus::Synced,
+        true,
+    );
+    link(&old, &xum);
+
+    let report = f.run(&[]);
+
+    assert!(under(&root, ".kilo/skills/alpha/SKILL.md").is_file());
+    assert!(xum.join("SKILL.md").is_file(), "{report:#?}");
+    assert_eq!(
+        report.left_behind[0].reason,
+        RedeployLeftReason::HoldsDeployment
+    );
+}
+
+fn set_local_source(f: &Fixture, source: &Path) {
+    let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+    skill.source_type = "local".into();
+    skill.source_ref = Some(source.to_string_lossy().into_owned());
+    f.store.upsert_skill(&skill).unwrap();
+}
+
+/// A2: the project is a skills repository and `skills/alpha` in it is the
+/// folder the skill was added from. It is byte-identical to the Library copy,
+/// and it is the operator's: adopted, it would be ours to delete. The move is
+/// refused with the old Deployment in place, and a later Delete leaves the
+/// source alone. So is a folder at the new place that contains a source, or
+/// lies inside one.
+#[test]
+fn a_local_source_at_the_new_place_is_never_adopted() {
+    for source in ["skills/alpha", "skills/alpha/nested", "skills"] {
+        let f = fixture(&["openclaw"]);
+        let root = project(&f, "p1");
+        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+        let new = under(&root, "skills/alpha");
+        copy_of(&f.central, &new);
+        fs::create_dir_all(under(&root, source)).unwrap();
+        set_local_source(&f, &under(&root, source));
+        let before = rows(&f, "p1");
+
+        let report = f.run(&[]);
+
+        assert!(
+            matches!(
+                &only_move(&report).status,
+                RedeployStatus::Failed {
+                    error: CommandError::DestinationRefused {
+                        reason: DestinationRefusal::LocalSource,
+                        ..
+                    }
+                }
+            ),
+            "{source}: {report:#?}"
+        );
+        assert!(present(&old), "{source}");
+        assert_eq!(rows(&f, "p1"), before, "{source}: nothing recorded");
+        assert_eq!(f.preview().projects.moves, 1, "{source}: pending");
+
+        crate::core::artifact_removal::remove_skill(&f.store, &f.central_dir(), &f.roots, "alpha")
+            .unwrap();
+        assert!(new.join("SKILL.md").is_file(), "{source}: the operator's");
+        assert!(!present(&old), "{source}: ours");
+    }
+}
+
+/// The removal half: an old place recorded as ours that is the folder the
+/// skill was added from is left, whatever the evidence says.
+#[test]
+fn an_old_place_that_is_a_local_source_is_never_removed() {
+    let f = fixture(&[]);
+    let root = project(&f, "p1");
+    let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+    set_local_source(&f, &old);
+
+    let report = f.run(&[]);
+
+    assert!(old.join("SKILL.md").is_file(), "{report:#?}");
+    assert!(under(&root, ".kilo/skills/alpha/SKILL.md").is_file());
+    assert_eq!(report.left_behind[0].reason, RedeployLeftReason::NotOurs);
+}
+
+/// A3: project `a`'s `.agents` is a link to project `b`'s, where `b`'s own
+/// Deployment, edited since, stands. Replacing it would take `b`'s: refused
+/// before anything is asked or touched, by whichever path or link it is
+/// reached.
+#[cfg(unix)]
+#[test]
+fn a_live_deployment_another_row_records_is_never_replaced() {
+    let f = fixture(&[]);
+    let (a, b) = (project(&f, "a"), project(&f, "b"));
+    deployed(&f, "a", "goose", ".goose/skills/alpha");
+    let theirs = deployed(&f, "b", "agents_skills", ".agents/skills/alpha");
+    fs::write(theirs.join("local.txt"), "b's edit").unwrap();
+    link(&under(&b, ".agents"), &under(&a, ".agents"));
+    let before = (rows(&f, "a"), rows(&f, "b"));
+
+    let new = under(&a, ".agents/skills/alpha");
+    let report = f.run(&[RedeployAnswer::Occupied {
+        project_id: Some("a".into()),
+        skill_id: "alpha".into(),
+        folder_key: "agents_skills".into(),
+        row_ids: vec!["a-goose".into()],
+        path: new.to_string_lossy().into_owned(),
+        identity: None,
+        decision: OverrideDecision::Overwrite,
+    }]);
+
+    assert_eq!(
+        fs::read_to_string(theirs.join("local.txt")).ok().as_deref(),
+        Some("b's edit"),
+        "{report:#?}"
+    );
+    assert_eq!((rows(&f, "a"), rows(&f, "b")), before);
+    assert!(
+        matches!(
+            &only_move(&report).status,
+            RedeployStatus::Failed {
+                error: CommandError::DestinationRefused {
+                    reason: DestinationRefusal::UsedByDeployment,
+                    ..
+                }
+            }
+        ),
+        "{report:#?}"
+    );
+    assert_eq!(f.preview().projects.moves, 1, "still pending");
 }

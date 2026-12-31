@@ -26,8 +26,7 @@ pub struct OnboardingVariant {
     pub path: PathBuf,
     /// The copy is in a folder `tool` was deployed to before a correction
     /// (`ToolAdapter::former_skills_dirs`), not the one it is now: a deploy
-    /// never lands on this copy, so taking it over means removing it once the
-    /// skill is deployed where the harness reads.
+    /// never lands on this copy, and an import leaves it there.
     pub former_dir: bool,
     pub fingerprint: Option<String>,
     pub is_link: bool,
@@ -202,21 +201,24 @@ fn build_onboarding_plan_in_home(
     let mut seen: HashSet<EntryId> = HashSet::new();
     for (adapter, dir, former_dir) in current.chain(former) {
         let scan = scan_tool_dir(adapter, &dir)?;
-        let mut unseen = |path: &Path| {
-            let id = EntryId::of(path).ok().flatten();
-            let known = id.is_some_and(|id| seen.contains(&id));
-            seen.extend(id);
-            !(former_dir && known)
+        // Each entry's identity is read once, for both questions.
+        let mut lists = |path: &Path| {
+            let id = EntryId::of(path);
+            let new = match &id {
+                Ok(Some(id)) => seen.insert(*id) || !former_dir,
+                _ => true,
+            };
+            new && ours.admits(path, &id)
         };
         // The same exclusions for both: a path the app owns is never
         // reported, valid or not.
         for skill in scan.skills {
-            if unseen(&skill.path) && !ours.includes(&skill.path) {
+            if lists(&skill.path) {
                 all_detected.push((skill, former_dir));
             }
         }
         for dir in scan.invalid {
-            if unseen(&dir.entry.path) && !ours.includes(&dir.entry.path) {
+            if lists(&dir.entry.path) {
                 invalid.push(OnboardingInvalidEntry {
                     tool: dir.entry.tool.as_key().to_string(),
                     name: dir.entry.name,
@@ -282,18 +284,18 @@ fn build_onboarding_plan_in_home(
 /// What the scan leaves out because the app put it there: the Library, and
 /// every link into it, by **physical identity** (where an entry resolves,
 /// never how its path or its link text is spelled); and every place a
-/// Deployment of either scope is recorded at, whichever key its row carries —
-/// one the redeploy has not moved out of a former dir included. A recorded
-/// place stays out even when something else occupies it now: that folder is the
-/// overwrite ask's question, not an original to import. A row that never
-/// materialised (a pair marker, a "Keep existing" decline) records nothing, so
-/// a folder there is listed.
+/// Deployment of either scope is recorded at ([`Recorded`]), whichever key its
+/// row carries — one the redeploy has not moved out of a former dir included. A
+/// recorded place stays out even when something else occupies it now: that
+/// folder is the overwrite ask's question, not an original to import. A row that
+/// never materialised (a pair marker, a "Keep existing" decline) records
+/// nothing, so a folder there is listed.
 #[derive(Debug, Default)]
 struct Ours {
     /// The configured Library folder and every recorded copy (one a split
     /// library keeps elsewhere).
     library: Vec<Place>,
-    recorded: HashSet<EntryId>,
+    recorded: Recorded,
 }
 
 impl Ours {
@@ -308,25 +310,75 @@ impl Ours {
                 .filter(|copy| copy.is_absolute())
                 .map(|copy| Place::of(copy))
                 .collect::<Result<_>>()?,
-            recorded: recorded_target_paths(store, roots)?
-                .iter()
-                .filter_map(|path| EntryId::of(path).ok().flatten())
-                .collect(),
+            recorded: Recorded::from_readings(
+                recorded_target_paths(store, roots)?
+                    .into_iter()
+                    .map(|path| (EntryId::of(&path), path)),
+            ),
         })
     }
 
-    /// Whether the entry at `path` is ours. One whose place cannot be read is
-    /// taken as ours: it could not be compared, taken over or removed either.
-    fn includes(&self, path: &Path) -> bool {
-        match (EntryId::of(path), Place::of(path)) {
-            (Ok(Some(id)), Ok(place)) => {
-                self.recorded.contains(&id) || self.library.iter().any(|copy| place.within(copy))
-            }
-            _ => {
-                log::warn!("[onboarding] cannot place {:?}; not listed", path);
-                true
-            }
+    /// Whether the entry at `path`, whose identity read `id`, may be listed.
+    fn admits(&self, path: &Path, id: &std::io::Result<Option<EntryId>>) -> bool {
+        let in_library = Place::of(path)
+            .ok()
+            .map(|place| self.library.iter().any(|copy| place.within(copy)));
+        let admitted = self.recorded.admits(path, id, in_library);
+        if id.is_err() || in_library.is_none() {
+            log::warn!("[onboarding] cannot place {path:?}; not listed");
         }
+        admitted
+    }
+}
+
+/// Every place a Deployment is recorded at, as reading each once answered.
+#[derive(Debug, Default)]
+struct Recorded {
+    paths: HashSet<PathBuf>,
+    ids: HashSet<EntryId>,
+    /// The names of those that could not be read: what they are is unknown.
+    unread: HashSet<std::ffi::OsString>,
+}
+
+impl Recorded {
+    fn from_readings(
+        readings: impl IntoIterator<Item = (std::io::Result<Option<EntryId>>, PathBuf)>,
+    ) -> Self {
+        let mut recorded = Self::default();
+        for (id, path) in readings {
+            match id {
+                Ok(id) => recorded.ids.extend(id),
+                Err(_) => recorded
+                    .unread
+                    .extend(path.file_name().map(|name| name.to_os_string())),
+            }
+            recorded.paths.insert(path);
+        }
+        recorded
+    }
+
+    /// Whether an entry may be an original to import, from what reading it
+    /// answered: known not to be in the Library, nor a recorded Deployment. The
+    /// recorded path is compared as spelled as well as by identity, so a
+    /// reading that failed never lists the app's own; and an entry of the same
+    /// name as a recorded place that could not be read may be that place by
+    /// another spelling. Anything unknown is not listed: it could not be
+    /// compared, taken over or removed either.
+    fn admits(
+        &self,
+        path: &Path,
+        id: &std::io::Result<Option<EntryId>>,
+        in_library: Option<bool>,
+    ) -> bool {
+        let Ok(Some(id)) = id else {
+            return false;
+        };
+        in_library == Some(false)
+            && !self.paths.contains(path)
+            && !self.ids.contains(id)
+            && !path
+                .file_name()
+                .is_some_and(|name| self.unread.contains(name))
     }
 }
 

@@ -39,12 +39,11 @@
 //!   touched and each identical original is reported `LeftInPlace`. Either
 //!   way a divergent sibling is left in place and reported: sharing a name
 //!   never proved it was the same skill.
-//! * **An original in a harness's former folder** (the plan's `former_dir`): no
-//!   sync lands on it, so with auto-sync on (and under `replace`) it is settled
-//!   after the sync ([`settle_former_copies`]): identical, it is removed once
-//!   its harness has the skill in the folder it reads now, unless another
-//!   detected harness would lose it (placement's readers of that folder) or a
-//!   recorded Deployment is in it; else it is left and reported.
+//! * **An original in a harness's former folder** (the plan's `former_dir`) is
+//!   never removed or taken over, under any policy or choice: no sync lands on
+//!   it, and who else still reads that folder is not established here. Its
+//!   harness gets the skill in the folder it reads now, and the copy is
+//!   reported where it stays (`LeftInFormerDir`).
 //! * **The other copies of a conflict** (`remove_divergent`, the operator's
 //!   keep/remove choice): when set, every copy whose content is *known* to
 //!   differ from the finalized central copy is removed first (within the
@@ -81,15 +80,12 @@ use super::mutation_guard;
 use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
 };
-use super::placement::{readers_of_global_dir, row_folder, ScopeKind};
-use super::redeploy::may_hold_deployment;
+use super::placement::{row_folder, ScopeKind};
 use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::skill_discovery::require_skill_md;
 use super::skill_store::SkillStore;
 use super::sync_engine::remove_path_any;
-use super::tool_adapters::{
-    deletable_skills_dirs_in, ensure_path_within_tool_dirs, installed_set_in,
-};
+use super::tool_adapters::{deletable_skills_dirs_in, ensure_path_within_tool_dirs};
 
 /// One name-group the operator chose to import, as the frontend states it.
 #[derive(Clone, Debug)]
@@ -163,6 +159,10 @@ pub enum OriginalStatus {
     /// Content differs from the central copy, so it was left in place
     /// (either policy).
     KeptDivergent,
+    /// It is in a folder its harness used before a correction
+    /// (`OnboardingVariant::former_dir`): left there whatever it holds and
+    /// whatever was chosen.
+    LeftInFormerDir,
     /// The path was refused or could not be removed, or (`IDENTITY_UNKNOWN`)
     /// its content could not be compared so it was retained. Report data.
     Failed { error: CommandError },
@@ -194,8 +194,7 @@ pub enum ImportGroupStatus {
         /// Originals settled, per Tool: every variant still present when
         /// auto-sync is off (removed, left in place or kept divergent); when
         /// auto-sync is on, the divergent siblings (kept in place) and every
-        /// copy in a harness's former folder, where no deploy lands (removed
-        /// once its harness has the skill, or left in place) — the other
+        /// copy in a harness's former folder (left there) — the other
         /// identical ones are the `targets`.
         originals: Vec<OriginalOutcome>,
     },
@@ -210,7 +209,7 @@ pub enum ImportGroupStatus {
         central_path: PathBuf,
         targets: Vec<BatchTargetOutcome>,
         /// The group's copies in a harness's former folder, where no deploy
-        /// lands: removed when identical, else left and reported.
+        /// lands: each left there (`left_in_former_dir`), and only those.
         originals: Vec<OriginalOutcome>,
     },
     /// Not imported by design; nothing of this group was touched.
@@ -417,13 +416,7 @@ fn replace_with_managed_unlocked(
         skill_id: record.id,
         skill_name: record.name,
         central_path: PathBuf::from(record.central_path),
-        originals: settle_former_copies(
-            paths,
-            store,
-            skill_id,
-            group.variants.iter().filter(|variant| variant.former_dir),
-            &targets,
-        ),
+        originals: former_copies(group, &targets),
         targets,
     }
 }
@@ -483,6 +476,7 @@ fn apply_one_unlocked(
                 .variants
                 .iter()
                 .filter(settled)
+                .filter(|variant| !variant.former_dir)
                 .filter_map(|variant| {
                     if policy.remove_originals {
                         Some(settle_original(
@@ -496,6 +490,7 @@ fn apply_one_unlocked(
                         leave_original(store, &installed.skill_id, &variant.path, &variant.tool)
                     }
                 })
+                .chain(former_copies(group, &[]))
                 .collect(),
         )
     };
@@ -565,7 +560,6 @@ fn sync_imported_unlocked(
         }
     };
     let mut identical_tools: Vec<String> = Vec::new();
-    let mut former: Vec<&OnboardingVariant> = Vec::new();
     let mut originals: Vec<OriginalOutcome> = Vec::new();
     for variant in group.variants.iter().filter(unsettled) {
         if content_identity::same_content(
@@ -578,10 +572,7 @@ fn sync_imported_unlocked(
             if !identical_tools.contains(&variant.tool) {
                 identical_tools.push(variant.tool.clone());
             }
-            if variant.former_dir {
-                former.push(variant);
-            }
-        } else {
+        } else if !variant.former_dir {
             originals.push(OriginalOutcome {
                 path: variant.path.clone(),
                 tool: variant.tool.clone(),
@@ -634,85 +625,38 @@ fn sync_imported_unlocked(
         })
         .collect();
     originals.retain(|original| !collided.contains(&original.path.as_path()));
-    originals.extend(settle_former_copies(
-        paths,
-        store,
-        &installed.skill_id,
-        former.into_iter(),
-        &targets,
-    ));
+    originals.extend(former_copies(group, &targets));
     (targets, forced_tools, originals)
 }
 
-/// The copies of a group in a harness's **former** folder, once the skill was
-/// deployed (`targets`): no deploy lands on one, so it is settled here. An
-/// identical copy is taken over like any other original — removed, now that its
-/// harness has the skill ([`superseded`]), under the same rule and fence as the
-/// per-run removal ([`settle_original`]) — and left in place otherwise. One that
-/// differs stays and is reported; one already gone is not.
-fn settle_former_copies<'a>(
-    paths: &InstallerPaths,
-    store: &SkillStore,
-    skill_id: &str,
-    copies: impl Iterator<Item = &'a OnboardingVariant>,
-    targets: &[BatchTargetOutcome],
-) -> Vec<OriginalOutcome> {
-    copies
-        .filter_map(|copy| {
-            let left = leave_original(store, skill_id, &copy.path, &copy.tool)?;
-            let goes = matches!(left.status, OriginalStatus::LeftInPlace)
-                && superseded(paths, store, copy, targets).unwrap_or_else(|err| {
-                    log::warn!("[import] keeping {:?}: {err:#}", copy.path);
-                    false
-                });
-            Some(if goes {
-                settle_original(paths, store, skill_id, &copy.path, &copy.tool)
-            } else {
-                left
-            })
+/// The copies of a group in a harness's **former** folder, as they stay: none is
+/// ever taken over or removed ([`OriginalStatus::LeftInFormerDir`]). One gone
+/// since the plan is not reported; nor is one at a path the sync wrote or asked
+/// about (`targets`): that folder is another harness's current one, outside the
+/// scan, and its target row says what happened there.
+fn former_copies(group: &OnboardingGroup, targets: &[BatchTargetOutcome]) -> Vec<OriginalOutcome> {
+    let deployed_at = |path: &Path| {
+        targets.iter().any(|target| match &target.status {
+            BatchTargetStatus::Synced { outcome } | BatchTargetStatus::Overwritten { outcome } => {
+                outcome.target_path == path
+            }
+            BatchTargetStatus::Failed {
+                error: CommandError::TargetExists { path: asked, .. },
+            } => Path::new(asked) == path,
+            _ => false,
+        })
+    };
+    group
+        .variants
+        .iter()
+        .filter(|copy| copy.former_dir && copy.path.symlink_metadata().is_ok())
+        .filter(|copy| !deployed_at(&copy.path))
+        .map(|copy| OriginalOutcome {
+            path: copy.path.clone(),
+            tool: copy.tool.clone(),
+            status: OriginalStatus::LeftInFormerDir,
         })
         .collect()
-}
-
-/// Whether the copy at `copy.path`, in its harness's former folder, can go
-/// without anyone losing the skill: it was deployed in the folder serving that
-/// harness; every other detected harness placement says reads the former folder
-/// (`readers_of_global_dir`) also reads one it was deployed in; and no recorded
-/// Deployment is the copy or lies inside it (`redeploy::may_hold_deployment`).
-fn superseded(
-    paths: &InstallerPaths,
-    store: &SkillStore,
-    copy: &OnboardingVariant,
-    targets: &[BatchTargetOutcome],
-) -> Result<bool> {
-    let folder = row_folder(ScopeKind::Global, &copy.tool);
-    let deployed: Vec<(&str, &Path)> = targets
-        .iter()
-        .filter_map(|target| match &target.status {
-            BatchTargetStatus::Synced { outcome } | BatchTargetStatus::Overwritten { outcome } => {
-                Some((target.folder_key.as_str(), outcome.target_path.as_path()))
-            }
-            _ => None,
-        })
-        .collect();
-    let Some((_, served_at)) = deployed.iter().find(|(key, _)| *key == folder) else {
-        return Ok(false);
-    };
-    let installed = installed_set_in(&paths.roots);
-    let readers = |place: &Path| {
-        place
-            .parent()
-            .map(|dir| readers_of_global_dir(&paths.roots, &installed, dir))
-            .unwrap_or_default()
-    };
-    let still_served = |reader: &&str| {
-        *reader == copy.tool
-            || deployed
-                .iter()
-                .any(|(_, place)| readers(place).contains(reader))
-    };
-    Ok(readers(&copy.path).iter().all(still_served)
-        && !may_hold_deployment(store, &paths.roots, &copy.path, served_at)?)
 }
 
 /// The group's variant the selection chose. `admit` proved it is one of
@@ -750,7 +694,8 @@ fn leave_original(
     })
 }
 
-/// The keep/remove choice's "remove" for every copy of the group: each
+/// The keep/remove choice's "remove" for every copy of the group but those in
+/// a former folder (never removed): each
 /// physical path is settled **once** ([`remove_divergent_copy`]) and its
 /// status fanned out to every variant naming it — Tools sharing a skills dir
 /// (Amp and Kimi's `.config/agents/skills`) each get the same row; the path is
@@ -765,7 +710,7 @@ fn remove_divergent_copies(
 ) -> Vec<OriginalOutcome> {
     let mut settled: Vec<(&Path, Option<OriginalStatus>)> = Vec::new();
     let mut outcomes = Vec::new();
-    for variant in &group.variants {
+    for variant in group.variants.iter().filter(|copy| !copy.former_dir) {
         let status = match settled.iter().find(|(path, _)| *path == variant.path) {
             Some((_, status)) => status.clone(),
             None => {

@@ -1714,16 +1714,6 @@ fn an_import_renamed_to_a_name_that_is_not_one_folder_name_is_refused() {
 // An original in a harness's former folder (round 20 Q10)
 // ---------------------------------------------------------------------------
 
-/// Auto-deploy on, to exactly `tools`.
-fn policy_on(tools: &[&str], scan_scope: OnboardingScanScope) -> ImportPolicy {
-    ImportPolicy {
-        auto_sync: true,
-        remove_originals: false,
-        tools: Some(tools.iter().map(|tool| tool.to_string()).collect()),
-        scan_scope,
-    }
-}
-
 /// A skill at `rel` under the home, whatever harness that folder is.
 fn seed_at(f: &Fixture, rel: &str, name: &str, body: &str) -> PathBuf {
     let mut dir = f.paths.roots.home.clone();
@@ -1738,117 +1728,97 @@ fn seed_at(f: &Fixture, rel: &str, name: &str, body: &str) -> PathBuf {
     dir
 }
 
-/// Taking over a copy in Kilo's former folder: the deploy lands in Kilo's
-/// folder now, never on that copy, so the identical original goes once Kilo has
-/// the skill, or Kilo would keep an untracked duplicate the report never named.
-/// One that differs stays and is reported.
+/// What each original of the imported (or replaced) group `alpha` settled as.
+fn originals_of(
+    report: &crate::core::onboarding_import::ImportReport,
+) -> Vec<(PathBuf, OriginalStatus)> {
+    let (ImportGroupStatus::Imported { originals, .. }
+    | ImportGroupStatus::Replaced { originals, .. }) = imported(report, "alpha")
+    else {
+        panic!("{report:?}")
+    };
+    originals
+        .iter()
+        .map(|original| (original.path.clone(), original.status.clone()))
+        .collect()
+}
+
+/// An original in a harness's former folder is imported and deployed from like
+/// any other, and it stays: identical or not, chosen or not, whatever the
+/// policy and whatever was chosen about the other copies. The report says so by
+/// its path. What is in a current folder keeps its rules.
 #[test]
-fn an_identical_original_in_a_former_dir_goes_once_its_harness_has_the_skill() {
-    for (body, removed) in [("mine", true), ("another version", false)] {
+fn an_original_in_a_former_dir_always_stays() {
+    let deploy = || {
+        let mut on = policy_off(true);
+        on.auto_sync = true;
+        on.tools = Some(vec!["kilo_code".into()]);
+        on
+    };
+    for (policy, body, remove_divergent) in [
+        (deploy(), "mine", false),
+        (deploy(), "another version", true),
+        (policy_off(true), "mine", false),
+        (policy_off(true), "another version", true),
+    ] {
+        let case = format!("{body}, deploy {}", policy.auto_sync);
         let f = fixture();
         install_tool(&f, "claude_code");
         install_tool(&f, "kilo_code");
         let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
         let former = seed_at(&f, ".kilocode/skills", "alpha", body);
+        let mut selection = selection("alpha", &chosen);
+        selection.remove_divergent = remove_divergent;
+        let deploys = policy.auto_sync;
 
-        let report = run(
-            &f,
-            &[selection("alpha", &chosen)],
-            policy_on(&["kilo_code"], OnboardingScanScope::Installed),
-        );
+        let report = run(&f, &[selection], policy);
 
-        let ImportGroupStatus::Imported {
-            originals, targets, ..
-        } = imported(&report, "alpha")
-        else {
-            panic!("{report:?}")
-        };
-        assert_eq!(
-            targets.len(),
-            2,
-            "Kilo, and Claude's taken over: {targets:?}"
-        );
-        let current = f.paths.roots.home.join(".kilo/skills/alpha");
-        assert!(current.join("SKILL.md").is_file());
-        let status = original_at(originals, &former, "kilo_code");
-        if removed {
-            assert!(matches!(status, OriginalStatus::Removed), "{status:?}");
-        } else {
-            assert!(
-                matches!(status, OriginalStatus::KeptDivergent),
-                "{status:?}"
-            );
-        }
-        assert_eq!(former.exists(), !removed);
-    }
-}
-
-/// It stays, and is reported so, whenever removing it could take the skill
-/// from someone: the deploy to its harness did not land; another detected
-/// harness reads that folder and none the skill was deployed to (Amp deploys to
-/// the folder Kimi Code left, and was not in the scan); or the new Deployment
-/// lies inside it through a linked folder.
-#[test]
-fn an_original_in_a_former_dir_stays_while_removing_it_could_lose_the_skill() {
-    #[derive(Debug, PartialEq)]
-    enum Case {
-        NotDeployed,
-        ReadByAnother,
-        #[cfg(unix)]
-        HoldsTheDeployment,
-    }
-    for case in [
-        Case::NotDeployed,
-        Case::ReadByAnother,
-        #[cfg(unix)]
-        Case::HoldsTheDeployment,
-    ] {
-        let f = fixture();
-        let (tool, dir) = match case {
-            Case::ReadByAnother => ("kimi_cli", ".config/agents/skills"),
-            _ => ("kilo_code", ".kilocode/skills"),
-        };
-        install_tool(&f, tool);
-        let former = seed_at(&f, dir, "alpha", "mine");
-        match case {
-            Case::NotDeployed => {
-                seed_at(&f, ".kilo/skills", "alpha", "in the way");
-            }
-            Case::ReadByAnother => install_tool(&f, "amp"),
-            #[cfg(unix)]
-            Case::HoldsTheDeployment => {
-                fs::create_dir_all(f.paths.roots.home.join(".kilo")).unwrap();
-                std::os::unix::fs::symlink(&former, f.paths.roots.home.join(".kilo/skills"))
-                    .unwrap();
-            }
-        }
-
-        let report = run(
-            &f,
-            &[selection("alpha", &former)],
-            policy_on(&[tool], OnboardingScanScope::Selected(vec![tool.into()])),
-        );
-
-        let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
-            panic!("{case:?}: {report:?}")
-        };
+        assert!(former.join("SKILL.md").is_file(), "{case}: {report:?}");
+        let left: Vec<_> = originals_of(&report)
+            .into_iter()
+            .filter(|(path, _)| *path == former)
+            .collect();
         assert!(
-            matches!(
-                original_at(originals, &former, tool),
-                OriginalStatus::LeftInPlace
-            ),
-            "{case:?}: {originals:?}"
+            matches!(left[..], [(_, OriginalStatus::LeftInFormerDir)]),
+            "{case}: {report:?}"
         );
-        assert!(former.join("SKILL.md").is_file(), "{case:?}");
+        assert_eq!(
+            f.paths.roots.home.join(".kilo/skills/alpha").exists(),
+            deploys,
+            "{case}: deployed where Kilo reads"
+        );
+        if !deploys {
+            assert!(!chosen.exists(), "{case}: a current original goes as asked");
+        }
     }
 }
 
-/// Replace deploys the Managed skill where the harness reads now and settles
-/// its copy in the former folder the same way: identical, it goes; different,
-/// it stays and is reported (nothing asks about it: no deploy lands there).
+/// The only copy of a group, chosen from a former folder: it becomes the
+/// Library skill, its harness gets a link where it reads, and it stays.
 #[test]
-fn replace_settles_a_copy_in_a_former_dir() {
-    for (body, removed) in [("managed", true), ("forked", false)] {
+fn a_chosen_original_in_a_former_dir_stays() {
+    let f = fixture();
+    install_tool(&f, "kilo_code");
+    let former = seed_at(&f, ".kilocode/skills", "alpha", "mine");
+    let mut on = policy_off(true);
+    on.auto_sync = true;
+    on.tools = Some(Vec::new());
+
+    let report = run(&f, &[selection("alpha", &former)], on);
+
+    assert_links_to_central(&f, &f.paths.roots.home.join(".kilo/skills/alpha"), "alpha");
+    assert!(former.join("SKILL.md").is_file());
+    assert!(matches!(
+        originals_of(&report)[..],
+        [(_, OriginalStatus::LeftInFormerDir)]
+    ));
+}
+
+/// Replace deploys the Managed skill where the harness reads now; the copy in
+/// its former folder stays, identical or not.
+#[test]
+fn replace_leaves_a_copy_in_a_former_dir() {
+    for body in ["managed", "forked"] {
         let f = fixture();
         install_tool(&f, "kilo_code");
         manage_alpha(&f, "managed");
@@ -1856,23 +1826,31 @@ fn replace_settles_a_copy_in_a_former_dir() {
 
         let report = run(&f, &[replace("alpha", &former)], policy_off(false));
 
-        let ImportGroupStatus::Replaced {
-            targets, originals, ..
-        } = imported(&report, "alpha")
-        else {
-            panic!("{report:?}")
-        };
-        assert_eq!(targets.len(), 1);
         assert!(f.paths.roots.home.join(".kilo/skills/alpha").exists());
-        let status = original_at(originals, &former, "kilo_code");
-        if removed {
-            assert!(matches!(status, OriginalStatus::Removed), "{status:?}");
-        } else {
-            assert!(
-                matches!(status, OriginalStatus::KeptDivergent),
-                "{status:?}"
-            );
-        }
-        assert_eq!(former.exists(), !removed);
+        assert!(former.join("SKILL.md").is_file(), "{body}");
+        assert!(matches!(
+            originals_of(&report)[..],
+            [(_, OriginalStatus::LeftInFormerDir)]
+        ));
     }
+}
+
+/// A folder that is one scanned harness's former one and another's current one,
+/// the other outside the scan but deployed to: the deploy's own row says what
+/// happened there, never "left".
+#[test]
+fn a_former_dir_deployed_to_for_another_harness_is_that_harness_row() {
+    let f = fixture();
+    install_tool(&f, "kimi_cli");
+    install_tool(&f, "amp");
+    let shared = seed_at(&f, ".config/agents/skills", "alpha", "mine");
+    let mut on = policy_off(true);
+    on.auto_sync = true;
+    on.tools = Some(vec!["amp".into()]);
+    on.scan_scope = OnboardingScanScope::Selected(vec!["kimi_cli".into()]);
+
+    let report = run(&f, &[selection("alpha", &shared)], on);
+
+    assert_links_to_central(&f, &shared, "alpha");
+    assert!(originals_of(&report).is_empty(), "{report:?}");
 }

@@ -886,6 +886,70 @@ impl Place {
     }
 }
 
+/// Whether resolving `path` passes through the entry `through`: every hop is
+/// read — each folder on the way, each link met there or at the leaf, and
+/// everything each link's target passes in turn — not only where it ends up
+/// ([`Place`]). Removing such an entry takes `path` with it, though it may
+/// resolve to a place that stays. A path that stops resolving (a dangling
+/// link) depends on nothing beyond where it stops; a hop that cannot be read is
+/// an `Err`, never "no".
+pub(crate) fn resolves_through(path: &Path, through: EntryId) -> std::io::Result<bool> {
+    /// More links than any system follows: a loop.
+    const MAX_LINKS: usize = 64;
+    let mut ahead: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    // Queue `path`'s components, restarting from its root when it has one.
+    let enter = |path: &Path, at: &mut PathBuf, ahead: &mut Vec<std::ffi::OsString>| {
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) => *at = PathBuf::from(component.as_os_str()),
+                // Pushing a root replaces everything before it (but a prefix).
+                Component::RootDir => at.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir | Component::Normal(_) => {
+                    names.push(component.as_os_str().to_os_string())
+                }
+            }
+        }
+        ahead.extend(names.into_iter().rev());
+    };
+    enter(path, &mut at, &mut ahead);
+    while let Some(name) = ahead.pop() {
+        if name == ".." {
+            at.pop();
+            continue;
+        }
+        let entry = at.join(&name);
+        let Some(id) = EntryId::of(&entry)? else {
+            return Ok(false);
+        };
+        if id == through {
+            return Ok(true);
+        }
+        match std::fs::read_link(&entry) {
+            Ok(target) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(std::io::Error::other(format!(
+                        "too many links at {entry:?}"
+                    )));
+                }
+                enter(&target, &mut at, &mut ahead);
+            }
+            // Not a link (`InvalidInput` / Windows' not-a-reparse-point).
+            Err(_) if !is_link(&entry)? => at = entry,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
+fn is_link(path: &Path) -> std::io::Result<bool> {
+    Ok(std::fs::symlink_metadata(path)?.file_type().is_symlink())
+}
+
 /// An entry's physical identity as it can be recorded and compared later —
 /// across a crash, by Move Library folder's journal: on Unix the device and
 /// inode, on Windows the volume serial number and file index. Read without
