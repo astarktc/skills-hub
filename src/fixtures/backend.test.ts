@@ -2473,7 +2473,7 @@ describe("fixture redeploy", () => {
         move.edited = true;
         const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
         const copy = report.edited_copies.find((c) => c.path === move.from)!;
-        const answer = async (identity: string | null) => {
+        const answer = async (identity: string | null, path = copy.path) => {
           const { report } = await handlers.redeployDeployments(
             [
               ...(route === "ahead"
@@ -2486,12 +2486,13 @@ describe("fixture redeploy", () => {
                     decision: "overwrite" as const,
                   }]
                 : []),
-              { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, identity, decision: "delete" },
+              { question: "edited_copy", entry_id: copy.entry_id, path, identity, decision: "delete" },
             ],
             sink<RedeployProgress>().channel,
           );
           return {
-            refused: report.refused_answers.map((r) => r.path),
+            // By the question the answer named, never one asked since.
+            refused: report.refused_answers.map((r) => [r.path, r.error.code === "NOT_FOUND" ? r.error.id : null]),
             asked: report.edited_copies.filter((c) => c.path === move.from).length,
             left: report.left_behind.map((item) => [item.reason, item.readers.length]),
           };
@@ -2500,11 +2501,21 @@ describe("fixture redeploy", () => {
       };
       for (const identity of [null, "never-issued"]) {
         const { copy, answer } = await ask();
-        expect(await answer(identity), route).toEqual({ refused: [copy.path], asked: 1, left: [] });
+        expect(await answer(identity), route).toEqual({ refused: [[copy.path, copy.entry_id]], asked: 1, left: [] });
       }
+      const elsewhere = await ask();
+      expect(await elsewhere.answer(elsewhere.copy.identity, "/elsewhere"), route).toEqual({
+        refused: [["/elsewhere", elsewhere.copy.entry_id]],
+        asked: 1,
+        left: [],
+      });
       const edited = await ask();
       edited.move.oldContent = "edited again";
-      expect(await edited.answer(edited.copy.identity), route).toEqual({ refused: [edited.copy.path], asked: 1, left: [] });
+      expect(await edited.answer(edited.copy.identity), route).toEqual({
+        refused: [[edited.copy.path, edited.copy.entry_id]],
+        asked: 1,
+        left: [],
+      });
       const swapped = await ask();
       swapped.move.oldEntry = "another folder";
       expect(await swapped.answer(swapped.copy.identity), route).toEqual({ refused: [], asked: 0, left: [["replaced", 0]] });

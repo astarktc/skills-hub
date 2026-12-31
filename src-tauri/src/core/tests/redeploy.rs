@@ -18,15 +18,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::core::artifact_removal::RowRef;
 use crate::core::content_identity::{self, Source};
 use crate::core::environment::HostRoots;
 use crate::core::errors::{CommandError, DestinationRefusal};
 use crate::core::global_sync::OverrideDecision;
 use crate::core::placement::PlacementSettings;
 use crate::core::redeploy::{
-    finish_journal, preview, redeploy, redeploy_unlocked, take_finished_journal, test_seams,
-    EditedCopy, EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployKept,
-    RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus,
+    finish_journal, preview, recorders, redeploy, redeploy_unlocked, take_finished_journal,
+    test_seams, EditedCopy, EditedCopyDecision, JournalStatus, Recorders, RedeployAnswer,
+    RedeployCause, RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip,
+    RedeployStatus,
 };
 use crate::core::removal_fence::{central_repo_of, EntryId};
 use crate::core::shown_copies;
@@ -868,9 +870,22 @@ fn an_ahead_answer_about_contents_that_changed_since_is_not_applied() {
         ),
         "{retry:#?}"
     );
+    // The refusal names the question answered; the copy asks a new one.
     assert_eq!(retry.refused_answers.len(), 1, "{retry:#?}");
+    assert!(
+        matches!(
+            &retry.refused_answers[0].error,
+            CommandError::NotFound { kind, id } if kind == "redeploy_question" && id == "row-codex"
+        ),
+        "{retry:#?}"
+    );
     assert_eq!(retry.edited_copies.len(), 1, "asked afresh");
     assert!(!retry.edited_copies[0].ahead);
+    assert_eq!(
+        Some(&retry.edited_copies[0].entry_id),
+        only_move(&retry).rows[0].entry_id.as_ref(),
+        "the journal entry"
+    );
 }
 
 /// The folder in the way was moved aside while the ask was open: the answered
@@ -1372,6 +1387,84 @@ fn a_deployment_that_cannot_be_read_keeps_the_old_copy_and_is_not_named() {
     assert_eq!(report.left_behind.len(), 1, "{report:#?}");
     assert_eq!(report.left_behind[0].reason, RedeployLeftReason::UseUnknown);
     assert_eq!(report.left_behind[0].in_use_by, None);
+}
+
+/// Who keeps an old copy, from one reading of each recorded artifact: a
+/// failed reading is never "nobody" (it once let Amp's live link go: the
+/// reading that failed was asked again only whether it still failed), and
+/// never a name either.
+#[test]
+fn a_recorded_artifact_that_could_not_be_read_is_unknown_never_absent() {
+    let old = EntryId {
+        volume: 1,
+        index: 7,
+    };
+    let here = || Ok(Some(old));
+    let elsewhere = || {
+        Ok(Some(EntryId {
+            volume: 1,
+            index: 8,
+        }))
+    };
+    let failed = || Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+    let row = |tool: &str| vec![RowRef::global(&format!("row-{tool}"), "alpha", tool)];
+    let (amp, kimi) = (row("amp"), row("kimi_cli"));
+    let project = vec![RowRef::assignment("pa", "p1", "alpha", "trae")];
+    type Case<'a> = (
+        &'a str,
+        Vec<(std::io::Result<Option<EntryId>>, &'a [RowRef])>,
+        &'a [&'a str],
+        &'a [&'a str],
+    );
+    let cases: Vec<Case> = vec![
+        ("recorded", vec![(here(), &amp)], &["amp"], &[]),
+        ("a failed reading", vec![(failed(), &amp)], &[], &["amp"]),
+        (
+            "a failed reading beside a proven recorder",
+            vec![(failed(), &project), (here(), &amp)],
+            &["amp"],
+            &["trae"],
+        ),
+        (
+            "elsewhere, or gone",
+            vec![(elsewhere(), &amp), (Ok(None), &project)],
+            &[],
+            &[],
+        ),
+        (
+            "the moving row, read or not",
+            vec![(here(), &kimi), (failed(), &kimi)],
+            &[],
+            &[],
+        ),
+    ];
+    let f = fixture(&["kimi_cli"]);
+    let moving = f.copy_row("kimi_cli", ".config/agents/skills/alpha");
+    assert!(moving.is_dir());
+    for (case, observed, by, unread) in cases {
+        let found = recorders(observed, old, &f.rows());
+        assert_eq!(found.by, by, "{case}");
+        assert_eq!(found.unread, unread, "{case}");
+    }
+}
+
+/// At the end of a run a folder reported in use keeps the names a failed
+/// reading cannot confirm, and drops those that were read and moved on.
+#[test]
+fn a_failed_reading_takes_no_name_back_from_a_folder_in_use() {
+    let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+    let now = |by: &[&str], unread: &[&str]| Recorders {
+        by: keys(by),
+        unread: keys(unread),
+    };
+    let earlier = keys(&["amp", "trae"]);
+    assert_eq!(
+        now(&["trae"], &["amp"]).still_naming(&earlier),
+        ["trae", "amp"]
+    );
+    assert_eq!(now(&["trae"], &[]).still_naming(&earlier), ["trae"]);
+    // Unreadable, but never shown to record it: not named now either.
+    assert!(now(&[], &["cursor"]).still_naming(&earlier).is_empty());
 }
 
 /// What a cut replacement set aside is what its report names when another

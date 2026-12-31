@@ -41,7 +41,8 @@ const CAPACITY: usize = super::occupants::CAPACITY;
 #[derive(Clone, Debug)]
 pub(crate) struct ShownCopy {
     token: String,
-    question: String,
+    /// The question it was issued for: what its answer names.
+    pub(crate) question: String,
     path: PathBuf,
     /// Its physical identity.
     pub(crate) entry: JournaledEntry,

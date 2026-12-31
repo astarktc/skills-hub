@@ -1672,13 +1672,17 @@ fn settle_answered(
     answer: Option<(ShownCopy, EditedCopyDecision)>,
     report: &mut RedeployReport,
 ) -> Result<Settled> {
-    let answered = answer.is_some();
-    let decision = answer.and_then(|(shown, decision)| shown.still_there().then_some(decision));
-    let settled = settle_entry(ctx, entry, decision)?;
-    if answered && decision.is_none() && matches!(settled, Settled::Awaiting) {
+    let applies = answer
+        .as_ref()
+        .filter(|(shown, _)| shown.still_there())
+        .map(|(_, decision)| *decision);
+    let settled = settle_entry(ctx, entry, applies)?;
+    if let (Some((shown, _)), None, Settled::Awaiting) = (&answer, applies, &settled) {
+        // By the question it answered: asked ahead, that was the moved row,
+        // not this entry.
         report
             .refused_answers
-            .push(refused(&entry.old_path, &entry.id));
+            .push(refused(&entry.old_path, &shown.question));
     }
     Ok(settled)
 }
@@ -1794,8 +1798,10 @@ fn skill_gone(entry: &RedeployJournalRecord) -> Settled {
 /// resolves into it through an aliased folder (`HoldsDeployment`): removing
 /// it would remove that one too. A path that cannot be read keeps it as well
 /// (never removed blind), but shows nothing: only what was read is named, and
-/// uncertainty alone is `UseUnknown`. `moving` are rows about to leave `old`
-/// (a move asked ahead has not switched its own yet): they keep nothing.
+/// uncertainty alone is `UseUnknown`. Each artifact's identity is read once,
+/// and that one answer decides ([`recorders`]). `moving` are rows about to
+/// leave `old` (a move asked ahead has not switched its own yet): they keep
+/// nothing.
 fn protected(
     ctx: &Ctx<'_>,
     old: &Path,
@@ -1813,7 +1819,7 @@ fn protected(
     };
     // Its parent chain runs through the old folder, or the entry itself
     // resolves into it.
-    let unread = Cell::new(false);
+    let unread_place = Cell::new(false);
     let holds = |path: &Path| {
         let Some(old_place) = &old_place else {
             return false;
@@ -1824,70 +1830,99 @@ fn protected(
             .any(|at| match Place::of(at) {
                 Ok(place) => place.within(old_place),
                 Err(_) => {
-                    unread.set(true);
+                    unread_place.set(true);
                     false
                 }
             })
     };
-    let mut holding = holds(new);
-    if !holding {
-        let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
-        let by = recorded_by(&artifacts, old_id.id, moving);
-        if !by.is_empty() {
-            return Ok(Some(Settled::Retained { by, at: None }));
-        }
-        for artifact in &artifacts {
-            if !rows_besides(artifact, moving).is_empty() {
-                holding |= holds(&artifact.path);
-                if EntryId::of(&artifact.path).is_err() {
-                    unread.set(true);
-                }
-            }
-        }
+    let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
+    let Recorders { by, unread } = recorders(observe(&artifacts), old_id.id, moving);
+    if !by.is_empty() {
+        return Ok(Some(Settled::Retained { by, at: None }));
     }
+    let holding = holds(new)
+        || artifacts.iter().any(|artifact| {
+            rows_besides(&artifact.rows, moving).next().is_some() && holds(&artifact.path)
+        });
     Ok(if holding {
         Some(left(RedeployLeftReason::HoldsDeployment))
     } else {
-        unread.get().then(|| left(RedeployLeftReason::UseUnknown))
+        (!unread.is_empty() || unread_place.get()).then(|| left(RedeployLeftReason::UseUnknown))
     })
 }
 
-/// The keys of the rows, `moving` aside, shown to record the entry `id`: one
-/// whose path cannot be read is not.
-fn recorded_by(
-    artifacts: &[RecordedArtifact],
+/// What reading a recorded artifact's identity answered, and its rows.
+type Observation<'a> = (std::io::Result<Option<EntryId>>, &'a [RowRef]);
+
+/// Every artifact's identity, each read once: what [`recorders`] decides from.
+fn observe(artifacts: &[RecordedArtifact]) -> impl Iterator<Item = Observation<'_>> {
+    artifacts
+        .iter()
+        .map(|artifact| (EntryId::of(&artifact.path), artifact.rows.as_slice()))
+}
+
+/// Who records an entry, by their rows' keys.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Recorders {
+    /// Shown to record it.
+    by: Vec<String>,
+    /// Their artifact could not be read: they may record it.
+    unread: Vec<String>,
+}
+
+impl Recorders {
+    /// The keys still to name for a folder reported in use by `earlier`: those
+    /// shown to record it now, and those named then that could not be read
+    /// again — a failed read takes back nothing.
+    fn still_naming(self, earlier: &[String]) -> Vec<String> {
+        let Self { mut by, unread } = self;
+        for tool in earlier {
+            if unread.contains(tool) && !by.contains(tool) {
+                by.push(tool.clone());
+            }
+        }
+        by
+    }
+}
+
+/// Which rows, `moving` aside, record the entry `id`, from one observation
+/// of each artifact.
+fn recorders<'a>(
+    observed: impl IntoIterator<Item = Observation<'a>>,
     id: EntryId,
     moving: &[SkillTargetRecord],
-) -> Vec<String> {
-    let mut by: Vec<String> = Vec::new();
-    for artifact in artifacts {
-        if !matches!(EntryId::of(&artifact.path), Ok(Some(at)) if at == id) {
-            continue;
-        }
-        for row in rows_besides(artifact, moving) {
-            if !by.iter().any(|tool| tool == row.tool()) {
-                by.push(row.tool().to_string());
+) -> Recorders {
+    let mut found = Recorders::default();
+    for (entry, rows) in observed {
+        let keys = match entry {
+            Ok(Some(at)) if at == id => &mut found.by,
+            Ok(_) => continue,
+            Err(_) => &mut found.unread,
+        };
+        for row in rows_besides(rows, moving) {
+            if !keys.iter().any(|tool| tool == row.tool()) {
+                keys.push(row.tool().to_string());
             }
         }
     }
-    by
+    found
 }
 
-/// The rows recording `artifact`, `moving` aside.
+/// The rows of `rows` that are not `moving`.
 fn rows_besides<'a>(
-    artifact: &'a RecordedArtifact,
-    moving: &[SkillTargetRecord],
-) -> Vec<&'a RowRef> {
-    let moves = |row: &RowRef| match row {
-        RowRef::GlobalTarget { id, .. } => moving.iter().any(|moved| moved.id == *id),
-        RowRef::Assignment { .. } => false,
-    };
-    artifact.rows.iter().filter(|row| !moves(row)).collect()
+    rows: &'a [RowRef],
+    moving: &'a [SkillTargetRecord],
+) -> impl Iterator<Item = &'a RowRef> {
+    rows.iter().filter(|row| match row {
+        RowRef::GlobalTarget { id, .. } => moving.iter().all(|moved| moved.id != *id),
+        RowRef::Assignment { .. } => true,
+    })
 }
 
 /// The folders this run kept because another row recorded them (`in_use`),
 /// as they stand at its end: a later move of the run may have moved that row
-/// too and settled the folder itself, which its own outcome reports.
+/// too and settled the folder itself, which its own outcome reports. A read
+/// that fails here changes nothing already reported.
 fn settle_in_use(ctx: &Ctx<'_>, report: &mut RedeployReport) -> Result<()> {
     let in_use = |item: &LeftBehindCopy| item.reason == RedeployLeftReason::InUse;
     if !report.left_behind.iter().any(in_use) {
@@ -1898,11 +1933,13 @@ fn settle_in_use(ctx: &Ctx<'_>, report: &mut RedeployReport) -> Result<()> {
         if !in_use(item) {
             return true;
         }
-        let by = match EntryId::of(Path::new(&item.path)) {
-            Ok(Some(id)) => recorded_by(&artifacts, id, &[]),
-            Ok(None) => Vec::new(),
+        let id = match EntryId::of(Path::new(&item.path)) {
+            Ok(Some(id)) => id,
+            Ok(None) => return false,
             Err(_) => return true,
         };
+        let earlier = item.in_use_by.take().unwrap_or_default();
+        let by = recorders(observe(&artifacts), id, &[]).still_naming(&earlier);
         let still = !by.is_empty();
         item.in_use_by = Some(by);
         still

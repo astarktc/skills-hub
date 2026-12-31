@@ -3384,7 +3384,13 @@ describe("redeployOutcome", () => {
       en(),
     );
     expect(outcome.toast).toMatchObject({ tone: "failure", message: "1 answer no longer applies" });
-    expect(outcome.errors.map((e) => e.title)).toEqual(["An answer about /h/.codex/skills/a no longer applies"]);
+    const { t: tr } = en();
+    expect(outcome.errors.map((e) => [e.title, e.message])).toEqual([
+      [tr("redeploy.report.refusedTitle", { path: "/h/.codex/skills/a" }), tr("redeploy.report.refusedMessage")],
+    ]);
+    // No question is left here to move again for: only a pending copy's own line says so.
+    expect(outcome.errors[0].message).not.toContain(tr("redeploy.label"));
+    expect(tr("redeploy.report.editedMessage")).toContain(tr("redeploy.label"));
   });
 
   it("an old copy holding a Deployment is a warning saying why it stays", () => {

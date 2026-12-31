@@ -2298,7 +2298,7 @@ export function createFixtureBackend(
       const named = answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === question);
       const admitted = named && shownCopy(named.identity, question, named.path) && named.path === move.from;
       if (named && !admitted) report.refused_answers.push(refusedAnswer(named.path, question));
-      const settled = answerNow(named, question, move);
+      const settled = answerNow(admitted ? named : undefined, question, move);
       const entry = {
         entry_id: question,
         skill_id: move.skillId,
@@ -2388,7 +2388,8 @@ export function createFixtureBackend(
         report.moves.push({ ...base, overwritten, status: { status: "left_old", edited: settled === "leave" } });
       } else {
         move.entryId = `journal-${(nextJournalEntry += 1)}`;
-        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, move.entryId));
+        // Refused by the question it answered, the moved row; the copy asks a new one.
+        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, rowId));
         awaiting.push(move);
         report.edited_copies.push(editedCopy(move));
         report.moves.push({

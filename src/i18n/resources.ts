@@ -2010,7 +2010,7 @@ export const resources = {
           refused_other: "{{count}} answers no longer apply",
           refusedTitle: "An answer about {{path}} no longer applies",
           refusedMessage:
-            "What is there changed after you were asked, or Skills Hub couldn't check that it hadn't, so your answer wasn't used and nothing was changed there. Move Deployments again to answer for what is there now.",
+            "What is there changed after you were asked, or Skills Hub couldn't check that it hadn't, so your answer wasn't used.",
           editedKeptLine:
             "{{name}}: nothing was done to your edited copy at {{path}}, because its move was kept. It is asked about again at the next move.",
           readers: "Still visible in {{readers}}.",
