@@ -16,19 +16,30 @@ fn a_reported_occupant_is_admitted_exactly_as_reported() {
     assert!(reported().contains(&occupant));
 }
 
+/// One distinct folder past the bound evicts the oldest, and only that one.
 #[test]
-fn only_the_most_recent_occupants_are_remembered() {
+fn the_first_folder_past_the_bound_evicts_the_oldest_alone() {
+    let mut record = Record::new();
+    let at = |index: usize| PathBuf::from(format!("/skills/{index}"));
+    for index in 0..=CAPACITY {
+        record.report(&at(index));
+    }
+    assert!(!record.holds(&at(0)));
+    assert!((1..=CAPACITY).all(|index| record.holds(&at(index))));
+}
+
+/// A folder reported again is the most recent, and still one of the bound.
+#[test]
+fn a_folder_reported_again_is_the_most_recent() {
     let mut record = Record::new();
     let at = |index: usize| PathBuf::from(format!("/skills/{index}"));
     for index in 0..CAPACITY {
         record.report(&at(index));
     }
-    // Reported again, the first is the most recent; the second is the oldest.
     record.report(&at(0));
     record.report(&at(CAPACITY));
     assert!(record.holds(&at(0)));
     assert!(!record.holds(&at(1)));
-    assert!(record.holds(&at(2)) && record.holds(&at(CAPACITY)));
     assert_eq!(record.by_path.len(), CAPACITY);
     assert_eq!(record.by_order.len(), CAPACITY);
 }

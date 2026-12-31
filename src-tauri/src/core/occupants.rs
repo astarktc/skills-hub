@@ -13,11 +13,12 @@
 //! The record lives as long as the process (the asks and the Notifications
 //! history that can re-raise one are session state) and holds the most
 //! recent [`CAPACITY`] occupants: an older one is no longer admitted, and its
-//! row says so (`NOT_FOUND` `occupant`). The bound is far above what one
-//! operator action can put in an ask (a bulk deploy meets at most one folder
-//! per skill, harness folder and project), so the ask on screen keeps every
-//! row. Nothing here is ever acted on: it admits reads and reveals, never a
-//! write or a removal.
+//! row says so (`NOT_FOUND` `occupant`). The app does not bound how many
+//! folders one action can meet (skills × projects × harness folders): in an
+//! ask about more than [`CAPACITY`] distinct folders, more than a person can
+//! answer row by row, the earliest rows lose Reveal and their contents, and
+//! can still be answered. Nothing here is ever acted on: it admits reads and
+//! reveals, never a write or a removal.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
