@@ -833,13 +833,10 @@ fn onboarding_discovery_sees_past_a_row_that_owns_nothing() {
         1000,
         |_| {},
     );
-    assert!(f
+    let row = f
         .store
         .get_skill_target(&f.id, "claude_code")
         .unwrap()
-        .is_some());
-    assert!(
-        f.store.list_owned_skill_target_paths().unwrap().is_empty(),
-        "a marker is not a managed target"
-    );
+        .expect("the marker");
+    assert!(!row.owns_artifact(), "a marker is not a managed target");
 }

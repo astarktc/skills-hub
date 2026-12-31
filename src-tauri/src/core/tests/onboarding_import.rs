@@ -1637,14 +1637,12 @@ fn remove_divergent_settles_a_shared_dir_once_and_reports_every_harness() {
 // ── physical admission of an original's removal (BACKLOG #107) ─────────────
 
 /// A Tool's skills dir linked onto a Managed skill's central copy makes an
-/// "original" a folder *inside the central library*. The lexical registry
-/// fence admits it (the path is spelled under the Tool's dir); physical
-/// admission refuses it with the typed refusal, and the central bytes stay.
+/// "original" a folder *inside the central library*, spelled under the Tool's
+/// dir. The scan places entries physically (round 20 Q10), so it is never an
+/// original of the group: no policy can reach it, and the central bytes stay.
 #[cfg(unix)]
 #[test]
-fn an_original_inside_the_central_library_through_an_aliased_tool_dir_is_refused() {
-    use crate::core::errors::{CommandError, RemovalRefusal};
-
+fn a_folder_of_the_library_reached_through_an_aliased_tool_dir_is_no_original() {
     let f = fixture();
     install_tool(&f, "claude_code");
     let beta_original = seed_skill_dir(&f, "claude_code", "beta", "beta body");
@@ -1674,18 +1672,8 @@ fn an_original_inside_the_central_library_through_an_aliased_tool_dir_is_refused
     let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
         panic!("alpha should import: {:?}", report);
     };
-    assert!(
-        matches!(
-            original_at(originals, &cursor_dir.join("alpha"), "cursor"),
-            OriginalStatus::Failed {
-                error: CommandError::RemovalRefused {
-                    reason: RemovalRefusal::CentralLibrary,
-                    ..
-                }
-            }
-        ),
-        "{originals:?}"
-    );
+    assert_eq!(originals.len(), 1, "{originals:?}");
+    assert_eq!(originals[0].tool, "claude_code");
     assert_eq!(
         fs::read_to_string(bundled.join("SKILL.md")).expect("central bytes survive"),
         bundled_body
@@ -1720,4 +1708,171 @@ fn an_import_renamed_to_a_name_that_is_not_one_folder_name_is_refused() {
     assert!(original.exists(), "the original is left alone");
     assert!(!f.paths.central_dir.join("../alpha").exists());
     assert!(f.store.list_skills().unwrap().is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// An original in a harness's former folder (round 20 Q10)
+// ---------------------------------------------------------------------------
+
+/// Auto-deploy on, to exactly `tools`.
+fn policy_on(tools: &[&str], scan_scope: OnboardingScanScope) -> ImportPolicy {
+    ImportPolicy {
+        auto_sync: true,
+        remove_originals: false,
+        tools: Some(tools.iter().map(|tool| tool.to_string()).collect()),
+        scan_scope,
+    }
+}
+
+/// A skill at `rel` under the home, whatever harness that folder is.
+fn seed_at(f: &Fixture, rel: &str, name: &str, body: &str) -> PathBuf {
+    let mut dir = f.paths.roots.home.clone();
+    dir.extend(rel.split('/'));
+    let dir = dir.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\n---\n{body}\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// Taking over a copy in Kilo's former folder: the deploy lands in Kilo's
+/// folder now, never on that copy, so the identical original goes once Kilo has
+/// the skill, or Kilo would keep an untracked duplicate the report never named.
+/// One that differs stays and is reported.
+#[test]
+fn an_identical_original_in_a_former_dir_goes_once_its_harness_has_the_skill() {
+    for (body, removed) in [("mine", true), ("another version", false)] {
+        let f = fixture();
+        install_tool(&f, "claude_code");
+        install_tool(&f, "kilo_code");
+        let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
+        let former = seed_at(&f, ".kilocode/skills", "alpha", body);
+
+        let report = run(
+            &f,
+            &[selection("alpha", &chosen)],
+            policy_on(&["kilo_code"], OnboardingScanScope::Installed),
+        );
+
+        let ImportGroupStatus::Imported {
+            originals, targets, ..
+        } = imported(&report, "alpha")
+        else {
+            panic!("{report:?}")
+        };
+        assert_eq!(
+            targets.len(),
+            2,
+            "Kilo, and Claude's taken over: {targets:?}"
+        );
+        let current = f.paths.roots.home.join(".kilo/skills/alpha");
+        assert!(current.join("SKILL.md").is_file());
+        let status = original_at(originals, &former, "kilo_code");
+        if removed {
+            assert!(matches!(status, OriginalStatus::Removed), "{status:?}");
+        } else {
+            assert!(
+                matches!(status, OriginalStatus::KeptDivergent),
+                "{status:?}"
+            );
+        }
+        assert_eq!(former.exists(), !removed);
+    }
+}
+
+/// It stays, and is reported so, whenever removing it could take the skill
+/// from someone: the deploy to its harness did not land; another detected
+/// harness reads that folder and none the skill was deployed to (Amp deploys to
+/// the folder Kimi Code left, and was not in the scan); or the new Deployment
+/// lies inside it through a linked folder.
+#[test]
+fn an_original_in_a_former_dir_stays_while_removing_it_could_lose_the_skill() {
+    #[derive(Debug, PartialEq)]
+    enum Case {
+        NotDeployed,
+        ReadByAnother,
+        #[cfg(unix)]
+        HoldsTheDeployment,
+    }
+    for case in [
+        Case::NotDeployed,
+        Case::ReadByAnother,
+        #[cfg(unix)]
+        Case::HoldsTheDeployment,
+    ] {
+        let f = fixture();
+        let (tool, dir) = match case {
+            Case::ReadByAnother => ("kimi_cli", ".config/agents/skills"),
+            _ => ("kilo_code", ".kilocode/skills"),
+        };
+        install_tool(&f, tool);
+        let former = seed_at(&f, dir, "alpha", "mine");
+        match case {
+            Case::NotDeployed => {
+                seed_at(&f, ".kilo/skills", "alpha", "in the way");
+            }
+            Case::ReadByAnother => install_tool(&f, "amp"),
+            #[cfg(unix)]
+            Case::HoldsTheDeployment => {
+                fs::create_dir_all(f.paths.roots.home.join(".kilo")).unwrap();
+                std::os::unix::fs::symlink(&former, f.paths.roots.home.join(".kilo/skills"))
+                    .unwrap();
+            }
+        }
+
+        let report = run(
+            &f,
+            &[selection("alpha", &former)],
+            policy_on(&[tool], OnboardingScanScope::Selected(vec![tool.into()])),
+        );
+
+        let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
+            panic!("{case:?}: {report:?}")
+        };
+        assert!(
+            matches!(
+                original_at(originals, &former, tool),
+                OriginalStatus::LeftInPlace
+            ),
+            "{case:?}: {originals:?}"
+        );
+        assert!(former.join("SKILL.md").is_file(), "{case:?}");
+    }
+}
+
+/// Replace deploys the Managed skill where the harness reads now and settles
+/// its copy in the former folder the same way: identical, it goes; different,
+/// it stays and is reported (nothing asks about it: no deploy lands there).
+#[test]
+fn replace_settles_a_copy_in_a_former_dir() {
+    for (body, removed) in [("managed", true), ("forked", false)] {
+        let f = fixture();
+        install_tool(&f, "kilo_code");
+        manage_alpha(&f, "managed");
+        let former = seed_at(&f, ".kilocode/skills", "alpha", body);
+
+        let report = run(&f, &[replace("alpha", &former)], policy_off(false));
+
+        let ImportGroupStatus::Replaced {
+            targets, originals, ..
+        } = imported(&report, "alpha")
+        else {
+            panic!("{report:?}")
+        };
+        assert_eq!(targets.len(), 1);
+        assert!(f.paths.roots.home.join(".kilo/skills/alpha").exists());
+        let status = original_at(originals, &former, "kilo_code");
+        if removed {
+            assert!(matches!(status, OriginalStatus::Removed), "{status:?}");
+        } else {
+            assert!(
+                matches!(status, OriginalStatus::KeptDivergent),
+                "{status:?}"
+            );
+        }
+        assert_eq!(former.exists(), !removed);
+    }
 }

@@ -849,8 +849,10 @@ targets: BatchTargetOutcome[];
 forced_tools: string[];
 /**
  *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); only
- *  the divergent siblings (kept in place) when auto-sync is on — the
+ *  auto-sync is off (removed, left in place or kept divergent); when
+ *  auto-sync is on, the divergent siblings (kept in place) and every
+ *  copy in a harness's former folder, where no deploy lands (removed
+ *  once its harness has the skill, or left in place) — the other
  *  identical ones are the `targets`.
  */
 originals: OriginalOutcome[] } |
@@ -864,7 +866,12 @@ originals: OriginalOutcome[] } |
  *  The Managed skill's central copy: the source a retry of one of its
  *  `TARGET_EXISTS` rows syncs from.
  */
-central_path: string; targets: BatchTargetOutcome[] } |
+central_path: string; targets: BatchTargetOutcome[];
+/**
+ *  The group's copies in a harness's former folder, where no deploy
+ *  lands: removed when identical, else left and reported.
+ */
+originals: OriginalOutcome[] } |
 /**  Not imported by design; nothing of this group was touched. */
 { status: "skipped"; reason: ImportSkipReason } |
 /**  Admission or finalize failed; nothing of this group was touched. */
@@ -1479,6 +1486,13 @@ export type OnboardingVariant = {
 	tool: string,
 	name: string,
 	path: string,
+	/**
+	 *  The copy is in a folder `tool` was deployed to before a correction
+	 *  (`ToolAdapter::former_skills_dirs`), not the one it is now: a deploy
+	 *  never lands on this copy, so taking it over means removing it once the
+	 *  skill is deployed where the harness reads.
+	 */
+	former_dir: boolean,
 	fingerprint: string | null,
 	is_link: boolean,
 	link_target: string | null,

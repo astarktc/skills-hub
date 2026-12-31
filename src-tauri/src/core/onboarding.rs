@@ -1,19 +1,22 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use super::artifact_removal::recorded_target_paths;
 use super::environment::HostRoots;
 use serde::Serialize;
 use specta::Type;
 
 use super::content_identity::{self, Source};
 use super::manifest::{find_skill_md, parse_skill_md};
+use super::removal_fence::{EntryId, Place};
 use super::skill_discovery::InvalidManifestReason;
 use super::skill_files::is_ignored;
 use super::skill_store::SkillStore;
 use super::tool_adapters::{
-    catalog_rows, is_installed_in, scan_tool_dir, skills_dir_in, DetectedSkill, ToolAdapter,
+    catalog_rows, former_skills_dirs_in, is_installed_in, scan_tool_dir, skills_dir_in,
+    DetectedSkill, ToolAdapter,
 };
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -21,6 +24,11 @@ pub struct OnboardingVariant {
     pub tool: String,
     pub name: String,
     pub path: PathBuf,
+    /// The copy is in a folder `tool` was deployed to before a correction
+    /// (`ToolAdapter::former_skills_dirs`), not the one it is now: a deploy
+    /// never lands on this copy, so taking it over means removing it once the
+    /// skill is deployed where the harness reads.
+    pub former_dir: bool,
     pub fingerprint: Option<String>,
     pub is_link: bool,
     pub link_target: Option<PathBuf>,
@@ -97,29 +105,17 @@ impl OnboardingScanScope {
     }
 }
 
-/// Scan the Tools in `scope` under `roots` for unmanaged skills, excluding
-/// anything already living in (or linked into) `central_dir` and every
-/// target the store already manages.
+/// Scan the Tools in `scope` under `roots` for unmanaged skills, each in its
+/// skills dir and its former ones, excluding what is ours ([`Ours`]).
 pub fn build_onboarding_plan(
     roots: &HostRoots,
     central_dir: &Path,
     store: &SkillStore,
     scope: &OnboardingScanScope,
 ) -> Result<OnboardingPlan> {
-    let managed_targets = store
-        .list_owned_skill_target_paths()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(tool, path)| managed_target_key(&tool, Path::new(&path)))
-        .collect::<std::collections::HashSet<_>>();
+    let ours = Ours::read(store, roots, central_dir)?;
     let managed_names = managed_names(store)?;
-    let mut plan = build_onboarding_plan_in_home(
-        roots,
-        scope,
-        Some(central_dir),
-        Some(&managed_targets),
-        &managed_names,
-    )?;
+    let mut plan = build_onboarding_plan_in_home(roots, scope, &ours, &managed_names)?;
     compare_with_managed(store, &mut plan.groups);
     Ok(plan)
 }
@@ -181,50 +177,65 @@ fn managed_names(store: &SkillStore) -> Result<HashMap<String, String>> {
 fn build_onboarding_plan_in_home(
     roots: &HostRoots,
     scope: &OnboardingScanScope,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
+    ours: &Ours,
     managed_names: &HashMap<String, String>,
 ) -> Result<OnboardingPlan> {
     // The registry rows (shadow-aware in tests, like every catalog).
-    let adapters: Vec<&'static ToolAdapter> = catalog_rows().collect();
-    let mut all_detected: Vec<DetectedSkill> = Vec::new();
+    let adapters: Vec<&'static ToolAdapter> = catalog_rows()
+        .filter(|adapter| scope.includes(roots, adapter))
+        .collect();
+    let scanned = adapters.len();
+    let current = adapters
+        .iter()
+        .map(|adapter| (*adapter, skills_dir_in(roots, adapter), false));
+    let former = adapters.iter().flat_map(|adapter| {
+        former_skills_dirs_in(roots, adapter)
+            .into_iter()
+            .map(|dir| (*adapter, dir, true))
+    });
+    let mut all_detected: Vec<(DetectedSkill, bool)> = Vec::new();
     let mut invalid: Vec<OnboardingInvalidEntry> = Vec::new();
-    let mut scanned = 0usize;
-
-    for adapter in adapters {
-        if !scope.includes(roots, adapter) {
-            continue;
-        }
-        scanned += 1;
-        let scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
-        all_detected.extend(filter_detected(
-            scan.skills,
-            exclude_root,
-            exclude_managed_targets,
-        ));
-        // The same exclusions as the skills: a path the app owns is never
+    // Every scanned harness's own folder first: an entry in a former dir that
+    // was seen there (another harness deploys to the folder now, as Amp to
+    // Kimi's old one, or the old folder is an alias of the new) is that
+    // folder's, never listed again as the one that left.
+    let mut seen: HashSet<EntryId> = HashSet::new();
+    for (adapter, dir, former_dir) in current.chain(former) {
+        let scan = scan_tool_dir(adapter, &dir)?;
+        let mut unseen = |path: &Path| {
+            let id = EntryId::of(path).ok().flatten();
+            let known = id.is_some_and(|id| seen.contains(&id));
+            seen.extend(id);
+            !(former_dir && known)
+        };
+        // The same exclusions for both: a path the app owns is never
         // reported, valid or not.
-        invalid.extend(
-            scan.invalid
-                .into_iter()
-                .filter(|dir| is_unmanaged(&dir.entry, exclude_root, exclude_managed_targets))
-                .map(|dir| OnboardingInvalidEntry {
+        for skill in scan.skills {
+            if unseen(&skill.path) && !ours.includes(&skill.path) {
+                all_detected.push((skill, former_dir));
+            }
+        }
+        for dir in scan.invalid {
+            if unseen(&dir.entry.path) && !ours.includes(&dir.entry.path) {
+                invalid.push(OnboardingInvalidEntry {
                     tool: dir.entry.tool.as_key().to_string(),
                     name: dir.entry.name,
                     path: dir.entry.path,
                     reason: dir.reason,
-                }),
-        );
+                });
+            }
+        }
     }
 
     let mut grouped: HashMap<String, Vec<OnboardingVariant>> = HashMap::new();
-    for skill in all_detected.iter() {
+    for (skill, former_dir) in all_detected.iter() {
         let fingerprint = content_identity::read(Source::Directory(&skill.path));
         let entry = grouped.entry(skill.name.clone()).or_default();
         entry.push(OnboardingVariant {
             tool: skill.tool.as_key().to_string(),
             name: skill.name.clone(),
             path: skill.path.clone(),
+            former_dir: *former_dir,
             fingerprint,
             is_link: skill.is_link,
             link_target: skill.link_target.clone(),
@@ -268,61 +279,54 @@ fn build_onboarding_plan_in_home(
     })
 }
 
-fn filter_detected(
-    detected: Vec<DetectedSkill>,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
-) -> Vec<DetectedSkill> {
-    detected
-        .into_iter()
-        .filter(|skill| is_unmanaged(skill, exclude_root, exclude_managed_targets))
-        .collect()
+/// What the scan leaves out because the app put it there: the Library, and
+/// every link into it, by **physical identity** (where an entry resolves,
+/// never how its path or its link text is spelled); and every place a
+/// Deployment of either scope is recorded at, whichever key its row carries —
+/// one the redeploy has not moved out of a former dir included. A recorded
+/// place stays out even when something else occupies it now: that folder is the
+/// overwrite ask's question, not an original to import. A row that never
+/// materialised (a pair marker, a "Keep existing" decline) records nothing, so
+/// a folder there is listed.
+#[derive(Debug, Default)]
+struct Ours {
+    /// The configured Library folder and every recorded copy (one a split
+    /// library keeps elsewhere).
+    library: Vec<Place>,
+    recorded: HashSet<EntryId>,
 }
 
-/// Not inside (or linked into) the central repo, and not a recorded target.
-fn is_unmanaged(
-    skill: &DetectedSkill,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
-) -> bool {
-    if let Some(exclude_root) = exclude_root {
-        if is_under(&skill.path, exclude_root) {
-            return false;
+impl Ours {
+    fn read(store: &SkillStore, roots: &HostRoots, central_dir: &Path) -> Result<Self> {
+        let mut copies = vec![central_dir.to_path_buf()];
+        for skill in store.list_skills()? {
+            copies.push(PathBuf::from(skill.central_path));
         }
-        if let Some(target) = &skill.link_target {
-            if is_under(target, exclude_root) {
-                return false;
+        Ok(Self {
+            library: copies
+                .iter()
+                .filter(|copy| copy.is_absolute())
+                .map(|copy| Place::of(copy))
+                .collect::<Result<_>>()?,
+            recorded: recorded_target_paths(store, roots)?
+                .iter()
+                .filter_map(|path| EntryId::of(path).ok().flatten())
+                .collect(),
+        })
+    }
+
+    /// Whether the entry at `path` is ours. One whose place cannot be read is
+    /// taken as ours: it could not be compared, taken over or removed either.
+    fn includes(&self, path: &Path) -> bool {
+        match (EntryId::of(path), Place::of(path)) {
+            (Ok(Some(id)), Ok(place)) => {
+                self.recorded.contains(&id) || self.library.iter().any(|copy| place.within(copy))
+            }
+            _ => {
+                log::warn!("[onboarding] cannot place {:?}; not listed", path);
+                true
             }
         }
-    }
-    if let Some(exclude) = exclude_managed_targets {
-        if exclude.contains(&managed_target_key(skill.tool.as_key(), &skill.path)) {
-            return false;
-        }
-    }
-    true
-}
-
-fn is_under(path: &Path, base: &Path) -> bool {
-    path.starts_with(base)
-}
-
-fn managed_target_key(tool: &str, path: &Path) -> String {
-    let tool = tool.to_ascii_lowercase();
-    let normalized = normalize_path_for_key(path);
-    format!("{tool}\n{normalized}")
-}
-
-fn normalize_path_for_key(path: &Path) -> String {
-    let normalized: PathBuf = path.components().collect();
-    let s = normalized.to_string_lossy().to_string();
-    #[cfg(windows)]
-    {
-        s.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        s
     }
 }
 

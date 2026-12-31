@@ -2219,7 +2219,7 @@ fn settle_entry(
             return Ok(Settled::Unfinished);
         }
     }
-    if let Some(kept) = protected(ctx, old, old_id, new, &[])? {
+    if let Some(kept) = protected(ctx.store, ctx.roots, old, old_id, new, &[])? {
         return Ok(kept);
     }
     let authority = if entry.state == STATE_OVERWRITTEN {
@@ -2283,7 +2283,8 @@ fn nothing_owed(entry: &RedeployJournalRecord) -> Settled {
 /// leave `old` (a move asked ahead has not switched its own yet): they keep
 /// nothing.
 fn protected(
-    ctx: &Ctx<'_>,
+    store: &SkillStore,
+    roots: &HostRoots,
     old: &Path,
     old_id: JournaledEntry,
     new: &Path,
@@ -2315,7 +2316,7 @@ fn protected(
                 }
             })
     };
-    let artifacts = recorded_artifacts(ctx.store, ctx.roots)?;
+    let artifacts = recorded_artifacts(store, roots)?;
     let Recorders { by, unread } = recorders(observe(&artifacts), old_id.id, moving);
     if !by.is_empty() {
         return Ok(Some(Settled::Retained { by, at: None }));
@@ -2328,6 +2329,24 @@ fn protected(
         Some(left(RedeployLeftReason::HoldsDeployment))
     } else {
         (!unread.is_empty() || unread_place.get()).then(|| left(RedeployLeftReason::UseUnknown))
+    })
+}
+
+/// Whether a recorded Deployment is, or lies inside, the folder at `path`, or
+/// could be ([`protected`]: what cannot be read counts): removing it could take
+/// that Deployment too. `new` is where the skill the folder held is deployed
+/// now. For a removal outside a move that supersedes a folder the same way
+/// (Onboarding import's originals in a former dir).
+pub(crate) fn may_hold_deployment(
+    store: &SkillStore,
+    roots: &HostRoots,
+    path: &Path,
+    new: &Path,
+) -> Result<bool> {
+    Ok(match JournaledEntry::of(path) {
+        Ok(Some(entry)) => protected(store, roots, path, entry, new, &[])?.is_some(),
+        Ok(None) => false,
+        Err(_) => true,
     })
 }
 
@@ -2567,7 +2586,7 @@ fn settle_replacing(
         // Swapped: the occupant lies at the staged name, owed its removal
         // under the replacement's authority.
         Some(_) => {
-            if let Some(kept) = protected(ctx, stage, occupant, dest, &[])? {
+            if let Some(kept) = protected(ctx.store, ctx.roots, stage, occupant, dest, &[])? {
                 let at = Some(stage.to_path_buf());
                 return Ok(match kept {
                     Settled::Left { reason, error, .. } => Settled::Left { reason, error, at },
@@ -2807,7 +2826,16 @@ fn edited_ahead(ctx: &Ctx<'_>, planned: &Planned, row: &Row) -> Result<bool> {
     let ours = evidence
         .iter()
         .any(|deployed| matches!(ownership::check(old, deployed), Ok(Occupancy::Ours)));
-    Ok(!ours && protected(ctx, old, entry, &planned.dest, &planned.rows)?.is_none())
+    Ok(!ours
+        && protected(
+            ctx.store,
+            ctx.roots,
+            old,
+            entry,
+            &planned.dest,
+            &planned.rows,
+        )?
+        .is_none())
 }
 
 /// Who is known to still show a copy left at `left` (the detected harnesses

@@ -2,24 +2,20 @@ use crate::core::environment::HostRoots;
 use std::fs;
 use std::path::Path;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use super::{build_onboarding_plan_in_home, OnboardingPlan, OnboardingScanScope};
+use super::{build_onboarding_plan_in_home, OnboardingPlan, OnboardingScanScope, Ours};
 use crate::core::skill_discovery::InvalidManifestReason;
+use crate::core::skill_store::{SkillStore, SkillTargetRecord};
+use crate::core::sync_status::{SyncMode, SyncStatus};
 use crate::core::tool_adapters::{adapter_by_key, mark_installed_in};
 
-/// The plan with no Managed skill names.
-fn plan_in(
-    home: &Path,
-    scope: &OnboardingScanScope,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&HashSet<String>>,
-) -> anyhow::Result<OnboardingPlan> {
+/// The plan of a home the app has deployed nothing in.
+fn plan_in(home: &Path, scope: &OnboardingScanScope) -> anyhow::Result<OnboardingPlan> {
     build_onboarding_plan_in_home(
         &HostRoots::under_home(home),
         scope,
-        exclude_root,
-        exclude_managed_targets,
+        &Ours::default(),
         &HashMap::new(),
     )
 }
@@ -46,7 +42,7 @@ fn groups_by_name_and_detects_conflicts_by_fingerprint() {
     fs::create_dir_all(home.path().join(".codex/skills/.system")).unwrap();
     fs::write(home.path().join(".codex/skills/.system/SKILL.md"), b"x").unwrap();
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
     assert_eq!(plan.copy_count, 2);
     assert_eq!(plan.groups.len(), 1);
@@ -71,7 +67,7 @@ fn installed_scope_skips_a_skills_only_footprint() {
     )
     .unwrap();
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed).unwrap();
     assert_eq!(plan.total_tools_scanned, 1);
     assert_eq!(plan.copy_count, 1);
     assert_eq!(plan.groups[0].variants[0].tool, "cursor");
@@ -86,7 +82,7 @@ fn selected_scope_scans_exactly_the_selection() {
     // Selected but absent: scans to nothing, still counted as visited.
     let scope = OnboardingScanScope::Selected(vec!["codex".into(), "claude_code".into()]);
 
-    let plan = plan_in(home.path(), &scope, None, None).unwrap();
+    let plan = plan_in(home.path(), &scope).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
     assert_eq!(plan.copy_count, 1);
     assert_eq!(plan.groups.len(), 1);
@@ -109,58 +105,168 @@ fn selected_scope_does_not_require_detection() {
     .unwrap();
     let scope = OnboardingScanScope::Selected(vec!["kiro_cli".into()]);
 
-    let plan = plan_in(home.path(), &scope, None, None).unwrap();
+    let plan = plan_in(home.path(), &scope).unwrap();
     assert_eq!(plan.total_tools_scanned, 1);
     assert_eq!(plan.copy_count, 1);
 }
 
-#[test]
-#[cfg(unix)]
-fn excludes_central_repo_path() {
-    use std::os::unix::fs::symlink;
+// ---------------------------------------------------------------------------
+// Whose folders the scan reads, and what in them is ours (round 20 Q10)
+// ---------------------------------------------------------------------------
 
-    let home = tempfile::tempdir().unwrap();
-
-    let cursor = adapter_by_key("cursor").unwrap();
-    mark_installed_in(&HostRoots::under_home(home.path()), cursor);
-    std::fs::create_dir_all(home.path().join(".cursor/skills")).unwrap();
-
-    let central = home.path().join("central");
-    std::fs::create_dir_all(central.join("skill-a")).unwrap();
-
-    let link_path = home.path().join(".cursor/skills/skill-a");
-    symlink(central.join("skill-a"), &link_path).unwrap();
-
-    let plan = plan_in(
-        home.path(),
-        &OnboardingScanScope::Installed,
-        Some(&central),
-        None,
-    )
-    .unwrap();
-    assert_eq!(plan.copy_count, 0);
+/// A Library (`central`, one managed skill `mine`) and its store, beside a
+/// home. Answers the temp dir, the home, the Library folder and the store.
+fn library() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    SkillStore,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let central = dir.path().join("central");
+    fs::create_dir_all(&home).unwrap();
+    skill_at(&central.join("mine"), "mine", "ours");
+    let store = SkillStore::new(dir.path().join("t.db"));
+    store.ensure_schema().unwrap();
+    store
+        .upsert_skill(&crate::core::skill_store::SkillRecord {
+            id: "s1".into(),
+            name: "mine".into(),
+            description: None,
+            source_type: "local".into(),
+            source_ref: None,
+            source_subpath: None,
+            source_revision: None,
+            central_path: central.join("mine").to_string_lossy().into_owned(),
+            content_hash: None,
+            created_at: 1,
+            updated_at: 1,
+            last_sync_at: None,
+            last_seen_at: 1,
+            status: "ok".into(),
+            imported_from_tool: None,
+        })
+        .unwrap();
+    (dir, home, central, store)
 }
 
-#[test]
-fn excludes_managed_skill_targets() {
-    let home = tempfile::tempdir().unwrap();
-
-    installed_with_skill(home.path(), "cursor", "foo", b"cursor");
-
-    let mut exclude = std::collections::HashSet::new();
-    exclude.insert(super::managed_target_key(
-        "cursor",
-        &home.path().join(".cursor/skills/foo"),
-    ));
-
-    let plan = plan_in(
-        home.path(),
-        &OnboardingScanScope::Installed,
-        None,
-        Some(&exclude),
+fn skill_at(dir: &Path, name: &str, body: &str) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        format!("---\nname: {name}\n---\n{body}\n"),
     )
     .unwrap();
-    assert_eq!(plan.copy_count, 0);
+}
+
+/// Every copy the plan lists, as (harness, path, in a former dir).
+fn copies(plan: &OnboardingPlan) -> Vec<(String, std::path::PathBuf, bool)> {
+    let variants = plan.groups.iter().flat_map(|group| &group.variants);
+    variants
+        .map(|v| (v.tool.clone(), v.path.clone(), v.former_dir))
+        .collect()
+}
+
+/// A skill the operator put in a harness's former folder is that harness's to
+/// import. Codex on the folder ticket 12 gives it (`~/.agents/skills`), its old
+/// `~/.codex/skills` a former dir: the foreign skill there is found, and our
+/// link beside it is not, though it reaches the Library by another spelling:
+/// what a link points at decides, never its text.
+#[test]
+#[cfg(unix)]
+fn a_former_dir_is_scanned_as_its_harness_and_our_links_in_it_are_not() {
+    use crate::core::tool_adapters::{test_overrides, RegistryPath, ToolAdapter};
+    const FORMER: &[RegistryPath] = &[RegistryPath::home(".codex/skills")];
+    let (dir, home, central, store) = library();
+    let codex = adapter_by_key("codex").unwrap().clone();
+    test_overrides::shadow(ToolAdapter {
+        skills_dir: RegistryPath::home(".agents/skills"),
+        former_skills_dirs: FORMER,
+        ..codex
+    });
+    let roots = HostRoots::under_home(&home);
+    mark_installed_in(&roots, adapter_by_key("codex").unwrap());
+    let former = home.join(".codex/skills");
+    skill_at(&former.join("theirs"), "theirs", "hand-made");
+    let alias = dir.path().join("library-alias");
+    std::os::unix::fs::symlink(&central, &alias).unwrap();
+    std::os::unix::fs::symlink(alias.join("mine"), former.join("mine")).unwrap();
+
+    let plan =
+        super::build_onboarding_plan(&roots, &central, &store, &OnboardingScanScope::Installed)
+            .unwrap();
+
+    assert_eq!(
+        copies(&plan),
+        vec![("codex".into(), former.join("theirs"), true)]
+    );
+    assert_eq!(plan.total_tools_scanned, 1, "one harness, both its folders");
+}
+
+/// A folder a harness left that another scanned harness deploys to now is the
+/// other's: `~/.config/agents/skills` was Kimi Code's and is Amp's. Listed under
+/// both, importing a skill of Amp's would deploy it to Kimi as well. With Kimi
+/// alone in the scan it is Kimi's former folder.
+#[test]
+fn a_former_dir_another_harness_uses_now_is_listed_once_as_the_others() {
+    let (_dir, home, central, store) = library();
+    let roots = HostRoots::under_home(&home);
+    for key in ["amp", "kimi_cli"] {
+        mark_installed_in(&roots, adapter_by_key(key).unwrap());
+    }
+    let shared = home.join(".config/agents/skills/theirs");
+    skill_at(&shared, "theirs", "hand-made");
+    let plan = |scope| super::build_onboarding_plan(&roots, &central, &store, &scope).unwrap();
+
+    assert_eq!(
+        copies(&plan(OnboardingScanScope::Installed)),
+        vec![("amp".into(), shared.clone(), false)]
+    );
+    assert_eq!(
+        copies(&plan(OnboardingScanScope::Selected(
+            vec!["kimi_cli".into()]
+        ))),
+        vec![("kimi_cli".into(), shared, true)]
+    );
+}
+
+/// A Deployment the redeploy has not moved is recorded, so it is never an
+/// original to import, whichever key its row carries: Clawdbot's row in the
+/// folder that is OpenClaw's former one now. One the app does not record is.
+#[test]
+fn an_unmoved_deployment_in_a_former_dir_is_not_an_original() {
+    let (_dir, home, central, store) = library();
+    let roots = HostRoots::under_home(&home);
+    mark_installed_in(&roots, adapter_by_key("openclaw").unwrap());
+    let former = home.join(".clawdbot/skills");
+    skill_at(&former.join("mine"), "mine", "ours, a copy edited since");
+    skill_at(&former.join("theirs"), "theirs", "hand-made");
+    fs::create_dir_all(former.join("broken")).unwrap();
+    store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "t1".into(),
+            skill_id: "s1".into(),
+            tool: "clawdbot".into(),
+            target_path: former.join("mine").to_string_lossy().into_owned(),
+            mode: SyncMode::Copy,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: None,
+        })
+        .unwrap();
+
+    let plan =
+        super::build_onboarding_plan(&roots, &central, &store, &OnboardingScanScope::Installed)
+            .unwrap();
+
+    assert_eq!(
+        copies(&plan),
+        vec![("openclaw".into(), former.join("theirs"), true)]
+    );
+    assert_eq!(plan.invalid.len(), 1, "its refused folders are listed too");
+    assert_eq!(plan.invalid[0].tool, "openclaw");
 }
 
 /// #46: a directory whose `SKILL.md` does not parse is never a group member;
@@ -175,7 +281,7 @@ fn invalid_manifests_are_listed_apart_from_the_groups() {
     let bare = home.path().join(".cursor/skills/scratch");
     fs::create_dir_all(&bare).unwrap();
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed).unwrap();
 
     assert_eq!(plan.group_count, 1);
     assert_eq!(plan.copy_count, 1);
@@ -205,7 +311,7 @@ fn plan_counts_groups_and_copies_separately() {
     installed_with_skill(home.path(), "claude_code", "foo", b"other");
     installed_with_skill(home.path(), "claude_code", "bar", b"bar");
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed).unwrap();
 
     assert_eq!(plan.group_count, 2);
     assert_eq!(plan.copy_count, 4);
@@ -224,8 +330,7 @@ fn a_group_whose_name_is_managed_carries_the_flag_and_the_skill_id() {
     let plan = build_onboarding_plan_in_home(
         &HostRoots::under_home(home.path()),
         &OnboardingScanScope::Installed,
-        None,
-        None,
+        &Ours::default(),
         &managed,
     )
     .unwrap();
