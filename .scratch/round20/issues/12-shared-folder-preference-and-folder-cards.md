@@ -114,3 +114,38 @@ previews "would move N" and runs as one redeploy action with a report.
     see every skill twice.
   - MBP: Pi, Claude Code and Codex hold 35 each, Antigravity the same set minus `genmedia`; `.agents` holds 11 of them.
   - Antigravity reads `.agents` at project scope only. Its global folder stays its own card (`~/.gemini/config/skills`).
+- 2026-12-31 (orchestrator): carried over from the read-only studies run beside ticket 21 (`reviews/round20-pre-11-15-read-only-studies.md` § S2). Read from the
+  code at `5dedcb65`, nothing run; the failures below are inferred from today's code plus this ticket's text.
+  - **First commit, backend only: separate "which folder is this row in" from "which folder should serve this
+    harness".** Today `serving_folder` returns `own_folder` for every key (`placement.rs` ~:289), so callers use the
+    two interchangeably; twelve production sites pass `PlacementSettings::default()`. Remove `Default` from the
+    settings so the compiler finds them (a derived default would be preference **off**), point
+    `skill_disable::global_folder` at `row_folder`, and add a test-only "Pi served by `.agents`" setting with tests
+    for Enable, Disable, the batch, the selection and the redeploy on an unmoved `pi` row.
+  - **If the serving rule is only filled in, three things break:**
+    - Enable loses a disabled row that has not moved: `take_disabled` deletes it (`skill_disable.rs` ~:454), the
+      batch then answers `.agents` for `pi`, the `row_folder == target` filter drops the planned row, and nothing
+      restores it.
+    - The saved selection loses Pi: 1.3.5 already wrote `global_selected_folders_v2`, so the startup migration returns
+      early (`settings.rs` ~:389). Q26 needs a translation of the stored keys, not the existing migration.
+    - The batch writes a second copy: an unmoved `pi` row is not among `.agents`' rows (`global_sync.rs` ~:550, ~:799).
+  - **Reachability is "served or owned":** `folder_reachable` (`placement.rs` ~:590) and the separate rule at
+    `global_sync.rs` ~:464. With "served" alone, `redeploy::plan` skips every `pi` row and nothing moves.
+  - **Readers of a dir want the harness's own dir:** `placement.rs` ~:568 asks `serving_folder`; after this ticket a
+    copy left in `~/.pi/agent/skills` would name no reader. Ticket 21's duplicate rule sits on the same function.
+  - **Turning the preference off needs one row to become several.** `redeploy::plan` only merges; nothing creates an
+    own-folder row, and the spec does not say what happens to the `.agents` copy.
+  - **Import near-misses:** an identical original in a harness's own folder is imported, `.agents` is written, and the
+    original stays unreported (`onboarding_import.rs` ~:545–583).
+  - **`shared_with` is own-folder identity** (`catalog.rs` ~:118): the shared-dir ask and the Add picker use it, so
+    between this ticket and 13 a harness-keyed Disable acts on a shared folder with no warning. Do not release 12
+    without 13.
+  - **"Seen twice":** the Settings warning calls `shadows` and `unknown` "shows twice"
+    (`harnessPresentation.ts` ~:92–102); the redeploy's rule is now stricter (`ShowsAll` only, ticket 21). One rule.
+  - **Also touched by the split:** `useSkillActions.ts` ~:489 (Retry's `folderOf` filter),
+    `skillPresentation.ts` ~:1078–1096 (strip marks), `bulkCounts.ts` ~:251 (arrivals), and the fixture's single
+    `globalFolderOf` (`src/fixtures/backend.ts`).
+  - **Unknown, small:** the pending count is computed twice (`useRedeploy.ts` ~:37, `RedeployOfferDialog.tsx` ~:26).
+  - BACKLOG #128 gets worse here: detection is read once per session (`useToolCatalog.ts` ~:30), core re-detects per
+    operation, so a preview and the cards can disagree. #113 gets cheaper (the divergent copy often no longer
+    occupies the target).

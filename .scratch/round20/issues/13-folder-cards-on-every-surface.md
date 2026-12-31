@@ -48,3 +48,15 @@ Disable on a shared folder applies to the folder, and its confirmation names eve
     disabling" alongside "Sync this". The run report's wording should acknowledge both the successful sync and the
     disable that is still pending, never "Not deployed" while a copy is on disk.
   - **NB3:** show "Removed … · Undo" only when the refreshed folder facts confirm the Disable finished.
+- 2026-12-31 (orchestrator): carried over from the read-only studies run beside ticket 21 (`reviews/round20-pre-11-15-read-only-studies.md`). Read, nothing run.
+  - **NB1 needs BACKLOG #65 (1):** `SkillTargetDto` carries no typed settled error, so a target row cannot read
+    "permission denied". Take it here or say it stays degraded.
+  - **`disable_pair` already resolves a pair to a folder** and mints the marker only after removal succeeds
+    (`skill_disable.rs` ~:214); the wire field is still `tool`. Harness keys must keep working through `row_folder`
+    (`core/tests/skill_disable.rs` ~:1813, ~:1826 disable with `kimi_cli` and expect the `amp` row to change).
+  - **Send the folder, not the harness:** `TargetsSection.tsx` ~:87–108 passes `mark.tool`; `mark.folder` exists.
+  - **Copy:** `useSkillActions.ts` ~:518 with `bulkCounts.disableConfirmLines` (the door owns the confirmation), not
+    `useSharedDirConfirmation`, which knows only `shared_with` siblings and not other readers (Q19).
+  - This ticket makes BACKLOG #126 and #64 (4) cheaper; it rewrites the "Deploy your N skills" ask without fixing
+    #125's scope.
+  - **Order:** core parts not beside 14's (`skill_disable.rs`, the catalog, the bindings).

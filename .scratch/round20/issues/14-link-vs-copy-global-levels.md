@@ -37,3 +37,21 @@ governs through the redeploy.
 ## Notes
 
 - Review: Astra and Sol in parallel. A link → copy switch replaces artifacts through the overwrite path (Q28).
+
+## Comments
+
+- 2026-12-31 (orchestrator): carried over from the read-only studies run beside ticket 21 (`reviews/round20-pre-11-15-read-only-studies.md`). Read, nothing run.
+  - **BACKLOG #129 first.** A copy write removes the deployed copy before it checks that the Library copy exists
+    (`sync_engine.rs` ~:356–375). Today only Deep Agents Code deploys by copy; this ticket lets any folder.
+  - **Decide first: Windows.** A link → copy switch is a genuine replacement, staged and swapped by atomic exchange;
+    Windows has none, so every such move is refused, still pending (`redeploy.rs` ~:1355). That refusal was accepted
+    as rare; here it is the normal case.
+  - **Copy → link never happens today:** `mode_holds` accepts a copy in a link folder (`redeploy.rs` ~:679) and an
+    identical copy is adopted. A recorded copy cannot say whether it was chosen or a fallback, so "a mode change moves
+    links ↔ copies" needs a recorded intent.
+  - **One owner of mode:** `placement::folder_mode` (~:429). It is re-derived at `global_sync.rs` ~:952,
+    `propagation.rs` ~:139 and `redeploy.rs` ~:905 (through `capability_entry`, so they agree today and would miss an
+    override), `library_move.rs` ~:2204 (`adapter_by_key`), and hard-coded `SyncMode::Symlink` at
+    `project_sync.rs` ~:309 and ~:614 (already wrong for Deep Agents Code's recorded mode).
+  - **Copy:** `staged_replace` (`redeploy.rs` ~:1366), not `sync_engine`'s in-place overwrite, which has no journal.
+  - BACKLOG #50 (copy replacement is not failure-atomic) bears on every copy this ticket adds.

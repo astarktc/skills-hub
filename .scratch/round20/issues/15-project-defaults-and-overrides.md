@@ -40,3 +40,19 @@ Every edit, reset or bulk reset previews and runs as one redeploy action with a 
   - frontend folds and hook flows.
 - BACKLOG #109 and #84 left the queue when tickets 12, 14 and 15 opened.
 - [ ] `npm run version:check && npm run check` is green.
+
+## Comments
+
+- 2026-12-31 (orchestrator): carried over from the read-only studies run beside ticket 21 (`reviews/round20-pre-11-15-read-only-studies.md`). Read, nothing run.
+  - **`alsoGlobal` compares a global folder key with a project harness key** (`projectPresentation.ts` ~:108): once
+    Pi is served globally by `agents_skills` and its project column is `pi`, the mark vanishes (inferred).
+  - **`project_sync::project_folder` (~:195) asks two questions:** which folder a row is in (lookups) and which
+    folder serves a harness (new assignments). Split it here; ticket 12 leaves it alone.
+  - **No example exists** for a value with its origin, sparse overrides, or an "overridden by" list. The nearest
+    shapes: Move Library folder's preview → ask → one mutation (`useSettingsState.ts` ~:282), and
+    `{ view, report }` / `{ report, projects }` responses (`commands/projects.rs` ~:165, ~:345).
+  - **`migrate_legacy_db_if_needed` relocates an old database** (inferred from its signature); the schema step to
+    copy is V12 (`skill_store.rs` ~:729) with an `ON DELETE CASCADE` child table (~:117).
+  - **Keep:** `configure_project_tools_unlocked` removes a folder's rows only when no kept harness is served by it
+    (`project_ops.rs` ~:291).
+  - BACKLOG #85 and #86 wait for this ticket (it changes the matrix's columns); #64 (1) gets cheaper with it.

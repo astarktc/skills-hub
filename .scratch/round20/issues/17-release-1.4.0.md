@@ -40,3 +40,12 @@ the operator can follow on his own machine.
   release to the Apple team signature, and this is BACKLOG #120's second acceptance check
   (`docs/macos-code-signing.md`). Before release, check the run log: `release.yml`'s "Verify codesign" passed on both
   macOS jobs.
+- 2026-12-31 (orchestrator): ticket 21 is done (`99103ffe`). For this ticket:
+  - **Copy pass:** ticket 21 added `overwriteAsk.consequence.allMoves`, `overwriteAsk.fileIs.*`,
+    `overwriteAsk.noFinalNewline`, `redeploy.report.editedKeptLine`, `redeploy.report.replacedTitle`,
+    `redeploy.report.replaced_one` / `_other`, `redeploy.report.left.use_unknown`, and reworded `redeploy.report.left.replaced` and `redeploy.report.refusedMessage`. Nobody has looked at these screens
+    in the fixture (`registry` and `redeploy` scenarios).
+  - **Smoke list candidate:** with the edited-copy ask open, edit a file in the old copy, then answer Delete: the
+    copy stays, the report says the answer wasn't used, and the copy is asked about again.
+  - **Before release:** BACKLOG #129 (a copy write can delete a deployed copy when the Library copy is missing) is
+    read, not run. Reproduce it; if real it is a removal-safety defect in what 1.4.0 ships (ticket 14 widens it).

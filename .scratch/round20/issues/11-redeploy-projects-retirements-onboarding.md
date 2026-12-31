@@ -45,3 +45,29 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
 ## Notes
 
 - Review: Astra and Sol in parallel. The project leg is a removal path (Q28).
+
+## Comments
+
+- 2026-12-31 (orchestrator): carried over from the read-only studies run beside ticket 21 (`reviews/round20-pre-11-15-read-only-studies.md`). Read from the code
+  at `5dedcb65`, nothing run; "inferred" marks a consequence of code not written yet. Verify before building on it.
+  - **Decide first: where a project row's old place is known.** Assignment rows store no path
+    (`skill_store.rs` ~:304) and the registry has former dirs for global scope only, so changing a project dir
+    repoints every old row at the new place before any redeploy. Example: a Kilo link in `.kilocode/skills`; upgrade,
+    decline the offer, Delete: the new path is absent, which counts as removed, and the old link is orphaned
+    (ADR-0007 rule 2). A stored path, or former project dirs in the registry.
+  - **Decide first: the `folder_missing` grain.** The spec's report lists it per move; the existing rule is one skip
+    per project, rows untouched (`project_sync.rs` ~:416–420).
+  - **Retired keys need an alias on read**, before the move runs: a stored `clawdbot` row is an unknown key, never
+    planned, and its folder is orphaned on Delete (inferred).
+  - **The journal needs a scope column on existing databases:** `CREATE TABLE IF NOT EXISTS redeploy_journal`
+    (`skill_store.rs` ~:50) changes nothing on a 1.3.5 database. V12 is the migration to copy; the V8 SQL re-key
+    (~:687) is not (it keeps `MIN(rowid)` whatever the row's state).
+  - **A project answer names the row id as well as the path** (ticket 10 review round 1, finding 2). Edited-copy
+    answers already carry a backend token for what was shown (`core/shown_copies.rs`, ticket 21); it is not tied to
+    the global row type.
+  - **Copy:** `library_move.rs` `Rows::{Global, Assignment}` for one operation over both tables, but placement's
+    capability, not its `adapter_by_key` lookup (~:2204); `global_sync::moved_elsewhere` (~:785), which project sync
+    has no counterpart of; `ownership::check` for onboarding's exclusion (today's is lexical, `onboarding.rs` ~:306).
+  - **Not in any criterion:** ignore-file patterns come from current dirs (`gitignore.rs` ~:35); nothing refreshes
+    them after a project dir moves.
+  - **Order:** this ticket runs before 12 and never beside it (same registry rows, redeploy plan and import).
