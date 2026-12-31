@@ -715,7 +715,7 @@ export const resources = {
         leaveShowsTwice: "it shows twice in {{readers}}",
         leaveStillVisible: "it stays visible in {{readers}}",
         leaveNowhere: "no detected harness reads it",
-        leaveUnknown: "Skills Hub doesn't know which harnesses still read this folder",
+        leaveUnknown: "it stays in the old folder, which a harness may still read",
         rowLabel: "{{name}} → {{tool}} at {{path}}",
         rowLabelEdited: "{{name}}: old copy for {{tool}} at {{path}}",
         rowLabelNth: "{{label}} ({{index}} of {{count}})",

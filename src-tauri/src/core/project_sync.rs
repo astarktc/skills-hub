@@ -271,8 +271,8 @@ fn unmoved_deployment(
 /// `tool_key` describes: placement's capability entry for that folder
 /// (`placement::capability_entry` — the folder's mode, never a pre-1.4.0
 /// member key's own), or the typed `UnknownTool` (also for a Tool that reads
-/// no project skills dir). Every entry sharing a folder names the same
-/// project dir, so the artifact a row locates through it is the row's own.
+/// no project skills dir). It says how the folder is deployed into, never where
+/// a row's artifact is ([`resolve_assignment_artifact`]).
 pub(crate) fn deploy_adapter(tool_key: &str) -> Result<&'static ToolAdapter> {
     let folder = row_folder(ScopeKind::Project, tool_key);
     placement::capability_entry(ScopeKind::Project, &folder)
@@ -1119,10 +1119,10 @@ pub struct AssignmentDecision {
 /// the row `disabled` — giving its path up, so no removal touches the folder
 /// and no pass re-materialises it until the skill is enabled — reported
 /// `Declined`. Each answer is bound to the path the ask showed: the
-/// assignment's destination is resolved now, under the guard (its project's
-/// root, its folder's project skills dir, its stored name), and an answer for
-/// another path — the project moved, the stored name changed since the ask —
-/// is stale: `Failed` `NotFound` (`target`, the asked path), nothing touched
+/// assignment's destination is read now, under the guard (the place its row
+/// records, [`resolve_assignment_artifact`]), and an answer for another path
+/// — the project's path was updated, or the redeploy moved the row since the
+/// ask — is stale: `Failed` `NotFound` (`target`, the asked path), nothing touched
 /// at either path, the row unchanged (a name that is not one folder name is
 /// its `INVALID_PATH` refusal instead). A row that is gone, disabled, of a
 /// disabled skill, or whose
