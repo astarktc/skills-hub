@@ -489,8 +489,16 @@ fn resync_updates_all() {
     assert!(target2.exists(), "skill-b target should exist after resync");
 }
 
+/// One failed row neither aborts the re-sync nor costs the project anything:
+/// with its Library copy gone, a Deployment keeps its artifact, its row its
+/// claim, and the failure is the typed missing source — linked or copied.
 #[test]
 fn resync_continues_on_error() {
+    resync_past_a_missing_library_copy("cursor", ".agents/skills/bad-skill", false);
+    resync_past_a_missing_library_copy(copy_only_tool(), ".deepagents/skills/bad-skill", true);
+}
+
+fn resync_past_a_missing_library_copy(tool: &str, artifact: &str, copied: bool) {
     let (_db_dir, store) = make_store();
     let tmpdir = tempfile::tempdir().expect("tmpdir");
 
@@ -532,7 +540,7 @@ fn resync_continues_on_error() {
         &central_repo_of(&store),
         &project,
         &skill1,
-        "cursor",
+        tool,
         2000,
     )
     .expect("assign ok-skill");
@@ -541,10 +549,17 @@ fn resync_continues_on_error() {
         &central_repo_of(&store),
         &project,
         &bad_skill,
-        "cursor",
+        tool,
         2000,
     )
     .expect("assign bad-skill");
+
+    let deployed = store
+        .get_project_skill_assignment(&project.id, &bad_skill.id, tool)
+        .unwrap()
+        .expect("bad assignment should exist");
+    assert_eq!(deployed.mode.can_drift(), copied, "{tool}: test premise");
+    let artifact = project_dir.join(artifact);
 
     // Delete the source of bad-skill to cause resync failure
     fs::remove_dir_all(&bad_skill_dir).expect("remove bad-skill source");
@@ -553,15 +568,34 @@ fn resync_continues_on_error() {
     let report = project_sync::resync_project(&store, &central_repo_of(&store), &project.id, 3000)
         .expect("resync_project should succeed overall");
 
+    // Nothing could be written, so nothing deployed may be gone: a copy may be
+    // the last one of the skill's files (BACKLOG #129).
+    assert!(
+        fs::symlink_metadata(&artifact).is_ok(),
+        "{tool}: the deployed artifact is still there"
+    );
+    if copied {
+        assert_eq!(
+            fs::read_to_string(artifact.join("SKILL.md")).expect("the copy's file"),
+            "# Test Skill\nTest content."
+        );
+    }
+
     assert_eq!(report.synced(), 1, "one assignment should succeed");
     assert_eq!(report.failed(), 1, "one assignment should fail");
 
     // Verify the failed assignment has error status in DB
     let bad_assignment = store
-        .get_project_skill_assignment(&project.id, &bad_skill.id, "cursor")
+        .get_project_skill_assignment(&project.id, &bad_skill.id, tool)
         .unwrap()
         .expect("bad assignment should exist");
     assert_eq!(bad_assignment.status, SyncStatus::Error);
+    // The artifact is still the row's own: its claim and evidence stand.
+    assert_eq!(
+        (bad_assignment.synced_at, &bad_assignment.content_hash),
+        (Some(2000), &deployed.content_hash),
+        "{tool}"
+    );
 
     // The failure is report data naming the kept row, classified after the
     // row's `last_error` was written (the typed error carries the same chain).
@@ -575,7 +609,7 @@ fn resync_continues_on_error() {
         Some(bad_assignment.id.as_str())
     );
     assert_eq!(failed.skill_name, "bad-skill");
-    assert_eq!(failed.tool, "cursor");
+    assert_eq!(failed.tool, tool);
     let project_sync::ProjectSyncOutcomeStatus::Failed { error } = &failed.status else {
         panic!("expected Failed, got {:?}", failed.status);
     };
@@ -583,15 +617,15 @@ fn resync_continues_on_error() {
     let bad_source = bad_skill_dir.to_string_lossy().to_string();
     assert!(last_error.contains(&bad_source), "{last_error}");
     match error {
-        crate::core::errors::CommandError::InvalidPath { path, .. } => {
-            assert_eq!(path, &bad_source)
+        crate::core::errors::CommandError::InvalidPath { path, reason } => {
+            assert_eq!((path, reason.as_str()), (&bad_source, "missing"))
         }
         other => panic!("expected the typed missing-source error, got {other:?}"),
     }
 
     // Verify the successful assignment has synced status
     let ok_assignment = store
-        .get_project_skill_assignment(&project.id, &skill1.id, "cursor")
+        .get_project_skill_assignment(&project.id, &skill1.id, tool)
         .unwrap()
         .expect("ok assignment should exist");
     assert_eq!(ok_assignment.status, SyncStatus::Synced);

@@ -532,7 +532,7 @@ export function createFixtureBackend(
     }
     if (skill.files.length === 0) {
       recordFailedTargets(skill, row);
-      return { status: "failed", error: { code: "CENTRAL_PATH_MISSING", path: skill.dto.central_path } };
+      return { status: "failed", error: missingSource(skill) };
     }
     const occupantIndex = foreignAt(row.path);
     // Rust `global_sync::row_evidence`: the row's own copy at the skill's
@@ -1072,18 +1072,16 @@ export function createFixtureBackend(
     let error: CommandError | null = null;
     if (!project.path_exists) error = { code: "INVALID_PATH", path: project.path, reason: "missing" };
     else if (!skill || skill.files.length === 0)
-      error = { code: "CENTRAL_PATH_MISSING", path: skill?.dto.central_path ?? a.skill_name };
+      error = { code: "INVALID_PATH", path: skill?.dto.central_path ?? a.skill_name, reason: "missing" };
     else if (state.unwritableProjectTools.includes(`${project.id}:${a.tool}`))
       error = { code: "TOOL_NOT_WRITABLE", tool: a.tool, path: dir };
     if (error) {
       a.status = "error";
       // `last_error` carries the backend's diagnostic chain (never user copy).
       a.last_error =
-        error.code === "TOOL_NOT_WRITABLE"
-          ? permissionDeniedText(`${dir}/${a.skill_name}`)
-          : error.code === "INVALID_PATH"
-            ? `project directory not found: ${error.path}`
-            : `central copy not found: ${skill?.dto.central_path ?? a.skill_name}`;
+        error.code === "INVALID_PATH"
+          ? `invalid path (${error.reason}): ${error.path}`
+          : permissionDeniedText(`${dir}/${a.skill_name}`);
       return { status: "failed", error };
     }
     if (state.projectOccupants.includes(path)) {
@@ -1409,7 +1407,7 @@ export function createFixtureBackend(
     if (!skill.dto.invocation_override?.conflict) clearHealth(skill, EDIT_FAMILY);
   };
 
-  /** A missing central copy, as Propagation reports it per target. */
+  /** A missing central copy, as every write of it reports it per target. */
   const missingSource = (skill: FixtureSkill): CommandError => ({
     code: "INVALID_PATH",
     path: skill.dto.central_path,

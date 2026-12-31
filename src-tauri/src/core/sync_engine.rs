@@ -298,14 +298,6 @@ fn hybrid_with_overwrite(
     parents: TargetParents<'_>,
     library: &ProtectedLibrary<'_>,
 ) -> Result<SyncOutcome> {
-    // A missing source must fail like it does in copy mode; without this a
-    // dangling symlink would be created and recorded as a successful sync.
-    if !source.is_dir() {
-        anyhow::bail!(SignalError::InvalidPath {
-            path: source.to_string_lossy().into_owned(),
-            reason: "missing".to_string(),
-        });
-    }
     let mut did_replace = false;
     if std::fs::symlink_metadata(target).is_ok() {
         if is_same_link(target, source) {
@@ -409,7 +401,9 @@ fn replace_occupant(
 /// [`Replace::or_same_content`], to admit an identical one. Whether a folder
 /// in the way is replaced is `replace`'s rule, decided when it is met. An
 /// overwrite's replacement never reaches `library` or `source`
-/// ([`removal_fence`]).
+/// ([`removal_fence`]). A `source` that is not there (the skill's Library copy
+/// is gone) is refused in every mode with the typed `InvalidPath` `missing`,
+/// the destination untouched.
 pub(crate) fn sync_dir_for_tool_with_overwrite(
     adapter: &ToolAdapter,
     source: &Path,
@@ -465,6 +459,16 @@ fn sync_dir_for_tool(
     library: &ProtectedLibrary<'_>,
 ) -> Result<SyncOutcome> {
     admit_destination(target, &replace, library)?;
+    // Before either leg touches the destination: a link would dangle and be
+    // recorded as a successful sync, and a copy would remove the folder in its
+    // way — possibly the last copy of the skill's files — and then have
+    // nothing to put there.
+    if !source.is_dir() {
+        anyhow::bail!(SignalError::InvalidPath {
+            path: source.to_string_lossy().into_owned(),
+            reason: "missing".to_string(),
+        });
+    }
     if !adapter.supports_symlink {
         return copy_with_overwrite(source, identity, target, replace, parents, library);
     }

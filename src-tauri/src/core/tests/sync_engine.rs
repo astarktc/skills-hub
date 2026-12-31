@@ -1,7 +1,8 @@
 use std::fs;
 
-use crate::core::content_identity::Source;
+use crate::core::content_identity::{self, Source};
 use crate::core::errors::CommandError;
+use crate::core::ownership::Deployed;
 use crate::core::removal_fence::ProtectedLibrary;
 use crate::core::sync_engine::{
     copy_dir_recursive, remove_admitted, sync_dir_for_tool_with_overwrite, sync_dir_hybrid,
@@ -137,27 +138,71 @@ fn hybrid_sync_creates_link_and_is_idempotent_when_same_link() {
     }
 }
 
-/// A missing source is a typed failure in symlink mode too — never a
-/// dangling link recorded as a successful sync.
+/// A missing source refuses the write before the destination is touched, in
+/// link and copy mode alike: no dangling link recorded as a successful sync,
+/// no parent folder made for nothing, and no folder removed for a replacement
+/// that cannot follow — neither our own copy (possibly the last one of the
+/// skill's files) nor the folder an Overwrite answer named (BACKLOG #129).
 #[test]
-fn hybrid_sync_refuses_missing_source() {
-    let dst_dir = tempfile::tempdir().unwrap();
-    let target = dst_dir.path().join("t");
-    let source = dst_dir.path().join("no-such-source");
+fn a_missing_source_refuses_the_write_and_touches_nothing() {
+    for supports_symlink in [true, false] {
+        let mut adapter = adapter_by_key("claude_code").unwrap().clone();
+        adapter.supports_symlink = supports_symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("no-such-source");
+        let refuse = |target: &std::path::Path, replace: Replace<'_>| {
+            sync_dir_for_tool_with_overwrite(
+                &adapter,
+                &source,
+                Source::Directory(&source),
+                target,
+                replace,
+                &ProtectedLibrary::unrecorded(),
+            )
+            .unwrap_err()
+        };
+        let assert_typed = |err: anyhow::Error| {
+            assert_eq!(
+                missing_path(&err).as_deref(),
+                Some(&*source.to_string_lossy()),
+                "supports_symlink={supports_symlink}: {err:#}"
+            );
+        };
 
-    let err = sync_dir_hybrid_with_overwrite(&source, Source::Directory(&source), &target, true)
-        .unwrap_err();
-    match err.downcast_ref::<crate::core::errors::SignalError>() {
-        Some(crate::core::errors::SignalError::InvalidPath { path, reason }) => {
-            assert_eq!(path, &source.to_string_lossy());
-            assert_eq!(reason, "missing");
-        }
-        other => panic!("expected InvalidPath, got {other:?}"),
+        let ours = dir.path().join("skills/ours");
+        fs::create_dir_all(&ours).unwrap();
+        fs::write(ours.join("SKILL.md"), b"deployed").unwrap();
+        let deployed = Deployed::recorded(
+            true,
+            Some(&source),
+            content_identity::read(Source::Directory(&ours)).as_deref(),
+        );
+        let err = refuse(&ours, Replace::if_ours(&deployed));
+        assert_eq!(
+            fs::read(ours.join("SKILL.md")).ok().as_deref(),
+            Some(&b"deployed"[..]),
+            "supports_symlink={supports_symlink}: our own copy stays"
+        );
+        assert_typed(err);
+
+        let foreign = dir.path().join("skills/foreign");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join("notes.md"), b"the operator's").unwrap();
+        let err = refuse(&foreign, Replace::confirmed());
+        assert_eq!(
+            fs::read(foreign.join("notes.md")).ok().as_deref(),
+            Some(&b"the operator's"[..]),
+            "supports_symlink={supports_symlink}: the operator's folder stays"
+        );
+        assert_typed(err);
+
+        let err = refuse(&dir.path().join("not-yet/skills/new"), Replace::never());
+        assert!(
+            fs::symlink_metadata(dir.path().join("not-yet")).is_err(),
+            "supports_symlink={supports_symlink}: nothing is created"
+        );
+        assert_typed(err);
     }
-    assert!(
-        fs::symlink_metadata(&target).is_err(),
-        "no dangling link may be created"
-    );
 }
 
 #[test]
