@@ -3596,10 +3596,11 @@ fn an_overwrite_answer_reaches_only_the_asked_row_and_path() {
         answered.items[0].assignment_id.as_deref(),
         Some("pa-trae_cn")
     );
-    assert!(matches!(
-        answered.items[0].status,
-        ProjectSyncOutcomeStatus::Overwritten { .. }
-    ));
+    assert_eq!(answered.items[0].folder_key, "trae");
+    let ProjectSyncOutcomeStatus::Overwritten { path: replaced } = &answered.items[0].status else {
+        panic!("not overwritten: {answered:?}");
+    };
+    assert_eq!(replaced, path, "the line names the folder it replaced");
     assert!(
         previous
             .symlink_metadata()
@@ -3806,5 +3807,39 @@ fn a_disabled_sibling_hides_no_failure_and_no_live_link_from_listing_or_total() 
     assert_eq!(
         store.project_aggregate(&project.id).unwrap().sync_status,
         ProjectSyncStatus::Error
+    );
+}
+
+/// The folder in the way was moved aside while the ask was open: the answered
+/// Overwrite replaces nothing, so it is a plain deploy, never `overwritten`.
+#[test]
+fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_deploy() {
+    use crate::core::global_sync::OverrideDecision;
+    let (_db_dir, store) = make_store();
+    let tmpdir = tempfile::tempdir().unwrap();
+    let (project, skill, dir) = missing_folder_fixture(tmpdir.path(), &store, "emptied");
+    colliding_row(&store, &project, &skill, &dir);
+    let occupant = dir.join(".claude/skills").join(&skill.name);
+    let asked = asked_path(&store, &project.id, &skill.id, "claude_code");
+    fs::rename(&occupant, dir.join(".claude/skills/moved-aside")).unwrap();
+
+    let report = project_sync::resolve_collisions(
+        &store,
+        &central_repo_of(&store),
+        &[project_sync::AssignmentDecision {
+            project_id: project.id.clone(),
+            skill_id: skill.id.clone(),
+            tool: "claude_code".into(),
+            path: asked,
+            decision: OverrideDecision::Overwrite,
+        }],
+        3000,
+    )
+    .unwrap();
+
+    assert!(
+        matches!(report.items[0].status, ProjectSyncOutcomeStatus::Synced),
+        "{:?}",
+        report.items[0].status
     );
 }
