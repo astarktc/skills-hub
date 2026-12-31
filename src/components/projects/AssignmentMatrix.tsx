@@ -1,5 +1,5 @@
 import { Fragment, memo, useCallback, useLayoutEffect, useMemo, useRef } from "react";
-import { GitBranch, Globe, LoaderCircle, RefreshCw, Search, Settings } from "lucide-react";
+import { FolderInput, GitBranch, Globe, LoaderCircle, RefreshCw, Search, Settings } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/badge";
@@ -45,6 +45,8 @@ export type AssignmentMatrixProps = {
   undoCell: string | null;
   onUndoUnassign: (skillId: string, tool: string) => void;
   onSyncCell: (skillId: string, tool: string) => void;
+  /** Settings → Harnesses: Move Deployments, for a cell that waits to move. */
+  onOpenHarnesses: () => void;
   onAssignAll: (skill: ManagedSkill) => void;
   onUnassignAll: (skill: ManagedSkill) => void;
   onConfigureTools: () => void;
@@ -81,6 +83,7 @@ const AssignmentMatrix = ({
   undoCell,
   onUndoUnassign,
   onSyncCell,
+  onOpenHarnesses,
   onAssignAll,
   onUnassignAll,
   onConfigureTools,
@@ -143,6 +146,7 @@ const AssignmentMatrix = ({
     undoCell,
     onUndoUnassign,
     onSyncCell,
+    onOpenHarnesses,
     onAssignAll,
     onUnassignAll,
     t,
@@ -286,6 +290,8 @@ type MatrixRowProps = {
   undoCell: string | null;
   onUndoUnassign: (skillId: string, tool: string) => void;
   onSyncCell: (skillId: string, tool: string) => void;
+  /** Settings → Harnesses: Move Deployments, for a cell that waits to move. */
+  onOpenHarnesses: () => void;
   onAssignAll: (skill: ManagedSkill) => void;
   onUnassignAll: (skill: ManagedSkill) => void;
   t: TFunction;
@@ -304,6 +310,7 @@ const MatrixRow = memo(
     undoCell,
     onUndoUnassign,
     onSyncCell,
+    onOpenHarnesses,
     onAssignAll,
     onUnassignAll,
     t,
@@ -339,6 +346,7 @@ const MatrixRow = memo(
             undoable={undoCell === `${skill.id}:${column.key}` && skill.unlocatable !== "central_missing"}
             onUndo={onUndoUnassign}
             onSync={onSyncCell}
+            onMove={onOpenHarnesses}
             t={t}
           />
         ))}
@@ -390,6 +398,7 @@ type MatrixCellViewProps = {
   undoable: boolean;
   onUndo: (skillId: string, tool: string) => void;
   onSync: (skillId: string, tool: string) => void;
+  onMove: () => void;
   t: TFunction;
 };
 
@@ -397,8 +406,8 @@ type MatrixCellViewProps = {
  * One cell: a `<label>` spanning the cell is the checkbox's hit area (≥ the
  * 24 px floor: the cell is the 36 px row), then the mark, "also global" and
  * the state's word (shown on hover and focus; always in the checkbox's
- * name), then **Sync this** for a stale, missing or failed assignment — or,
- * for five seconds after the cell's toggle-off, **Undo** (D21).
+ * name), then **Sync this** for a stale, missing or failed assignment, or the
+ * way to Move Deployments for one that waits to move — or, for five seconds after the cell's toggle-off, **Undo** (D21).
  */
 function MatrixCellView({
   skill,
@@ -411,6 +420,7 @@ function MatrixCellView({
   undoable,
   onUndo,
   onSync,
+  onMove,
   t,
 }: MatrixCellViewProps) {
   const cell = matrixCell({ skill, tool: { key: column.key, label: column.label }, assignment, inFlight }, t);
@@ -423,8 +433,8 @@ function MatrixCellView({
   // <body>).
   const checkboxRef = useRef<HTMLButtonElement>(null);
   const trailingFocused = useRef(false);
-  const repairable = cell.repairs.includes("sync");
-  const trailing = undoable ? "undo" : repairable ? "sync" : null;
+  const [repair] = cell.repairs;
+  const trailing = undoable ? "undo" : (repair ?? null);
   useLayoutEffect(() => {
     if (trailing || !trailingFocused.current) return;
     trailingFocused.current = false;
@@ -494,6 +504,18 @@ function MatrixCellView({
             }}
           >
             {t("projectsSurface.cell.undo")}
+          </Button>
+        ) : trailing === "move" ? (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="mr-1"
+            aria-label={t("projectsSurface.pendingMoveNamed", { skill: skill.name, tool: column.label })}
+            title={t("projectsSurface.pendingMoveNamed", { skill: skill.name, tool: column.label })}
+            {...trailingFocus}
+            onClick={onMove}
+          >
+            <FolderInput />
           </Button>
         ) : trailing === "sync" ? (
           <Button

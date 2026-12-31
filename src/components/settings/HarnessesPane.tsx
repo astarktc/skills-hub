@@ -14,6 +14,7 @@ import {
   harnessListGroups,
   type UndetectedReader,
 } from "../../lib/harnessPresentation";
+import type { Redeploy } from "../../hooks/useRedeploy";
 import { PaneHeader, SettingGroup } from "./PaneDialog";
 
 type HarnessesPaneProps = {
@@ -33,11 +34,11 @@ type HarnessesPaneProps = {
   /** Why every mutation control here is held while an action runs (D19) — a save included — or null. */
   blockedReason: string | null;
   /**
-   * The redeploy (round 20 #108): how many Deployments are still to move or
-   * decide (the preview's count) and the run. A declined launch offer stays
-   * reachable here.
+   * The redeploy (round 20 #108): what is left to do, in words
+   * (`redeployLineCopy`), and the run. A declined launch offer stays reachable
+   * here.
    */
-  redeploy: { pendingCount: number; onRun: () => void };
+  redeploy: { line: Redeploy["line"]; onRun: () => void };
   t: TFunction;
 };
 
@@ -138,13 +139,13 @@ export function HarnessesPane({
         <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.harnesses.offKeeps")}</p>
       </div>
 
-      {redeploy.pendingCount > 0 ? (
+      {redeploy.line ? (
         <div className="flex items-start justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
           <div className="flex min-w-0 flex-col gap-0.5">
             <p className="m-0 text-sm font-medium text-foreground">
-              {t("redeploy.line", { count: redeploy.pendingCount })}
+              {redeploy.line.line}
             </p>
-            <p className="m-0 text-xs text-muted-foreground">{t("redeploy.lineHint")}</p>
+            <p className="m-0 text-xs text-muted-foreground">{redeploy.line.hint}</p>
           </div>
           <Button
             variant="outline"
@@ -156,7 +157,7 @@ export function HarnessesPane({
             focusableWhenDisabled
             title={blockedReason ?? undefined}
           >
-            {t("redeploy.lineAction")}
+            {redeploy.line.action}
           </Button>
         </div>
       ) : null}

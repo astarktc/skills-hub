@@ -40,8 +40,13 @@ export const MATRIX_CELL_MARK: Readonly<Record<AssignedCellState, StripMarkState
   disabled: "disabled",
 };
 
-/** A cell's repair: re-sync this one assignment (stale, missing, failed). */
-export type MatrixCellRepair = "sync";
+/**
+ * A cell's repair: re-sync this one assignment (stale, missing, failed), or
+ * `move` — its Deployment waits to move to the folder the harness uses now,
+ * which only Move Deployments (Settings → Harnesses) does; a re-sync would
+ * write the old place again.
+ */
+export type MatrixCellRepair = "sync" | "move";
 
 export type MatrixCell = {
   state: MatrixCellState;
@@ -80,7 +85,7 @@ export type MatrixCellInput = {
   };
   /** The project Tool: its key and the Tool catalog's label. */
   tool: { key: string; label: string };
-  assignment: Pick<ProjectSkillAssignmentDto, "status" | "last_error"> | undefined;
+  assignment: Pick<ProjectSkillAssignmentDto, "status" | "last_error" | "pending_move_from"> | undefined;
   /** The running action is about this cell (the reporter's pending cells). */
   inFlight: boolean;
 };
@@ -107,12 +112,16 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
       : STATE_OF[assignment.status];
   const alsoGlobal = skill.targets.some((target) => target.tool === tool.key && isLiveTarget(target));
   const assigned = state !== "unassigned";
+  // Switched off, nothing of it is on disk to move.
+  const waitsAt = state === "disabled" ? null : (assignment?.pending_move_from ?? null);
   const word = inFlight
     ? t("projectsSurface.cell.syncing")
-    : assigned
-      ? t(`projectsSurface.state.${state}`)
-      : null;
-  const detail = inFlight
+    : waitsAt !== null
+      ? t("projectsSurface.cell.pendingMove")
+      : assigned
+        ? t(`projectsSurface.state.${state}`)
+        : null;
+  const stateDetail = inFlight
     ? null
     : state === "failed"
       ? assignment?.last_error
@@ -123,6 +132,14 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
         : assigned
           ? t(`projectsSurface.detail.${state}`)
           : null;
+  // Where it is comes first; what is wrong there, if anything, after it.
+  const detail =
+    inFlight || waitsAt === null
+      ? stateDetail
+      : [
+          t("projectsSurface.detail.pendingMove", { path: waitsAt }),
+          ...(REPAIRABLE.has(state) && stateDetail ? [stateDetail] : []),
+        ].join(" \u2014 ");
   const parts = [word ?? t("projectsSurface.cell.notAssigned"), detail].filter(Boolean).join(" \u2014 ");
   const name = [
     t("projectsSurface.cell.name", { skill: skill.name, tool: tool.label, state: parts }),
@@ -137,7 +154,7 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
     name,
     alsoGlobal,
     // Kept while the cell's own action runs (its button pends and holds focus).
-    repairs: REPAIRABLE.has(state) ? ["sync"] : [],
+    repairs: waitsAt !== null ? ["move"] : REPAIRABLE.has(state) ? ["sync"] : [],
     inFlight,
   };
 }
@@ -163,17 +180,36 @@ export function projectToolLabel(tool: { label: string; constituents: readonly s
 export type MatrixColumn = { key: string; folder: string; label: string; detected: boolean };
 
 export function matrixColumns(
-  tools: readonly { tool: string; folder_key: string }[],
+  tools: readonly { tool: string; folder_key: string; awaits_rekey: boolean }[],
   labelOf: (tool: string) => string,
   /** Installed project Tool keys; null while the catalog has not loaded (nothing is called "not detected"). */
   installed: readonly string[] | null,
 ): MatrixColumn[] {
-  return tools.map(({ tool, folder_key }) => ({
+  return tools.map(({ tool, folder_key, awaits_rekey }) => ({
     key: tool,
     folder: folder_key,
     label: labelOf(tool),
-    detected: installed === null || installed.includes(tool),
+    // The project catalog does not list one that awaits its re-key, so it says
+    // nothing about it being here.
+    detected: installed === null || awaits_rekey || installed.includes(tool),
   }));
+}
+
+/** A configured harness the project catalog lists no more, as Configure harnesses shows it. */
+export type AwaitingHarness = { key: string; label: string };
+
+/**
+ * The project's harnesses stored under a key no catalog row carries (one that
+ * joined a group since, or was renamed), each named, so the dialog lists it as
+ * a row of its own: seen, and removable, under the very key it is stored as.
+ * It is never folded into the row it will become: saving that would drop its
+ * Deployments for a choice nobody made.
+ */
+export function awaitingHarnesses(
+  tools: readonly { tool: string; awaits_rekey: boolean }[],
+  labelOf: (tool: string) => string,
+): AwaitingHarness[] {
+  return tools.filter((tool) => tool.awaits_rekey).map(({ tool }) => ({ key: tool, label: labelOf(tool) }));
 }
 
 /** The matrix chips: Assigned · Issues (All is the lens's "all"). */

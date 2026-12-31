@@ -48,7 +48,7 @@ const PROJECT: ProjectDto = {
 };
 const VIEW: ProjectViewDto = {
   project: PROJECT,
-  tools: ["claude_code", "cursor"].map((tool) => ({ id: `p1:${tool}`, project_id: "p1", tool, folder_key: tool })),
+  tools: ["claude_code", "cursor"].map((tool) => ({ id: `p1:${tool}`, project_id: "p1", tool, folder_key: tool, awaits_rekey: false })),
   assignments: [
     {
       id: "a1",
@@ -64,6 +64,7 @@ const VIEW: ProjectViewDto = {
       created_at: 1,
       disabled: false,
       deployed: true,
+      pending_move_from: null,
     },
   ],
   reconciled: true,

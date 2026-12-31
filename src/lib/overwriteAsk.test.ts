@@ -28,6 +28,7 @@ import {
   editedCopyHints,
   keepAllLine,
   askRowLabels,
+  askRowWhere,
   type OverwriteRow,
 } from "./overwriteAsk";
 
@@ -305,6 +306,7 @@ describe("the redeploy's ask", () => {
     cause: "correction",
     rows: [{ id: `r-${skill}`, tool: "codex", from: `/h/.codex/skills/${skill}`, entry_id: skill === "b" ? "e-b" : null }],
     status,
+    identity: status.status === "failed" ? `token-${skill}` : null,
     overwritten: false,
   });
   const first: RedeployReport = {
@@ -350,6 +352,7 @@ describe("the redeploy's ask", () => {
         scope: { kind: "redeploy", projectId: null },
         question: "occupied",
         rowIds: ["r-a"],
+        identity: "token-a",
       },
       {
         skillId: "b",
@@ -381,11 +384,35 @@ describe("the redeploy's ask", () => {
         folder_key: "agents_skills",
         row_ids: ["r-a"],
         path: "/h/.agents/skills/a",
+        identity: "token-a",
         decision: "keep",
       },
       { question: "edited_copy", entry_id: "e-b", path: "/h/.codex/skills/b", identity: null, decision: "delete" },
     ]);
     expect(redeployAnswers(rows, ["overwrite", "keep"])[1]).toMatchObject({ decision: "leave" });
+  });
+
+  it("a project's rows name their project in what is seen and in what is read out", () => {
+    const t = (key: string, opts?: Record<string, unknown>) => (opts ? `${key} ${JSON.stringify(opts)}` : key);
+    const inProject = (report: RedeployReport, id: string): RedeployReport => ({
+      ...report,
+      moves: report.moves.map((item) => ({ ...item, project_id: id })),
+      edited_copies: report.edited_copies.map((item) => ({ ...item, project_id: id })),
+    });
+    const rows = redeployAskRows(
+      inProject(first, "p1"),
+      { agents_skills: ".agents/skills", codex: "Codex" },
+      { p1: "webapp" },
+    );
+    expect(rows.map((row) => row.projectLabel)).toEqual(["webapp", "webapp"]);
+    const labels = askRowLabels(rows, t);
+    for (const [i, row] of rows.entries()) {
+      const where = askRowWhere(row, t);
+      expect(where).toBe(t("overwriteAsk.inProject", { tool: row.toolLabel, project: "webapp" }));
+      expect(labels[i]).toContain("webapp");
+    }
+    // A global row says its harness alone.
+    expect(redeployAskRows(first, {}).map((row) => askRowWhere(row, t))).toEqual(["agents_skills", "codex"]);
   });
 
   it("merges the retry: asked moves replaced, a deleted edited copy reads moved", () => {
@@ -541,6 +568,7 @@ describe("the redeploy's ask", () => {
 
   it("the merged report keeps the answers the retry refused as stale", () => {
     const refused = {
+      project_id: null,
       path: "/h/.codex/skills/b",
       error: { code: "NOT_FOUND" as const, kind: "redeploy_question", id: "e-b" },
     };

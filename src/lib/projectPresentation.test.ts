@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { resources } from "../i18n/resources";
 import {
   assignTargetState,
+  awaitingHarnesses,
   matrixFocusAfterLeave,
   MATRIX_CELL_MARK,
   MATRIX_STATES,
@@ -42,7 +43,7 @@ describe("matrixCell", () => {
     ["error", "failed", "failed", ["sync"]],
     ["disabled", "disabled", "disabled", []],
   ] as const)("status %s reads %s with the strip's %s mark", (status, state, mark, repairs) => {
-    const out = cell({ assignment: { status, last_error: null } });
+    const out = cell({ assignment: { status, last_error: null, pending_move_from: null } });
     expect(out.state).toBe(state);
     expect(out.mark).toBe(mark);
     expect(out.repairs).toEqual(repairs);
@@ -53,7 +54,7 @@ describe("matrixCell", () => {
   });
 
   it("a failed cell names its error", () => {
-    const out = cell({ assignment: { status: "error", last_error: "Permission denied (os error 13)" } });
+    const out = cell({ assignment: { status: "error", last_error: "Permission denied (os error 13)", pending_move_from: null } });
     expect(out.detail).toBe(t("projectsSurface.detail.failedWith", { error: "Permission denied (os error 13)" }));
     expect(out.name).toContain("Permission denied (os error 13)");
   });
@@ -63,7 +64,7 @@ describe("matrixCell", () => {
     const unassigned = matrixCell({ skill: global, tool, assignment: undefined, inFlight: false }, t);
     expect(unassigned).toMatchObject({ alsoGlobal: true, assigned: false, state: "unassigned" });
     expect(unassigned.name.endsWith(", projectsSurface.cell.alsoGlobal")).toBe(true);
-    const assigned = matrixCell({ skill: global, tool, assignment: { status: "synced", last_error: null }, inFlight: false }, t);
+    const assigned = matrixCell({ skill: global, tool, assignment: { status: "synced", last_error: null, pending_move_from: null }, inFlight: false }, t);
     expect(assigned).toMatchObject({ alsoGlobal: true, assigned: true, state: "synced" });
     // A disabled global row, or a never-synced error row, is not a deployment.
     for (const target of [
@@ -77,15 +78,64 @@ describe("matrixCell", () => {
 
   it("a skill disabled at skill grain reads disabled whatever its row says, with no repair", () => {
     const out = matrixCell(
-      { skill: skill({ disabled_at: 5 }), tool, assignment: { status: "error", last_error: "x" }, inFlight: false },
+      { skill: skill({ disabled_at: 5 }), tool, assignment: { status: "error", last_error: "x", pending_move_from: null }, inFlight: false },
       t,
     );
     expect(out).toMatchObject({ state: "disabled", mark: "disabled", repairs: [], detail: "projectsSurface.detail.skillDisabled" });
   });
 
   it("a cell the running action is about says so and keeps its repair (the button pends, holding focus)", () => {
-    const out = cell({ assignment: { status: "stale", last_error: null }, inFlight: true });
+    const out = cell({ assignment: { status: "stale", last_error: null, pending_move_from: null }, inFlight: true });
     expect(out).toMatchObject({ inFlight: true, word: "projectsSurface.cell.syncing", repairs: ["sync"], detail: null });
+  });
+});
+
+describe("a Deployment that waits to move (round 20 #108)", () => {
+  const from = "/work/webapp/.kilocode/skills/tdd";
+  const detail = t("projectsSurface.detail.pendingMove", { path: from });
+
+  it("says where it still is, and its one repair is the move, never a re-sync", () => {
+    const out = cell({ assignment: { status: "synced", last_error: null, pending_move_from: from } });
+    expect(out).toMatchObject({ assigned: true, word: "projectsSurface.cell.pendingMove", detail, repairs: ["move"] });
+    expect(out.name).toContain(from);
+  });
+
+  it.each([
+    ["error", "boom", t("projectsSurface.detail.failedWith", { error: "boom" })],
+    ["missing", null, "projectsSurface.detail.missing"],
+  ] as const)("keeps what is wrong with it beside that: %s", (status, last_error, wrong) => {
+    const out = cell({ assignment: { status, last_error, pending_move_from: from } });
+    expect(out.detail).toContain(detail);
+    expect(out.detail).toContain(wrong);
+    expect(out.repairs).toEqual(["move"]);
+  });
+
+  it("switched off for the skill, there is nothing on disk to move", () => {
+    const out = cell({
+      skill: skill({ disabled_at: 5 }),
+      assignment: { status: "disabled", last_error: null, pending_move_from: from },
+    });
+    expect(out).toMatchObject({ repairs: [], detail: "projectsSurface.detail.skillDisabled" });
+  });
+});
+
+describe("a harness entry that awaits its new key", () => {
+  const tools = [
+    { tool: "agents_skills", folder_key: "agents_skills", awaits_rekey: false },
+    { tool: "goose", folder_key: "goose", awaits_rekey: true },
+    { tool: "clawdbot", folder_key: "clawdbot", awaits_rekey: true },
+  ];
+  const labelOf = (key: string) => key.toUpperCase();
+
+  it("is a row of its own under the key it is stored as, never the group's", () => {
+    expect(awaitingHarnesses(tools, labelOf)).toEqual([
+      { key: "goose", label: "GOOSE" },
+      { key: "clawdbot", label: "CLAWDBOT" },
+    ]);
+  });
+
+  it("is not called undetected: the catalog lists it no more and says nothing about it", () => {
+    expect(matrixColumns(tools, labelOf, ["agents_skills"]).map((column) => column.detected)).toEqual([true, true, true]);
   });
 });
 
@@ -93,9 +143,9 @@ describe("matrixColumns", () => {
   it("labels each configured Tool from the catalog and says when detection does not see it", () => {
     const labels: Record<string, string> = { claude_code: "Claude Code", windsurf: "Windsurf" };
     const tools = [
-      { tool: "claude_code", folder_key: "claude_code" },
-      { tool: "windsurf", folder_key: "windsurf" },
-      { tool: "zed", folder_key: "zed" },
+      { tool: "claude_code", folder_key: "claude_code", awaits_rekey: false },
+      { tool: "windsurf", folder_key: "windsurf", awaits_rekey: false },
+      { tool: "zed", folder_key: "zed", awaits_rekey: false },
     ];
     expect(matrixColumns(tools, (key) => labels[key] ?? key, ["claude_code"])).toEqual([
       { key: "claude_code", folder: "claude_code", label: "Claude Code", detected: true },
@@ -106,8 +156,8 @@ describe("matrixColumns", () => {
 
   it("carries the Deployment folder each column reads (two Tools may share one)", () => {
     const tools = [
-      { tool: "trae", folder_key: "trae" },
-      { tool: "trae_cn", folder_key: "trae" },
+      { tool: "trae", folder_key: "trae", awaits_rekey: false },
+      { tool: "trae_cn", folder_key: "trae", awaits_rekey: false },
     ];
     expect(matrixColumns(tools, (key) => key, null).map((column) => [column.key, column.folder])).toEqual([
       ["trae", "trae"],

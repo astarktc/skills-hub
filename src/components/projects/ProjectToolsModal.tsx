@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldLabel, FieldLegend, FieldSet } from "@/components/ui/field";
 import type { ToolStatusDto } from "../skills/types";
-import { projectToolLabel } from "../../lib/projectPresentation";
+import { projectToolLabel, type AwaitingHarness } from "../../lib/projectPresentation";
 import { visibleToolChoices } from "../../lib/skillPresentation";
 
 function buildInitialSelection(
@@ -57,6 +57,8 @@ type ProjectToolsModalProps = {
   toolStatus: ToolStatusDto | null;
   /** Saved selection baseline; null = nothing saved yet, default to installed tools. */
   savedSelection: string[] | null;
+  /** Configured harnesses no catalog row lists (`awaitingHarnesses`): rows of their own. */
+  awaiting: readonly AwaitingHarness[];
   labels: ProjectToolsModalLabels;
   onConfirm: (selectedTools: string[]) => Promise<void>;
   onRequestClose: () => void;
@@ -74,6 +76,7 @@ const ProjectToolsBody = ({
   blockedReason = null,
   toolStatus,
   savedSelection,
+  awaiting,
   labels,
   onConfirm,
   onRequestClose,
@@ -149,6 +152,21 @@ const ProjectToolsBody = ({
                       <FieldDescription>{tool.constituents.join(", ")}</FieldDescription>
                     ) : null}
                   </div>
+                </Field>
+              </li>
+            ))}
+            {awaiting.map((harness) => (
+              <li key={harness.key}>
+                <Field className="flex-row items-start gap-2 py-1">
+                  <Checkbox
+                    className="mt-0.5"
+                    checked={selectedTools.has(harness.key)}
+                    onCheckedChange={() => handleToggle(harness.key)}
+                  />
+                  <span className="flex items-center gap-2">
+                    <FieldLabel>{harness.label}</FieldLabel>
+                    <Badge tone="stale">{t("projectsSurface.awaitingRekey")}</Badge>
+                  </span>
                 </Field>
               </li>
             ))}

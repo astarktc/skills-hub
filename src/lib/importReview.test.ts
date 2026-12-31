@@ -506,29 +506,85 @@ describe("a copy in a harness's former folder (round 20 Q10)", () => {
     groups: [group("alpha", variants, overrides)],
     invalid: [],
   });
-  const review = (onboarding: OnboardingPlan, choices: Partial<ImportChoices>, autoDeploy: boolean) => {
-    const fates = importReviewModel(
+  const review = (onboarding: OnboardingPlan, choices: Partial<ImportChoices>, autoDeploy: boolean) =>
+    importReviewModel(
       onboarding,
       { ...defaultChoices(onboarding), ...choices },
       { t, toolLabelById: labels, autoDeploy, deployTools: ["claude_code", "codex"] },
     );
-    const row = fates.importRows[0] ?? fates.managedRows[0];
-    return { fates: row.copies.map((copy) => copy.fate), groupFate: "groupFate" in row ? row.groupFate : null };
-  };
+  const stays = { toolLabel: "Codex", path: "/h/former/codex/alpha" };
 
-  it("goes once its harness has the skill, under a deploy; follows the originals choice without one", () => {
-    const match = plan([variant("claude_code", "alpha"), former("codex")]);
-    expect(review(match, {}, true)).toEqual({ fates: ["chosenLinked", "superseded"], groupFate: null });
-    expect(review(match, {}, false)).toEqual({ fates: ["chosenRemoved", "removed"], groupFate: "removed" });
+  it.each([
+    [true, false, "added"],
+    [false, false, "added"],
+    [false, true, "added"],
+  ] as const)(
+    "the only copy: it is added and stays, by path (auto-deploy %s, remove originals %s)",
+    (autoDeploy, removeOriginals, groupFate) => {
+      const { importRows, policy } = review(plan([former("codex")]), { removeOriginals }, autoDeploy);
+      expect(importRows[0]).toMatchObject({ groupFate, staying: [stays] });
+      expect(importRows[0].copies[0].fate).toBe("chosenStays");
+      // Nothing is linked over it or removed, so no count may say so.
+      expect(policy.identical).toBe(0);
+    },
+  );
+
+  it.each([
+    [true, false, "linked"],
+    [false, false, "leftInPlace"],
+    [false, true, "removed"],
+  ] as const)(
+    "an identical copy beside a current one: the group's fate is the current one's (auto-deploy %s, remove originals %s)",
+    (autoDeploy, removeOriginals, groupFate) => {
+      const { importRows, policy } = review(plan([variant("claude_code", "alpha"), former("codex")]), { removeOriginals }, autoDeploy);
+      expect(importRows[0]).toMatchObject({ groupFate, groupFateCount: 1, staying: [stays] });
+      expect(importRows[0].copies[1].fate).toBe("stays");
+      expect(policy.identical).toBe(1);
+    },
+  );
+
+  it("one that differs stays, chosen or not, and removing the others does not count it", () => {
+    const conflict = plan([variant("claude_code", "alpha"), former("codex", { fingerprint: "other" })]);
+    const selected = { selected: { alpha: true }, removeOthers: { alpha: true } };
+    const other = review(conflict, selected, true).importRows[0];
+    expect(other.copies.map((copy) => copy.fate)).toEqual(["chosenLinked", "stays"]);
+    expect(other.others).toBe(0);
+    const chosen = review(conflict, { ...selected, variant: { alpha: "/h/former/codex/alpha" } }, true).importRows[0];
+    expect(chosen.copies[1].fate).toBe("chosenStays");
   });
 
-  it("is never asked about when it differs: it stays", () => {
-    const conflict = plan([variant("claude_code", "alpha"), former("codex", { fingerprint: "other" })]);
-    expect(review(conflict, { selected: { alpha: true } }, true).fates).toEqual(["chosenLinked", "leftInPlace"]);
-    const managed = plan(
-      [former("codex", { same_as_managed: true }), former("pi", { fingerprint: "fork", same_as_managed: false })],
-      { name_is_managed: true, managed_skill_id: "a" },
+  it("a Replace is about the copies in the folders in use; one in a former folder stays", () => {
+    const managed = { name_is_managed: true, managed_skill_id: "a" };
+    const mixed = plan(
+      [variant("claude_code", "alpha", { same_as_managed: true }), former("pi", { fingerprint: "fork", same_as_managed: false })],
+      managed,
     );
-    expect(review(managed, { replace: { alpha: true } }, true).fates).toEqual(["superseded", "leftInPlace"]);
+    const [row] = review(mixed, { replace: { alpha: true } }, true).managedRows;
+    expect(row.copies.map((copy) => copy.fate)).toEqual(["linked", "stays"]);
+    expect(row).toMatchObject({ replaceable: 1, replaceableHarnesses: ["Claude Code"], formerHarnesses: ["Pi"], differs: 0 });
+    const [alone] = review(plan([former("codex", { same_as_managed: true })], managed), {}, true).managedRows;
+    expect(alone).toMatchObject({ replaceable: 0, replaceableHarnesses: [], differs: 0 });
+  });
+
+  it("the result says where it stays", () => {
+    const report: ImportReport = {
+      groups: [
+        {
+          group_name: "alpha",
+          status: {
+            status: "imported",
+            skill_id: "id",
+            skill_name: "alpha",
+            central_path: "/central/alpha",
+            targets: [],
+            forced_tools: [],
+            originals: [{ path: stays.path, tool: "codex", status: { status: "left_in_former_dir" } }],
+          },
+        },
+      ],
+    };
+    expect(importResultRows(report, { t, toolLabelById: labels })[0].lines).toContain(
+      t("importReview.result.staysFormer", { harness: stays.toolLabel, path: stays.path }),
+    );
   });
 });

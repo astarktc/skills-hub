@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   RedeployAnswer,
   RedeployPreview,
@@ -13,7 +13,8 @@ import {
   type OverwriteChoice,
 } from "../lib/overwriteAsk";
 import { redeployOfferDeclinedPreference } from "../lib/preferences";
-import { redeployOutcome, redeployPendingCount } from "../lib/reportOutcome";
+import { redeployLineCopy, redeployWork } from "../lib/redeployPresentation";
+import { redeployOutcome } from "../lib/reportOutcome";
 import { invokeTauri, isTauri } from "../lib/tauri";
 import type { SkillLibrary } from "./useSkillLibrary";
 import type { StatusReporter, TranslateFn } from "./useStatusReporter";
@@ -47,10 +48,11 @@ export type RedeployDeps = {
  */
 export function redeployOfferSignature(preview: RedeployPreview): string {
   return JSON.stringify([
-    preview.global.correction,
-    preview.global.migration,
-    preview.projects.correction,
-    preview.projects.migration,
+    preview.global.moves,
+    preview.global.records,
+    preview.projects.moves,
+    preview.projects.records,
+    preview.harness_entries,
     preview.journal,
     [...preview.harnesses].sort(),
   ]);
@@ -84,7 +86,10 @@ function choicesOf(answer: AskAnswer | RowChoices, rowCount: number): readonly O
  *   world re-reads its views after a run either way: it moved, or may have
  *   moved, project Deployments too.
  * - **Decline** remembers the declined work (`redeployOfferSignature`), and
- *   the line keeps it reachable: `pendingCount` is backed by the preview.
+ *   the line keeps it reachable: `line` is the preview's work in words.
+ * - **Refresh** re-reads the preview when the Harnesses pane opens: work that
+ *   appeared since launch (a project folder back in place) shows without a
+ *   restart. A read, so it waits for a running action and never offers.
  */
 export function useRedeploy({
   t,
@@ -100,7 +105,8 @@ export function useRedeploy({
   const { replaceCatalog, loadManagedSkills } = library;
   const [preview, setPreview] = useState<RedeployPreview | null>(null);
 
-  const launchCheck = useCallback(async () => {
+  /** Read the preview; the journal finish's report, handed out once, is recorded whoever reads it. */
+  const readCheck = useCallback(async () => {
     const check = await invokeTauri("getRedeployLaunchCheck");
     if (check.finished) {
       await applyOutcome(redeployOutcome(check.finished, { t, toolLabelById, projectLabelById }, { resumed: true }), {
@@ -108,13 +114,26 @@ export function useRedeploy({
       });
     }
     setPreview(check.preview);
+    return check;
+  }, [applyOutcome, projectLabelById, t, toolLabelById]);
+  // The latest reader: the pane's refresh is one per opening, not one per label change.
+  const readCheckRef = useRef(readCheck);
+  useLayoutEffect(() => {
+    readCheckRef.current = readCheck;
+  });
+  const refresh = useCallback(async () => {
+    await runAction({ read: true, label: t("redeploy.checking") }, () => readCheckRef.current());
+  }, [runAction, t]);
+
+  const launchCheck = useCallback(async () => {
+    const check = await readCheck();
     if (
-      redeployPendingCount(check.preview) > 0 &&
+      redeployWork(check.preview).total > 0 &&
       redeployOfferDeclinedPreference.read() !== redeployOfferSignature(check.preview)
     ) {
       offerDialog({ kind: "redeployOffer", preview: check.preview });
     }
-  }, [applyOutcome, offerDialog, projectLabelById, t, toolLabelById]);
+  }, [offerDialog, readCheck]);
 
   // Once per app (a ref, so StrictMode's second effect run checks nothing).
   const checked = useRef(false);
@@ -148,7 +167,7 @@ export function useRedeploy({
       };
       let latest: RedeployResultDto = await redeploy([]);
       let report = latest.report;
-      const rows = redeployAskRows(report, toolLabelById);
+      const rows = redeployAskRows(report, toolLabelById, projectLabelById);
       if (rows.length > 0) {
         setActionMessage(t("overwrite.waiting"));
         const choices = choicesOf(await ask({ kind: "overwrite", rows }), rows.length);
@@ -193,9 +212,13 @@ export function useRedeploy({
     dismissDialog("redeployOffer");
   }, [dismissDialog, preview]);
 
+  const line = useMemo(() => redeployLineCopy(preview, t), [preview, t]);
+
   return {
     preview,
-    pendingCount: redeployPendingCount(preview),
+    /** The Harnesses pane's line: the work left, in words; null when there is none. */
+    line,
+    refresh,
     run,
     acceptOffer,
     declineOffer,

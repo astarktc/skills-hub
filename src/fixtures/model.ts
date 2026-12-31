@@ -46,7 +46,7 @@ export type FolderFacts = { disabled: boolean; deployed: boolean };
  */
 export type StoredTarget = Omit<SkillTargetDto, keyof FolderFacts> & { deployed_hash?: string | null };
 /** A stored project assignment row (the wire row less the folder's facts). */
-export type StoredAssignment = Omit<ProjectSkillAssignmentDto, keyof FolderFacts>;
+export type StoredAssignment = Omit<ProjectSkillAssignmentDto, keyof FolderFacts | "pending_move_from">;
 /** A Managed skill's stored record: its global rows unfolded. */
 export type StoredSkill = Omit<ManagedSkillDto, "targets"> & { targets: StoredTarget[] };
 
@@ -77,6 +77,12 @@ export type FixtureSkill = {
 export type ForeignDir = {
   tool: string;
   name: string;
+  /**
+   * It is in this folder its harness used before a correction (relative to
+   * home), not its skills dir: the scan lists it as the harness's, no deploy
+   * lands on it, and no import removes it (Rust `former_skills_dirs`).
+   */
+  formerDir?: string;
   /** Content fingerprint; equal fingerprints mean byte-identical. */
   fingerprint: string;
   linkTarget: string | null;
@@ -158,6 +164,14 @@ export type FixtureRedeployMove = {
   to: string;
   /** A different folder stands at the new place: the first run asks. */
   occupied?: boolean;
+  /** What that folder is and holds; another value once it was swapped or edited. */
+  newEntry?: string;
+  newContent?: string;
+  /**
+   * Nothing on disk is out of place, only the record: rows collapsing where
+   * they are (Rust `unchanged`). A switched-off row is one by its own status.
+   */
+  recordOnly?: boolean;
   /** The old copy was edited after Skills Hub wrote it: asked, never removed silently. */
   edited?: boolean;
   /** The journal entry that asks about the edited old copy, once the move journaled it. */
@@ -240,6 +254,9 @@ export function toolByKey(key: string): FixtureTool | undefined {
   const current = RETIRED_KEYS[key] ?? key;
   return TOOL_REGISTRY.find((tool) => tool.key === current);
 }
+
+/** Whether `key` is a retired harness's (Rust `is_retired_key`). */
+export const isRetiredKey = (key: string): boolean => key in RETIRED_KEYS;
 
 /** The project catalog entry a stored project tool key is listed under now (Rust `project_entry_key`). */
 export function projectEntryKey(key: string): string {

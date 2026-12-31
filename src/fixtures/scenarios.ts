@@ -484,7 +484,9 @@ function redeploy(now: number): FixtureState {
  * ticket 11): skills-hub's Kilo and Goose assignments (one edited in place, one
  * with a different folder where it goes), Goose's entry about to join the
  * `.agents/skills` group; quartermaster's entry for Clawdbot, which is OpenClaw
- * now; and archived-app, whose folder is missing, skipped whole until it is back.
+ * now (installed here, so it is re-keyed); and archived-app, whose folder is
+ * missing, skipped whole until it is back. A skill the operator put in Kilo's old
+ * folder is there to import, and stays there.
  */
 function leaveProjectsInOldFolders(state: FixtureState, now: number) {
   // Goose is not installed: a project's rows move all the same (Rust `redeploy::plan`).
@@ -493,7 +495,7 @@ function leaveProjectsInOldFolders(state: FixtureState, now: number) {
     tool: string,
     oldDir: string,
     skillName: string,
-    extra: Pick<FixtureRedeployMove, "occupied" | "edited"> = {},
+    extra: Pick<FixtureRedeployMove, "occupied" | "edited"> & { off?: true } = {},
   ) => {
     const project = state.projects.find((p) => p.id === projectId);
     const skill = state.skills.find((s) => s.dto.name === skillName);
@@ -508,9 +510,9 @@ function leaveProjectsInOldFolders(state: FixtureState, now: number) {
       skill_name: skillName,
       tool,
       mode: extra.edited ? "copy" : "symlink",
-      status: "synced",
+      status: extra.off ? "disabled" : "synced",
       last_error: null,
-      synced_at: project.updated_at,
+      synced_at: extra.off ? null : project.updated_at,
       content_hash: extra.edited ? skill.contentHash : null,
       created_at: project.created_at,
     });
@@ -523,11 +525,20 @@ function leaveProjectsInOldFolders(state: FixtureState, now: number) {
       from,
       folderKey,
       to: `${project.path}/${toolByKey(folderKey)?.projectDir}/${skillName}`,
-      ...extra,
+      ...(extra.occupied ? { occupied: true } : {}),
+      ...(extra.edited ? { edited: true } : {}),
     });
   };
   const hub = state.projects.find((p) => p.id === "prj-skills-hub");
   if (hub) hub.tools = [...hub.tools, "kilo_code", "goose"];
+  state.installedTools = [...state.installedTools, "openclaw"];
+  state.seenTools = [...state.installedTools];
+  state.foreign.push({
+    ...foreign("kilo_code", "kilo-notes", "hand-made kilo notes"),
+    formerDir: ".kilocode/skills",
+    description: "Notes for Kilo, written by hand",
+    modifiedAt: now - 5 * DAY,
+  });
   const quartermaster = state.projects.find((p) => p.id === "prj-quartermaster");
   if (quartermaster) quartermaster.tools = [...quartermaster.tools, "clawdbot"];
   state.projects.push(
@@ -547,6 +558,8 @@ function leaveProjectsInOldFolders(state: FixtureState, now: number) {
   unmoved("prj-skills-hub", "kilo_code", ".kilocode/skills", "frontend-design", { edited: true });
   unmoved("prj-skills-hub", "kilo_code", ".kilocode/skills", "handoff");
   unmoved("prj-skills-hub", "goose", ".goose/skills", "t3-orchestration", { occupied: true });
+  // Switched off: only its record is pointed at the new folder.
+  unmoved("prj-skills-hub", "kilo_code", ".kilocode/skills", "tdd", { off: true });
   unmoved("prj-archived-app", "kilo_code", ".kilocode/skills", "tdd");
 }
 

@@ -75,8 +75,13 @@ export type OverwriteRow = {
    * moved row.
    */
   ahead?: boolean;
-  /** The token issued for an edited copy's question, which its answer must name back. */
+  /**
+   * The token issued for this question (redeploy only), which an answer that
+   * replaces or removes must name back: it stands for what the ask showed.
+   */
   identity?: string;
+  /** The project a redeploy's row is in, by name (absent: a global one). */
+  projectLabel?: string;
   /** The harnesses in which a left edited copy stays visible (labels). */
   readers?: string[];
   /** Of `readers`, those that also read the new place: shown twice (labels, Sol 102). */
@@ -444,10 +449,12 @@ export function mergeRefreshRetry(
  * The askable rows of a redeploy report: every move a different folder
  * stands in the way of (`TARGET_EXISTS`, keyed by the move's folder) and
  * every edited old copy awaiting its answer (keyed by its row's key) — one
- * ask, answered per row.
+ * ask, answered per row. A project's row names its project.
  */
-export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): OverwriteRow[] {
+export function redeployAskRows(report: RedeployReport, toolLabelById: Labels, projectLabelById: Labels = {}): OverwriteRow[] {
   const label = (key: string) => toolLabelById[key] ?? key;
+  const inProject = (projectId: string | null) =>
+    projectId === null ? {} : { projectLabel: projectLabelById[projectId] ?? projectId };
   const rows: OverwriteRow[] = [];
   for (const move of report.moves) {
     if (move.status.status !== "failed") continue;
@@ -462,6 +469,8 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
       scope: { kind: "redeploy", projectId: move.project_id },
       question: "occupied",
       rowIds: move.rows.map((row) => row.id),
+      ...(move.identity === null ? {} : { identity: move.identity }),
+      ...inProject(move.project_id),
     });
   }
   for (const copy of report.edited_copies) {
@@ -480,6 +489,7 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
       entryId: copy.entry_id,
       ...(copy.ahead ? { ahead: true } : {}),
       ...(copy.identity === null ? {} : { identity: copy.identity }),
+      ...inProject(copy.project_id),
       readers: copy.readers.map(label),
       duplicateReaders: copy.duplicate_readers.map(label),
     });
@@ -490,7 +500,7 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
 /**
  * The answers for the asked redeploy rows, each naming exactly the question
  * it answers — the move's scope and rows, or the edited copy's journal entry (asked
- * ahead: its moved row) and the token issued for it — and the path it showed;
+ * ahead: its moved row) — with the token issued for it and the path it showed;
  * the backend refuses one whose question changed since.
  */
 export function redeployAnswers(
@@ -518,6 +528,7 @@ export function redeployAnswers(
             folder_key: row.toolKey,
             row_ids: [...(row.rowIds ?? [])],
             path: row.path,
+            identity: row.identity ?? null,
             decision: choice,
           },
         ];
@@ -619,6 +630,10 @@ export type AskRowCopy = {
   voided: string | null;
 };
 
+/** Where a row's answer goes: its harness, and its project when it is a project's. */
+export const askRowWhere = (row: OverwriteRow, t: Translate): string =>
+  row.projectLabel === undefined ? row.toolLabel : t("overwriteAsk.inProject", { tool: row.toolLabel, project: row.projectLabel });
+
 const readerList = (readers: readonly string[], t: Translate) => readers.join(t("common.listSeparator"));
 
 /**
@@ -628,7 +643,7 @@ const readerList = (readers: readonly string[], t: Translate) => readers.join(t(
  * that is merely still visible (Sol 102).
  */
 export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: boolean } = {}): AskRowCopy {
-  const names = { name: row.skillName, tool: row.toolLabel };
+  const names = { name: row.skillName, tool: askRowWhere(row, t) };
   if (row.question === "editedCopy") {
     const duplicates = row.duplicateReaders ?? [];
     const visible = (row.readers ?? []).filter((reader) => !duplicates.includes(reader));
@@ -660,12 +675,14 @@ export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: b
           ownerTool: row.ownerToolLabel ?? owner.tool,
         })
       : t("overwriteAsk.owner.foreign");
+  // A redeploy never asks about another Deployment's folder: it refuses.
   const overwrite =
-    owner?.kind === "deployment"
-      ? t(
-          row.scope.kind === "redeploy" ? "overwriteAsk.consequence.moveOverOurs" : "overwriteAsk.consequence.replaceOurs",
-          { ...names, owner: owner.skillName, ownerTool: row.ownerToolLabel ?? owner.tool },
-        )
+    owner?.kind === "deployment" && row.scope.kind !== "redeploy"
+      ? t("overwriteAsk.consequence.replaceOurs", {
+          ...names,
+          owner: owner.skillName,
+          ownerTool: row.ownerToolLabel ?? owner.tool,
+        })
       : t(row.scope.kind === "redeploy" ? "overwriteAsk.consequence.moveOver" : "overwriteAsk.consequence.replace", names);
   const keep = t(
     row.scope.kind === "redeploy"
@@ -739,7 +756,7 @@ export function askRowLabels(rows: readonly OverwriteRow[], t: Translate): strin
   const base = rows.map((row) =>
     t(row.question === "editedCopy" ? "overwriteAsk.rowLabelEdited" : "overwriteAsk.rowLabel", {
       name: row.skillName,
-      tool: row.toolLabel,
+      tool: askRowWhere(row, t),
       path: row.path,
     }),
   );

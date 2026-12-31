@@ -14,7 +14,8 @@
  * - **Fates**: every copy of a group that goes ahead says what happens to it —
  *   the chosen copy becomes the Library skill; a copy with the same bytes
  *   follows the originals policy (linked under auto-deploy, else removed or
- *   left in place by the per-run checkbox); a copy that differs follows the
+ *   left in place by the per-run checkbox); a copy in a folder its harness no
+ *   longer uses stays, whatever is chosen, and says where; a copy that differs follows the
  *   group's keep / remove choice, and under auto-deploy a kept one in a
  *   deploy harness is asked about before a link replaces it (D12).
  */
@@ -143,12 +144,11 @@ export type CopyFate =
   | "removed"
   | "leftInPlace"
   /**
-   * A copy with those bytes in a harness's **former** folder, under a deploy:
-   * nothing lands on it, so it goes once the harness has the skill in the
-   * folder it reads now (the backend keeps it while another harness needs it).
+   * A copy in a folder its harness no longer uses (`former_dir`): the import
+   * never touches it, whatever it holds and whatever is chosen.
    */
-  | "chosenSuperseded"
-  | "superseded"
+  | "chosenStays"
+  | "stays"
   /** A copy that differs, in a harness the deploy reaches: the overwrite ask decides. */
   | "askFirst";
 
@@ -159,14 +159,19 @@ export const COPY_FATE_KEY: Readonly<Record<CopyFate, string>> = {
   linked: "importReview.fate.linked",
   removed: "importReview.fate.removed",
   leftInPlace: "importReview.fate.leftInPlace",
-  chosenSuperseded: "importReview.fate.chosenSuperseded",
-  superseded: "importReview.fate.superseded",
+  chosenStays: "importReview.fate.chosenStays",
+  stays: "importReview.fate.stays",
   askFirst: "importReview.fate.askFirst",
 };
 
-/** A Match group's copies all share one fate, said once for the row. */
-export type GroupFate = "linked" | "removed" | "leftInPlace";
+/**
+ * A Match group's copies share one fate, said once for the row — those in a
+ * current folder; one in a former folder says its own beside it. `added`: there
+ * is no other.
+ */
+export type GroupFate = "linked" | "removed" | "leftInPlace" | "added";
 export const GROUP_FATE_KEY: Readonly<Record<GroupFate, string>> = {
+  added: "importReview.groupFate.added",
   linked: "importReview.groupFate.linked",
   removed: "importReview.groupFate.removed",
   leftInPlace: "importReview.groupFate.leftInPlace",
@@ -185,6 +190,8 @@ export type ReviewCopy = {
   chosen: boolean;
   /** `null` while the group does not go ahead (unchecked, Leave). */
   fate: CopyFate | null;
+  /** In a folder its harness no longer uses: it stays there. */
+  former: boolean;
 };
 
 export type ImportRow = {
@@ -196,8 +203,12 @@ export type ImportRow = {
   chosenPath: string | null;
   /** The copies whose bytes differ from the chosen one (the keep / remove choice's subject). */
   others: number;
-  /** A checked Match group: its copies' one fate (they all hold the chosen bytes); `null` otherwise. */
+  /** A checked Match group: its current copies' one fate (they all hold the chosen bytes); `null` otherwise. */
   groupFate: GroupFate | null;
+  /** How many copies that fate is about. */
+  groupFateCount: number;
+  /** A checked Match group's copies that stay where they are, by path (a Conflict says it per copy). */
+  staying: { toolLabel: string; path: string }[];
   removeOthers: boolean;
   /**
    * What follows removing the differing copies (#98) — they go *before*
@@ -220,7 +231,12 @@ export type ManagedRow = {
   replace: boolean;
   copies: ReviewCopy[];
   harnesses: string[];
-  /** Copies whose bytes differ from your managed copy (or could not be compared). */
+  /** Copies a Replace meets: those in a folder their harness uses now, and their harnesses. */
+  replaceable: number;
+  replaceableHarnesses: string[];
+  /** Harnesses found only in a former folder: a Replace deploys to the one each uses now, and the copy stays. */
+  formerHarnesses: string[];
+  /** Of those, the copies whose bytes differ from your managed copy (or could not be compared). */
   differs: number;
   lastFailure: string | null;
 };
@@ -237,7 +253,7 @@ export type ImportReviewModel = {
   selection: { imports: number; importable: number; replaces: number };
   policy: {
     autoDeploy: boolean;
-    /** The checked groups' copies with the chosen bytes — the identical originals. */
+    /** The checked groups' copies with the chosen bytes — the identical originals, but those that stay in a former folder. */
     identical: number;
     identicalHarnesses: string[];
     /** Auto-deploy's harnesses, labelled. */
@@ -283,11 +299,9 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
   const identicalHarnesses: string[] = [];
   let identical = 0;
 
-  const originalFate = (chosen: boolean, formerDir: boolean): CopyFate =>
+  const originalFate = (chosen: boolean): CopyFate =>
     autoDeploy
-      ? formerDir
-        ? chosen ? "chosenSuperseded" : "superseded"
-        : chosen ? "chosenLinked" : "linked"
+      ? chosen ? "chosenLinked" : "linked"
       : choices.removeOriginals
         ? chosen ? "chosenRemoved" : "removed"
         : chosen ? "chosenLeft" : "leftInPlace";
@@ -301,28 +315,32 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       description: variant.description,
       modifiedAt: variant.modified_at,
       linkTarget: variant.is_link ? variant.link_target : null,
+      former: variant.former_dir,
     });
     if (group.name_is_managed) {
       const replace = Boolean(choices.replace[group.name]);
+      const current = group.variants.filter((variant) => !variant.former_dir);
       managedRows.push({
         kind: "managed",
         name: group.name,
         replace,
         harnesses,
-        differs: group.variants.filter((variant) => variant.same_as_managed !== true).length,
+        replaceable: current.length,
+        replaceableHarnesses: unique(current.map((variant) => labelOf(labels, variant.tool))),
+        formerHarnesses: unique(
+          group.variants
+            .filter((variant) => variant.former_dir && !current.some((other) => other.tool === variant.tool))
+            .map((variant) => labelOf(labels, variant.tool)),
+        ),
+        differs: current.filter((variant) => variant.same_as_managed !== true).length,
         lastFailure: failures[group.name] ?? null,
         copies: group.variants.map((variant) => ({
           ...base(variant),
           sameAsManaged: variant.same_as_managed,
           chosen: false,
           // Replace links an identical copy at once; any other copy is the
-          // overwrite ask's to decide (D12), never a silent overwrite. In a
-          // former folder no deploy meets it: there is nothing to ask.
-          fate: !replace
-            ? null
-            : variant.same_as_managed === true
-              ? variant.former_dir ? "superseded" : "linked"
-              : variant.former_dir ? "leftInPlace" : "askFirst",
+          // overwrite ask's to decide (D12), never a silent overwrite.
+          fate: !replace ? null : variant.former_dir ? "stays" : variant.same_as_managed === true ? "linked" : "askFirst",
         })),
       });
       continue;
@@ -333,21 +351,25 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
     const copies = group.variants.map((variant): ReviewCopy => {
       const same = sameAsChosen(group, variant, chosenPath);
       const chosen = variant.path === chosenPath;
-      if (checked && same) {
+      if (checked && same && !variant.former_dir) {
         identical += 1;
         identicalHarnesses.push(labelOf(labels, variant.tool));
       }
       const fate: CopyFate | null = !checked
         ? null
+        : variant.former_dir
+          ? chosen ? "chosenStays" : "stays"
         : same
-          ? originalFate(chosen, variant.former_dir)
+          ? originalFate(chosen)
           : removeOthers
             ? "removed"
-            : autoDeploy && !variant.former_dir && deployTools.includes(variant.tool)
+            : autoDeploy && deployTools.includes(variant.tool)
               ? "askFirst"
               : "leftInPlace";
       return { ...base(variant), sameAsManaged: null, chosen, fate };
     });
+    const inUse = copies.filter((copy) => !copy.former).length;
+    const says = checked && !group.has_conflict;
     importRows.push({
       kind: "import",
       name: group.name,
@@ -355,9 +377,10 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       checked,
       copies,
       chosenPath,
-      others: group.variants.filter((variant) => !sameAsChosen(group, variant, chosenPath)).length,
-      // Copies in former folders have a fate of their own, said per copy.
-      groupFate: checked && !group.has_conflict && !(autoDeploy && group.variants.some((variant) => variant.former_dir)) ? (autoDeploy ? "linked" : choices.removeOriginals ? "removed" : "leftInPlace") : null,
+      others: group.variants.filter((variant) => !variant.former_dir && !sameAsChosen(group, variant, chosenPath)).length,
+      groupFate: !says ? null : inUse === 0 ? "added" : autoDeploy ? "linked" : choices.removeOriginals ? "removed" : "leftInPlace",
+      groupFateCount: inUse,
+      staying: says ? copies.filter((copy) => copy.former).map(({ toolLabel, path }) => ({ toolLabel, path })) : [],
       removeOthers,
       removeOthersThen: removeOthers ? (autoDeploy ? "deployed" : "nothingDeployed") : null,
       harnesses,
@@ -507,6 +530,8 @@ export function importResultRows(
       lines.push(t("importReview.result.keptDifferent", { harnesses: list(kept) }));
     }
     for (const original of status.originals) {
+      if (original.status.status === "left_in_former_dir")
+        lines.push(t("importReview.result.staysFormer", { harness: labelOf(labels, original.tool), path: original.path }));
       if (original.status.status !== "failed") continue;
       attention = true;
       const error = original.status.error;

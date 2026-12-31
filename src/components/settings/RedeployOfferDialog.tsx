@@ -2,7 +2,7 @@ import { memo } from "react";
 import type { TFunction } from "i18next";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import type { LayerOf } from "../../hooks/useSurfaceState";
-import { redeployPendingCount } from "../../lib/reportOutcome";
+import { redeployOfferCopy } from "../../lib/redeployPresentation";
 
 type RedeployOfferDialogProps = {
   /** The offered layer (`surface.layer("redeployOffer")`), or null while closed. */
@@ -16,35 +16,33 @@ type RedeployOfferDialogProps = {
 };
 
 /**
- * The launch check's offer (round 20 #108): "Move N Deployments to their new
- * folders?", naming the harnesses whose folders changed and any old copy from
- * an interrupted move still awaiting a decision. Offered once through
+ * The launch check's offer (round 20 #108): what is left to do, in the words
+ * `redeployOfferCopy` gives each kind of it — Deployments that move, naming
+ * their harnesses, records that change with nothing moved, and old copies an
+ * earlier move still owes. Offered once through
  * `offerDialog` (it waits for the stack to empty); the preview's counts are
  * the backend's.
  */
 const RedeployOfferDialog = ({ layer, labelOf, onAccept, onDecline, t }: RedeployOfferDialogProps) => {
   const preview = layer?.preview ?? null;
-  const count = redeployPendingCount(preview);
+  const copy = preview ? redeployOfferCopy(preview, labelOf, t) : null;
   return (
     <ConfirmDialog
       open={layer !== null}
-      title={preview ? t("redeploy.offer.title", { count }) : null}
-      confirmLabel={t("redeploy.offer.confirm")}
+      title={copy?.title ?? null}
+      confirmLabel={copy?.confirm ?? t("redeploy.action.moves")}
       cancelLabel={t("redeploy.offer.cancel")}
       onConfirm={onAccept}
       onCancel={onDecline}
       confirmDisabled={!layer}
     >
-      {preview ? (
+      {copy ? (
         <div className="flex flex-col gap-2">
-          <p className="m-0">
-            {t("redeploy.offer.body", {
-              harnesses: preview.harnesses.map(labelOf).join(t("common.listSeparator")),
-            })}
-          </p>
-          {preview.journal > 0 ? (
-            <p className="m-0">{t("redeploy.offer.journal", { count: preview.journal })}</p>
-          ) : null}
+          {copy.body.map((paragraph) => (
+            <p key={paragraph} className="m-0">
+              {paragraph}
+            </p>
+          ))}
         </div>
       ) : null}
     </ConfirmDialog>

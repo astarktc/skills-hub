@@ -314,7 +314,7 @@ function Fate({ copy, t }: { copy: ReviewCopy; t: TFunction }) {
         copy.chosen ? "font-medium text-foreground" : copy.fate === "removed" ? "text-failed" : "text-muted-foreground",
       )}
     >
-      {t(COPY_FATE_KEY[copy.fate])}
+      {t(COPY_FATE_KEY[copy.fate], { path: copy.path })}
     </span>
   );
 }
@@ -351,9 +351,14 @@ function ImportGroupItem({ row, review, running, t }: { row: ImportRow; review: 
             {!row.conflict && first ? <CopyFacts copy={first} t={t} /> : null}
             {row.groupFate ? (
               <span className="font-medium text-foreground">
-                {t(GROUP_FATE_KEY[row.groupFate], { count: row.copies.length })}
+                {t(GROUP_FATE_KEY[row.groupFate], { count: row.groupFateCount })}
               </span>
             ) : null}
+            {row.staying.map((copy) => (
+              <span key={copy.path} className="break-all">
+                {copy.toolLabel}: {t("importReview.fate.stays", { path: copy.path })}
+              </span>
+            ))}
             {row.lastFailure ? (
               <span className="text-failed">{t("importReview.lastFailure", { reason: row.lastFailure })}</span>
             ) : null}
@@ -508,7 +513,7 @@ function ManagedGroupItem({ row, review, running, t }: { row: ManagedRow; review
                 : null}
             </span>
             {copy.fate ? (
-              <span className="text-muted-foreground">{t(COPY_FATE_KEY[copy.fate])}</span>
+              <span className="text-muted-foreground">{t(COPY_FATE_KEY[copy.fate], { path: copy.path })}</span>
             ) : null}
           </li>
         ))}
@@ -523,10 +528,19 @@ function ManagedGroupItem({ row, review, running, t }: { row: ManagedRow; review
         {choice("leave", t("importReview.managed.leave"), t("importReview.managed.leaveHint"))}
         {choice(
           "replace",
-          t("importReview.managed.replace", { count: row.copies.length, harnesses }),
-          row.differs > 0
-            ? t("importReview.managed.replaceAsks", { count: row.differs })
-            : t("importReview.managed.replaceLinks"),
+          row.replaceable > 0
+            ? t("importReview.managed.replace", { count: row.replaceable, harnesses: row.replaceableHarnesses.join(listSeparator(t)) })
+            : t("importReview.managed.replaceFormer", { harnesses }),
+          row.replaceable === 0
+            ? t("importReview.managed.replaceFormerHint")
+            : [
+                row.differs > 0
+                  ? t("importReview.managed.replaceAsks", { count: row.differs })
+                  : t("importReview.managed.replaceLinks"),
+                ...(row.formerHarnesses.length > 0
+                  ? [t("importReview.managed.replaceAlso", { harnesses: row.formerHarnesses.join(listSeparator(t)) })]
+                  : []),
+              ].join(" "),
         )}
       </fieldset>
     </li>

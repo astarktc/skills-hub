@@ -2,6 +2,7 @@ import { memo, useState, type ReactNode } from "react";
 import { Activity, ArrowUpCircle, Blocks, Palette, SlidersHorizontal } from "lucide-react";
 import type { TFunction } from "i18next";
 import type { AppUpdate } from "../../hooks/useAppUpdate";
+import type { Redeploy } from "../../hooks/useRedeploy";
 import type { SettingsState } from "../../hooks/useSettingsState";
 import type { LayerOf } from "../../hooks/useSurfaceState";
 import { SETTINGS_FIELD_ID, SETTINGS_PANES, updatesPaneHasControls, type SettingsPane } from "../../lib/settingsPanes";
@@ -47,8 +48,8 @@ type SettingsDialogProps = {
   labelOf: (toolId: string) => string;
   /** The lifecycle's refusal in words (D19), or null. */
   blockedReason: string | null;
-  /** The redeploy's "Move N Deployments" line (Harnesses pane). */
-  redeploy: { pendingCount: number; onRun: () => void };
+  /** What the redeploy has left to do, and its run (Harnesses pane). */
+  redeploy: { line: Redeploy["line"]; onRun: () => void };
   /** The header progress, at the foot while a deploy this dialog started runs. */
   progress: ReactNode;
   isTauri: boolean;

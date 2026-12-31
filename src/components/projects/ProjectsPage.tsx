@@ -15,6 +15,7 @@ import ProjectToolsModal from "./ProjectToolsModal";
 import RemoveProjectModal from "./RemoveProjectModal";
 import type { ManagedSkill } from "../skills/types";
 import type { ToolCatalog } from "../../hooks/useToolCatalog";
+import { awaitingHarnesses } from "../../lib/projectPresentation";
 import type { SkillActions } from "../../hooks/useSkillActions";
 import { SHELL_WIDE_QUERY, useMediaQuery } from "../../hooks/useMediaQuery";
 import type {
@@ -83,6 +84,8 @@ type ProjectsPageProps = {
     | "closeDialog"
     | "dismissDialog"
   >;
+  /** Settings → Harnesses, where a Deployment waiting to move is moved. */
+  onOpenHarnesses: () => void;
 };
 
 /** A removed project's opener is gone: focus the area's heading. */
@@ -103,6 +106,7 @@ const ProjectsPage = ({
   applyOutcome,
   dialogProgress,
   surface,
+  onOpenHarnesses,
 }: ProjectsPageProps) => {
   const { t } = useTranslation();
   const { projectToolStatus, loadProjectToolStatus, toolLabelById } = catalog;
@@ -235,6 +239,7 @@ const ProjectsPage = ({
   );
   const isRowPending = useCallback((skillId: string) => isPendingSkill(pending, skillId), [pending]);
   const labelOf = useCallback((tool: string) => toolLabelById[tool] ?? tool, [toolLabelById]);
+  const awaiting = useMemo(() => awaitingHarnesses(state.tools, labelOf), [labelOf, state.tools]);
 
   const project = state.projects.find((p) => p.id === state.selectedProjectId) ?? null;
   const shownProject = focusedProjectId && project ? project : null;
@@ -338,6 +343,7 @@ const ProjectsPage = ({
                   undoCell={undoCell}
                   onUndoUnassign={(skillId, tool) => void handleUndoUnassign(skillId, tool)}
                   onSyncCell={(skillId, tool) => void handleSyncCell(skillId, tool)}
+                  onOpenHarnesses={onOpenHarnesses}
                   onAssignAll={handleAssignAll}
                   onUnassignAll={handleUnassignAll}
                   onConfigureTools={() => void handleConfigureToolsFromToolbar()}
@@ -379,6 +385,7 @@ const ProjectsPage = ({
         savedSelection={
           state.tools.length > 0 ? state.tools.map((ct) => ct.tool) : null
         }
+        awaiting={awaiting}
         labels={{
           title: t("projects.toolConfigTitle"),
           description: t("projects.toolConfigDesc"),

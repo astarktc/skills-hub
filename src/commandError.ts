@@ -110,6 +110,8 @@ const DESTINATION_REFUSAL_KEYS: Record<DestinationRefusal, string> = {
   outsideSkillsFolder: "errors.destinationRefused.outsideSkillsFolder",
   overlapsDeployment: "errors.destinationRefused.overlapsDeployment",
   cannotReplaceSafely: "errors.destinationRefused.cannotReplaceSafely",
+  localSource: "errors.destinationRefused.localSource",
+  usedByDeployment: "errors.destinationRefused.usedByDeployment",
 };
 
 // Exhaustive over the generated reason union: a new refusal fails the build

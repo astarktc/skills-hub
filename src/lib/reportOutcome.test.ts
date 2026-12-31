@@ -38,7 +38,6 @@ import {
   projectRemovalOutcome,
   redeployCounts,
   redeployOutcome,
-  redeployPendingCount,
   projectSyncOutcome,
   refreshOutcome,
   removalOutcome,
@@ -3186,6 +3185,14 @@ describe("projectSyncOutcome: a Deployment that has to move first", () => {
     expect(outcome.toast?.tone).toBe("skipped");
     expect(outcome.toast?.detail ?? "").not.toContain("syncedWhileDisabled");
   });
+
+  it.each(["toggleOn", "syncCell"] as const)("one action's toast says it has to move, never that it is disabled: %s", (action) => {
+    const outcome = projectSyncOutcome({ items: [pending], skipped_projects: [] }, { t, action });
+    expect(outcome.toast).toMatchObject({
+      tone: "skipped",
+      message: t("projectsSurface.pendingMoveTitle", { name: "alpha", tool: "agents_skills" }),
+    });
+  });
 });
 
 describe("redeployOutcome", () => {
@@ -3211,6 +3218,7 @@ describe("redeployOutcome", () => {
     cause: "correction",
     rows: [{ id: `r-${skill}`, tool: "codex", from: `/h/.codex/skills/${skill}`, entry_id: null }],
     status,
+    identity: null,
     overwritten: false,
   });
   const en = () => {
@@ -3230,6 +3238,7 @@ describe("redeployOutcome", () => {
         move("d", { status: "left_old", edited: true }),
         move("e", { status: "kept", reason: "declined" }),
         move("f", { status: "skipped", reason: "disabled" }),
+        move("i", { status: "skipped", reason: "disable_unfinished" }),
         move("g", { status: "failed", error: { code: "OTHER", message: "boom" } }),
         move("h", {
           status: "failed",
@@ -3238,59 +3247,109 @@ describe("redeployOutcome", () => {
       ],
     };
     expect(redeployCounts(report)).toMatchObject({
-      moved: 4,
+      moved: 3,
+      recorded: 1,
+      pointed: 1,
+      waiting: 1,
       kept: 1,
-      skipped: 1,
       failed: 1,
       collisions: 1,
       review: 1,
     });
   });
 
-  it("counts what is pending in both scopes, once for the offer and the line", () => {
-    const preview = {
-      global: { correction: 1, migration: 2 },
-      projects: { correction: 4, migration: 8 },
-      journal: 16,
-      harnesses: ["goose"],
-    };
-    expect(redeployPendingCount(preview)).toBe(31);
-    expect(redeployPendingCount(null)).toBe(0);
-  });
+  const labels = { agents_skills: "AGENTS", openhands: "OPENHANDS", codex: "CODEX" };
+  const projects = { p1: "webapp", gone: "archived" };
+  const spoken = { t, toolLabelById: labels, projectLabelById: projects };
+  const inProject = (tool: string) => t("redeploy.report.inProject", { tool, project: "webapp" });
+  const ofProject = (said: string) => t("redeploy.report.projectLine", { project: "webapp", line: said });
 
-  it("a project's move names its project, and a project whose folder is missing is one skip", () => {
-    const boom = { status: "failed" as const, error: { code: "OTHER" as const, message: "boom" } };
+  it("a record that changed, a pointed record and an unfinished Disable are each a part of their own", () => {
     const outcome = redeployOutcome(
       {
         ...EMPTY,
         moves: [
-          { ...move("a", { status: "moved" }), project_id: "p1" },
-          { ...move("b", boom), project_id: "p1" },
-          move("b", boom),
+          move("a", { status: "unchanged" }),
+          move("b", { status: "skipped", reason: "disabled" }),
+          move("c", { status: "skipped", reason: "not_deployed" }),
+          { ...move("d", { status: "skipped", reason: "disable_unfinished" }), project_id: "p1" },
         ],
+      },
+      spoken,
+    );
+    expect(outcome.toast).toMatchObject({
+      tone: "skipped",
+      message: line(["redeploy.report.recorded", 1], ["redeploy.report.pointed", 2], ["redeploy.report.waiting", 1]),
+    });
+    // Only the one that still waits asks anything of the operator.
+    expect(outcome.warnings.map((entry) => [entry.title, entry.message, entry.subject?.projectId])).toEqual([
+      [t("redeploy.report.waitingTitle", { name: "d", tool: inProject("AGENTS") }), "redeploy.report.waitingMessage", "p1"],
+    ]);
+  });
+
+  it.each([{ status: "moved" }, { status: "adopted" }, { status: "left_old", edited: false }] as const)(
+    "a project's move that went through names its project and its place: $status",
+    (status) => {
+      const outcome = redeployOutcome({ ...EMPTY, moves: [{ ...move("a", status), project_id: "p1" }] }, spoken);
+      expect(outcome.notes).toEqual([
+        ofProject(t("redeploy.report.movedLine", { name: "a", tool: "AGENTS", path: "/h/.agents/skills/a" })),
+      ]);
+      // A global one is the headline's count.
+      expect(redeployOutcome({ ...EMPTY, moves: [move("a", status)] }, spoken).notes).toEqual([]);
+    },
+  );
+
+  it("a project's failed move, lost Disable and missing folder name the project", () => {
+    const boom = { status: "failed" as const, error: { code: "OTHER" as const, message: "boom" } };
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        moves: [{ ...move("b", boom), project_id: "p1" }, move("b", boom)],
         lost_disables: [
           { project_id: "p1", skill_id: "a", skill_name: "a", tool: "openhands", folder_key: "agents_skills" },
         ],
         skipped_projects: [{ project_id: "gone", reason: { reason: "folder_missing" } }],
       },
-      {
-        ...en(),
-        toolLabelById: { agents_skills: ".agents/skills", openhands: "OpenHands" },
-        projectLabelById: { p1: "webapp", gone: "archived" },
-      },
+      spoken,
     );
     expect(outcome.toast).toMatchObject({
       tone: "failure",
-      message: "1 moved \u00b7 2 deployments failed \u00b7 1 skipped",
+      message: line(["outcome.targetsFailed", 2], ["outcome.skipped", 1]),
     });
     expect(outcome.errors.map((entry) => [entry.title, entry.subject?.projectId])).toEqual([
-      ["b was not moved to .agents/skills in webapp", "p1"],
-      ["b was not moved to .agents/skills", undefined],
+      [t("redeploy.report.failedTitle", { name: "b", tool: inProject("AGENTS") }), "p1"],
+      [t("redeploy.report.failedTitle", { name: "b", tool: "AGENTS" }), undefined],
     ]);
     expect(outcome.warnings.map((entry) => entry.title)).toEqual([
-      "a is no longer disabled for OpenHands in webapp",
-      "archived: folder not found \u2014 Update path or Remove",
+      t("redeploy.report.lostDisableTitle", { name: "a", tool: inProject("OPENHANDS") }),
+      expect.stringContaining('"archived"'),
     ]);
+  });
+
+  it("a project's kept, overwritten, still-used and refused lines name it", () => {
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        moves: [
+          { ...move("a", { status: "kept", reason: "declined" }), project_id: "p1" },
+          { ...move("b", { status: "moved" }), project_id: "p1", overwritten: true },
+        ],
+        left_behind: [
+          {
+            project_id: "p1", skill_id: "c", skill_name: "c", tool: "codex", path: "/p1/.codex/skills/c",
+            reason: "in_use", readers: [], duplicate_readers: [], error: null, in_use_by: ["codex"],
+          },
+        ],
+        refused_answers: [
+          { project_id: "p1", path: "/p1/.agents/skills/d", error: { code: "NOT_FOUND", kind: "redeploy_question", id: "q" } },
+        ],
+      },
+      spoken,
+    );
+    const lineOf = (key: string) => outcome.notes.find((entry) => entry.includes(key));
+    for (const key of ["redeploy.report.keptLine", "outcome.overwrittenLine", "outcome.keptInUseLine"])
+      expect(lineOf(key), key).toMatch(/^redeploy\.report\.projectLine .*"project":"webapp"/);
+    expect(outcome.errors.map((entry) => entry.subject?.projectId)).toEqual(["p1"]);
   });
 
   it("a run that only re-keyed harness entries says so, and what each became", () => {
@@ -3302,12 +3361,12 @@ describe("redeployOutcome", () => {
           { project_id: "p1", from: "goose", to: "agents_skills" },
         ],
       },
-      { ...en(), toolLabelById: { goose: "Goose", agents_skills: ".agents/skills" }, projectLabelById: { p1: "webapp" } },
+      { ...spoken, toolLabelById: { ...labels, moltbot: "MOLTBOT", openclaw: "OPENCLAW", goose: "GOOSE" } },
     );
-    expect(outcome.toast).toMatchObject({ tone: "success", message: "2 harness entries updated" });
+    expect(outcome.toast).toMatchObject({ tone: "success", message: line(["redeploy.report.rekeyed", 2]) });
     expect(outcome.notes).toEqual([
-      "Your selected harnesses: MoltBot is now OpenClaw.",
-      "webapp: Goose is now listed as .agents/skills.",
+      t("redeploy.report.rekeyedSelectionLine", { from: "MOLTBOT", to: "OPENCLAW" }),
+      t("redeploy.report.rekeyedProjectLine", { from: "GOOSE", to: "AGENTS", project: "webapp" }),
     ]);
   });
 
@@ -3485,7 +3544,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         refused_answers: [
-          { path: "/h/.codex/skills/a", error: { code: "NOT_FOUND", kind: "redeploy_question", id: "e-a" } },
+          { project_id: null, path: "/h/.codex/skills/a", error: { code: "NOT_FOUND", kind: "redeploy_question", id: "e-a" } },
         ],
       },
       en(),

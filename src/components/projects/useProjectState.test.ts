@@ -53,6 +53,7 @@ function toolRecords(projectId: string, tools: string[]): ProjectToolDto[] {
     project_id: projectId,
     tool,
     folder_key: tool,
+    awaits_rekey: false,
   }));
 }
 
@@ -75,6 +76,7 @@ function assignmentRecord(
     created_at: 1,
     disabled: false,
     deployed: true,
+    pending_move_from: null,
   };
 }
 
