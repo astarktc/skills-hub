@@ -979,9 +979,9 @@ fn configure_tools_writes_gitignore_from_the_tools_just_persisted() {
     let gitignore = fs::read_to_string(project_dir.join(".gitignore")).expect(".gitignore");
     assert!(gitignore.contains(MARKER));
     assert!(gitignore.contains("/.claude/skills/"));
-    assert!(gitignore.contains("/.windsurf/skills/"));
+    assert!(gitignore.contains("/.devin/skills/"));
     let exclude = fs::read_to_string(project_dir.join(".git/info/exclude")).expect("exclude");
-    assert!(exclude.contains("/.windsurf/skills/"));
+    assert!(exclude.contains("/.devin/skills/"));
 }
 
 #[test]

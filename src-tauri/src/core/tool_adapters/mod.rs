@@ -58,10 +58,8 @@ pub enum ToolId {
     Goose,
     GeminiCli,
     GithubCopilot,
-    Clawdbot,
     Droid,
     Windsurf,
-    Moltbot,
     HermesAgent,
     // round 20 ticket 05 rows
     DeepseekHarness,
@@ -139,10 +137,8 @@ impl ToolId {
             ToolId::Goose => "goose",
             ToolId::GeminiCli => "gemini_cli",
             ToolId::GithubCopilot => "github_copilot",
-            ToolId::Clawdbot => "clawdbot",
             ToolId::Droid => "droid",
             ToolId::Windsurf => "windsurf",
-            ToolId::Moltbot => "moltbot",
             ToolId::HermesAgent => "hermes-agent",
             // round 20 ticket 05 rows
             ToolId::DeepseekHarness => "deepseek_harness",
@@ -232,6 +228,12 @@ pub struct ToolAdapter {
     /// only mapping project sync may use. `None` for a harness that reads no
     /// project skills dir: it is absent from the project catalog and no
     /// project-scope operation admits it ([`project_adapter_by_key`]).
+    ///
+    /// Correcting one moves nothing: an assignment row records where it was
+    /// deployed, and the redeploy moves it. The removal fence must still admit
+    /// the old folder (`placement::managed_project_dirs`), which today knows
+    /// the dirs of 1.3.6 (`assignment_paths`): a dir first registered later
+    /// needs naming there before it is corrected away.
     pub project_skills_dir: Option<&'static str>,
     /// The virtual group this tool is absorbed into at project scope;
     /// `None` for standalone tools and for group entries themselves.
@@ -653,9 +655,13 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
     ToolAdapter {
         id: ToolId::OpenClaw,
         display_name: "OpenClaw",
-        // add-skill global path: ~/.openclaw/skills/
+        // add-skill global path: ~/.openclaw/skills/. Clawdbot and MoltBot are
+        // its former names (round 20 Q6): their dirs are its former dirs and
+        // their stored keys name it (`RETIRED_KEYS`). Detected by its own root
+        // alone: an install left under a former name reads its old dir only
+        // while `~/.openclaw` is absent, and nothing moves out of it then.
         skills_dir: home(".openclaw/skills"),
-        former_skills_dirs: &[],
+        former_skills_dirs: &[home(".clawdbot/skills"), home(".moltbot/skills")],
         detect_dirs: &[home(".openclaw")],
         project_skills_dir: Some("skills"),
         group: None,
@@ -982,7 +988,8 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         skills_dir: home(".xum/skills"),
         former_skills_dirs: &[home(".mux/skills")],
         detect_dirs: &[home(".mux"), home(".xum")],
-        project_skills_dir: Some(".mux/skills"),
+        // Q12 (round 20 #87): `.xum/skills`; `.mux/skills` until 1.3.6.
+        project_skills_dir: Some(".xum/skills"),
         group: None,
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Mux → Xum".
@@ -1033,8 +1040,9 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         skills_dir: home(".openhands/skills"),
         former_skills_dirs: &[],
         detect_dirs: &[home(".openhands")],
-        project_skills_dir: Some(".openhands/skills"),
-        group: None,
+        // Q12 (round 20 #87): the group's `.agents/skills`; `.openhands/skills` until 1.3.6.
+        project_skills_dir: Some(".agents/skills"),
+        group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "OpenHands".
         // VERIFIED T60 (`.agents` beats the legacy `.openhands` dirs, still read).
@@ -1219,8 +1227,9 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         skills_dir: home(".zencoder/skills"),
         former_skills_dirs: &[],
         detect_dirs: &[home(".zencoder")],
-        project_skills_dir: Some(".zencoder/skills"),
-        group: None,
+        // Q12 (round 20 #87): the group's `.agents/skills`; `.zencoder/skills` until 1.3.6.
+        project_skills_dir: Some(".agents/skills"),
+        group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Zencoder (+ Zenflow)".
         // VERIFIED T38. This row's `.zencoder/skills` is deprecated but still read.
@@ -1313,7 +1322,8 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         skills_dir: home(".kilo/skills"),
         former_skills_dirs: &[home(".kilocode/skills")],
         detect_dirs: &[home(".kilocode"), home(".kilo")],
-        project_skills_dir: Some(".kilocode/skills"),
+        // Q12 (round 20 #87): `.kilo/skills`; `.kilocode/skills` until 1.3.6.
+        project_skills_dir: Some(".kilo/skills"),
         group: None,
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Kilo Code".
@@ -1375,11 +1385,13 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         skills_dir: home(".config/goose/skills"),
         former_skills_dirs: &[],
         detect_dirs: &[home(".config/goose")],
-        project_skills_dir: Some(".goose/skills"),
-        group: None,
+        // Q12 (round 20 #87): the group's `.agents/skills`; `.goose/skills` until 1.3.6.
+        project_skills_dir: Some(".agents/skills"),
+        group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Goose".
-        // VERIFIED T62. Project `.goose/skills` is not modelled (project scope).
+        // VERIFIED T62. Its own project `.goose/skills`, also read, is not
+        // modelled (a project scope has no `also_reads`).
         reads: ReadFacts {
             global: ScopeReads {
                 agents: Yes,
@@ -1451,20 +1463,6 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         },
     },
     ToolAdapter {
-        id: ToolId::Clawdbot,
-        display_name: "Clawdbot",
-        // add-skill global path: ~/.clawdbot/skills/
-        skills_dir: home(".clawdbot/skills"),
-        former_skills_dirs: &[],
-        detect_dirs: &[home(".clawdbot")],
-        project_skills_dir: Some(".clawdbot/skills"),
-        group: None,
-        supports_symlink: true,
-        // Read facts: brief § Part 2, row "Clawdbot".
-        // Retires in #108 (former OpenClaw name).
-        reads: ReadFacts::UNKNOWN,
-    },
-    ToolAdapter {
         id: ToolId::Droid,
         display_name: "Droid",
         // add-skill global path: ~/.factory/skills/
@@ -1517,7 +1515,8 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
                 rel: "devin",
             }]),
         ],
-        project_skills_dir: Some(".windsurf/skills"),
+        // Q12 (round 20 #87): `.devin/skills`; `.windsurf/skills` until 1.3.6.
+        project_skills_dir: Some(".devin/skills"),
         group: None,
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Windsurf → Devin".
@@ -1544,20 +1543,6 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
                 },
             ],
         },
-    },
-    ToolAdapter {
-        id: ToolId::Moltbot,
-        display_name: "MoltBot",
-        // add-skill global path: ~/.moltbot/skills/
-        skills_dir: home(".moltbot/skills"),
-        former_skills_dirs: &[],
-        detect_dirs: &[home(".moltbot")],
-        project_skills_dir: Some(".moltbot/skills"),
-        group: None,
-        supports_symlink: true,
-        // Read facts: brief § Part 2, row "MoltBot".
-        // Retires in #108 (former OpenClaw name).
-        reads: ReadFacts::UNKNOWN,
     },
     ToolAdapter {
         id: ToolId::HermesAgent,
@@ -2939,9 +2924,33 @@ pub fn constituents_of(group: VirtualGroup) -> impl Iterator<Item = &'static Too
     TOOL_ADAPTERS.iter().filter(move |a| a.group == Some(group))
 }
 
-/// The registry record for `key`, borrowed from the `static` registry: every
-/// fact about a tool has exactly one instance, so callers cannot mutate a copy.
+/// Registry keys that were retired, each with the harness it became (round 20
+/// Q6): a stored row, selection or project tool may still carry one until the
+/// redeploy rewrites it.
+const RETIRED_KEYS: &[(&str, ToolId)] = &[
+    ("clawdbot", ToolId::OpenClaw),
+    ("moltbot", ToolId::OpenClaw),
+];
+
+/// The key a stored `key` names now: the harness a retired one became, else
+/// itself (an unknown key stays unknown). Every lookup by a stored key goes
+/// through here ([`adapter_by_key`], `InstalledSet::contains`,
+/// `Placement::folder_of`), so a retired key's row keeps its harness, its
+/// folder and its managed dirs in every mutation before the redeploy runs. It
+/// is a **legacy** key everywhere (`placement::is_folder_row`), never a row's
+/// to be written under.
+pub fn current_key(key: &str) -> &str {
+    RETIRED_KEYS
+        .iter()
+        .find(|(retired, _)| *retired == key)
+        .map_or(key, |(_, became)| became.as_key())
+}
+
+/// The registry record for `key` (a retired key's successor, [`current_key`]),
+/// borrowed from the `static` registry: every fact about a tool has exactly one
+/// instance, so callers cannot mutate a copy.
 pub fn adapter_by_key(key: &str) -> Option<&'static ToolAdapter> {
+    let key = current_key(key);
     #[cfg(test)]
     if let Some(adapter) = test_overrides::lookup(key) {
         return Some(adapter);

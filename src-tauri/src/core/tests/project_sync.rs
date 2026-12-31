@@ -3888,11 +3888,6 @@ fn unmoved_kilo_row(
     project: &ProjectRecord,
     skill: &SkillRecord,
 ) -> (std::path::PathBuf, std::path::PathBuf) {
-    let kilo = crate::core::tool_adapters::adapter_by_key("kilo_code").expect("kilo");
-    crate::core::tool_adapters::test_overrides::shadow(crate::core::tool_adapters::ToolAdapter {
-        project_skills_dir: Some(".kilo/skills"),
-        ..kilo.clone()
-    });
     let old = Path::new(&project.path)
         .join(".kilocode/skills")
         .join(&skill.name);

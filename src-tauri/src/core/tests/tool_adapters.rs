@@ -4,9 +4,10 @@ use crate::core::environment::{HostOs, HostRoot, HostRoots};
 use crate::core::errors::SignalError;
 use crate::core::tool_adapters::{
     adapter_by_key, constituents_of, default_tool_adapters, detect_dirs_in,
-    ensure_path_within_tool_dirs, former_skills_dirs_in, is_installed_in, mark_installed_in,
-    project_adapter_by_key, project_skills_dir_in, reader_only_harnesses, scan_tool_dir,
-    skills_dir_in, test_overrides, tool_holding_path, ToolAdapter, ToolId, VirtualGroup,
+    ensure_path_within_tool_dirs, former_skills_dirs_in, installed_set_in, is_installed_in,
+    mark_installed_in, project_adapter_by_key, project_skills_dir_in, reader_only_harnesses,
+    scan_tool_dir, skills_dir_in, test_overrides, tool_holding_path, ToolAdapter, ToolId,
+    VirtualGroup,
 };
 use crate::core::tool_adapters::{OsOverride, RegistryPath};
 
@@ -100,7 +101,12 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
             &[".augment/rules"],
             &[".augment"],
         ),
-        ("openclaw", ".openclaw/skills", &[], &[".openclaw"]),
+        (
+            "openclaw",
+            ".openclaw/skills",
+            &[".clawdbot/skills", ".moltbot/skills"],
+            &[".openclaw"],
+        ),
         ("copaw", ".copaw/skill_pool", &[], &[".copaw"]),
         ("cline", ".cline/skills", &[], &[".cline"]),
         ("codebuddy", ".codebuddy/skills", &[], &[".codebuddy"]),
@@ -141,7 +147,6 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
         ("goose", ".config/goose/skills", &[], &[".config/goose"]),
         ("gemini_cli", ".gemini/skills", &[], &[".gemini"]),
         ("github_copilot", ".copilot/skills", &[], &[".copilot"]),
-        ("clawdbot", ".clawdbot/skills", &[], &[".clawdbot"]),
         ("droid", ".factory/skills", &[], &[".factory"]),
         (
             "windsurf",
@@ -149,7 +154,6 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
             &[".codeium/windsurf/skills"],
             &[".codeium/windsurf", DEVIN_DETECT],
         ),
-        ("moltbot", ".moltbot/skills", &[], &[".moltbot"]),
         ("hermes-agent", ".hermes/skills", &[], &[".hermes"]),
         // round 20 ticket 05 rows
         ("deepseek_harness", ".dsh/skills", &[], &[".dsh"]),
@@ -905,28 +909,26 @@ fn project_relative_skills_dir_for_every_tool() {
         ("kode", Some(".kode/skills")),
         ("mcpjam", Some(".mcpjam/skills")),
         ("mistral_vibe", Some(".vibe/skills")),
-        ("mux", Some(".mux/skills")),
+        ("mux", Some(".xum/skills")),
         ("openclaude", Some(".openclaude/skills")),
-        ("openhands", Some(".openhands/skills")),
+        ("openhands", Some(".agents/skills")),
         ("pi", Some(".pi/skills")),
         ("qoder", Some(".qoder/skills")),
         ("qoderwork", Some(".qoderwork/skills")),
         ("qwen_code", Some(".qwen/skills")),
         ("trae", Some(".trae/skills")),
         ("trae_cn", Some(".trae/skills")),
-        ("zencoder", Some(".zencoder/skills")),
+        ("zencoder", Some(".agents/skills")),
         ("neovate", Some(".neovate/skills")),
         ("pochi", Some(".pochi/skills")),
         ("adal", Some(".adal/skills")),
-        ("kilo_code", Some(".kilocode/skills")),
+        ("kilo_code", Some(".kilo/skills")),
         ("roo_code", Some(".roo/skills")),
-        ("goose", Some(".goose/skills")),
+        ("goose", Some(".agents/skills")),
         ("gemini_cli", Some(".agents/skills")),
         ("github_copilot", Some(".agents/skills")),
-        ("clawdbot", Some(".clawdbot/skills")),
         ("droid", Some(".factory/skills")),
-        ("windsurf", Some(".windsurf/skills")),
-        ("moltbot", Some(".moltbot/skills")),
+        ("windsurf", Some(".devin/skills")),
         ("hermes-agent", Some(".hermes/skills")),
         // round 20 ticket 05 rows
         ("deepseek_harness", Some(".dsh/skills")),
@@ -1026,6 +1028,9 @@ fn agents_standard_group_lists_its_constituents_and_one_entry() {
             "amp",
             "kimi_cli",
             "cline",
+            "openhands",
+            "zencoder",
+            "goose",
             "gemini_cli",
             "github_copilot",
             // round 20 ticket 07 rows
@@ -1296,6 +1301,47 @@ fn the_deferred_detect_dirs_landed_with_their_corrections() {
             adapter.key()
         );
     }
+}
+
+/// Clawdbot and MoltBot became OpenClaw (round 20 Q6): no row is listed,
+/// detected or deployable under either key, and a stored one names OpenClaw,
+/// whose former dirs are theirs, until the redeploy rewrites it. Were it an
+/// unknown key, a row's artifact would have no folder managed for it and its
+/// row no harness. OpenClaw is detected by `~/.openclaw` alone.
+#[test]
+fn a_retired_key_names_the_harness_it_became() {
+    use crate::core::placement::{
+        is_folder_row, managed_global_dirs, managed_project_dirs, row_folder, row_reachable,
+        ScopeKind,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let roots = HostRoots::under_home(home.path());
+    for (key, dir) in [
+        ("clawdbot", ".clawdbot/skills"),
+        ("moltbot", ".moltbot/skills"),
+    ] {
+        assert!(default_tool_adapters().iter().all(|a| a.key() != key));
+        assert_eq!(adapter_by_key(key).map(ToolAdapter::key), Some("openclaw"));
+        for scope in [ScopeKind::Global, ScopeKind::Project] {
+            assert_eq!(row_folder(scope, key), "openclaw", "{key}");
+            assert!(!is_folder_row(scope, key), "{key}: a legacy row");
+        }
+        let old_root = home.path().join(dir).parent().unwrap().to_path_buf();
+        fs::create_dir_all(old_root.join("state")).unwrap();
+        assert!(
+            !row_reachable(ScopeKind::Global, key, &installed_set_in(&roots)),
+            "{key}: its old root detects nothing"
+        );
+        assert!(managed_global_dirs(&roots, key).contains(&home.path().join(dir)));
+        assert!(managed_project_dirs(home.path(), key).contains(&home.path().join(dir)));
+    }
+    mark_installed_in(&roots, adapter_by_key("openclaw").unwrap());
+    let installed = installed_set_in(&roots);
+    assert!(row_reachable(ScopeKind::Global, "clawdbot", &installed));
+    assert_eq!(
+        adapter_by_key("no_such_harness").map(ToolAdapter::key),
+        None
+    );
 }
 
 /// One parsed row of the README's supported-harnesses table.
@@ -1803,15 +1849,6 @@ fn every_row_restates_its_brief_read_facts() {
             &[],
         ),
         (
-            "clawdbot",
-            "Clawdbot (retire, #108)",
-            ALL_UNKNOWN,
-            ALL_UNKNOWN,
-            P::Unknown,
-            D::Unknown,
-            &[],
-        ),
-        (
             "droid",
             "Droid",
             [Yes, No],
@@ -1831,15 +1868,6 @@ fn every_row_restates_its_brief_read_facts() {
                 (".codeium/windsurf/skills", M::Default),
                 (".copilot/skills", M::Default),
             ],
-        ),
-        (
-            "moltbot",
-            "MoltBot (retire, #108)",
-            ALL_UNKNOWN,
-            ALL_UNKNOWN,
-            P::Unknown,
-            D::Unknown,
-            &[],
         ),
         (
             "hermes-agent",

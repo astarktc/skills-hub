@@ -1596,6 +1596,33 @@ fn apply_global_tool_config_refuses_a_reader_only_harness() {
     assert_eq!(store.get_setting("global_selected_tools_v1").unwrap(), None);
 }
 
+/// A selection saved while Clawdbot and MoltBot were harnesses of their own
+/// turns OpenClaw on, whichever row holds it: read as an unknown key it would
+/// silently stop deploying there (round 20 Q6).
+#[test]
+fn a_selection_under_a_retired_key_selects_the_harness_it_became() {
+    for (row, stored, expected) in [
+        (
+            "global_selected_tools_v1",
+            r#"["clawdbot","claude_code","moltbot"]"#,
+            vec!["openclaw", "claude_code"],
+        ),
+        (
+            "global_selected_folders_v2",
+            r#"["moltbot","claude_code","openclaw","ghost"]"#,
+            vec!["openclaw", "claude_code"],
+        ),
+    ] {
+        let (dir, store) = make_store();
+        raw(&store, row, stored);
+        assert_eq!(
+            effective_global_tool_targets(&store, &HostRoots::under_home(dir.path())).unwrap(),
+            expected,
+            "{row}"
+        );
+    }
+}
+
 /// Round 20 relabels (Xum, Devin, QwenPaw, Zenflow) keep every stored key: a
 /// selection saved under the old keys still saves and reads back unchanged.
 #[test]

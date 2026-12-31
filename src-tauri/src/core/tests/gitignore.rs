@@ -22,7 +22,7 @@ fn pat(strs: &[&str]) -> Vec<String> {
 
 #[test]
 fn patterns_use_project_scope_mapping_not_global() {
-    // Windsurf global dir is .codeium/windsurf/skills, project dir is .windsurf/skills.
+    // Windsurf global dir is .config/devin/skills, project dir is .devin/skills.
     // The gitignore patterns must match what project sync actually writes.
     let windsurf = adapter_by_key("windsurf").expect("windsurf adapter");
     assert_ne!(
@@ -31,7 +31,7 @@ fn patterns_use_project_scope_mapping_not_global() {
         "test premise: windsurf global and project dirs differ"
     );
     let patterns = patterns_for_tools([windsurf]);
-    assert_eq!(patterns, vec!["/.windsurf/skills/".to_string()]);
+    assert_eq!(patterns, vec!["/.devin/skills/".to_string()]);
 }
 
 #[test]
@@ -373,11 +373,11 @@ fn project_update_derives_patterns_from_persisted_tools() {
     assert!(gitignore.contains(MARKER));
     assert!(gitignore.contains("/.claude/skills/"));
     assert!(
-        gitignore.contains("/.windsurf/skills/"),
+        gitignore.contains("/.devin/skills/"),
         "project-scope mapping"
     );
     let exclude = fs::read_to_string(project_dir.join(".git/info/exclude")).unwrap();
-    assert!(exclude.contains("/.windsurf/skills/"));
+    assert!(exclude.contains("/.devin/skills/"));
 }
 
 #[test]

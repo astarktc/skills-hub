@@ -51,8 +51,9 @@ use super::tool_adapters::reads::{
     CLAUDE_PROJECT_DIR, CLAUDE_SKILLS,
 };
 use super::tool_adapters::{
-    adapter_by_key, catalog_rows, deletable_skills_dirs_in, former_skills_dirs_in, join_relative,
-    project_skills_dir_in, reader_only_harnesses, skills_dir_in, ToolAdapter, ToolId,
+    adapter_by_key, catalog_rows, current_key, deletable_skills_dirs_in, former_skills_dirs_in,
+    join_relative, project_skills_dir_in, reader_only_harnesses, skills_dir_in, ToolAdapter,
+    ToolId,
 };
 
 /// The two deployment scopes, without their roots (folder identity needs none).
@@ -105,8 +106,10 @@ impl InstalledSet {
         }
     }
 
+    /// Whether the harness `key` names is detected (a retired key's successor,
+    /// `tool_adapters::current_key`).
     pub fn contains(&self, key: &str) -> bool {
-        self.keys.contains(key)
+        self.keys.contains(current_key(key))
     }
 }
 
@@ -174,6 +177,7 @@ pub struct Placement {
 impl Placement {
     /// The folder serving `harness`, `None` for a key the scope does not admit.
     pub fn folder_of(&self, harness: &str) -> Option<&DeploymentFolder> {
+        let harness = current_key(harness);
         let placed = self.harnesses.iter().find(|h| h.key == harness)?;
         self.folder(placed.folder_key)
     }

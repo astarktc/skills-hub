@@ -279,9 +279,13 @@ fn refuses_a_destination_inside_a_project_skills_dir() {
     let id = f.install("alpha");
     let before = f.central(&id);
     let project = f.project("p1", "claude_code");
-    let (reason, _) = f.refusal(&project.join(".claude/skills/library"));
-    assert_eq!(reason, LibraryDestinationRefusal::InsideProjectDir);
-    assert_untouched(&f, &id, &before);
+    // The dir deployed to now, and those an unmoved Deployment may still be in:
+    // Kilo's before its correction, a retired harness's.
+    for dir in [".claude/skills", ".kilocode/skills", ".moltbot/skills"] {
+        let (reason, _) = f.refusal(&project.join(dir).join("library"));
+        assert_eq!(reason, LibraryDestinationRefusal::InsideProjectDir, "{dir}");
+        assert_untouched(&f, &id, &before);
+    }
 }
 
 #[test]

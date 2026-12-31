@@ -31,7 +31,9 @@ use super::environment::HostRoots;
 use super::errors::SignalError;
 use super::placement::{self, PlacementSettings, ScopeKind};
 use super::skill_store::SkillStore;
-use super::tool_adapters::{adapter_by_key, catalog_rows, global_tool_entries, installed_keys};
+use super::tool_adapters::{
+    adapter_by_key, catalog_rows, current_key, global_tool_entries, installed_keys,
+};
 
 /// Storage keys — spelled here and nowhere else.
 mod keys {
@@ -724,7 +726,8 @@ impl StoredSelection {
 
 /// The one reader of the saved selection, as folder keys: the folder row when
 /// it exists, else the pre-1.4.0 harness row translated
-/// ([`read_legacy_tool_selection`]). Keys that are no global folder are
+/// ([`read_legacy_tool_selection`]). A retired harness's key reads as the one
+/// it became ([`current_keys`]). Keys that are no global folder are
 /// dropped here (logged once per read), so neither the modal nor a sync batch
 /// ever sees a folder that does not exist; the operator's next save persists
 /// the pruned set.
@@ -735,7 +738,7 @@ fn read_folder_selection(store: &SkillStore) -> Result<StoredSelection> {
     };
     Ok(match parse_selection_row(key, &raw) {
         StoredSelection::Configured(stored) => {
-            let (known, unknown): (Vec<String>, Vec<String>) = stored
+            let (known, unknown): (Vec<String>, Vec<String>) = current_keys(&stored)
                 .into_iter()
                 .partition(|folder| is_global_folder(folder));
             for folder in &unknown {
@@ -773,6 +776,18 @@ fn parse_selection_row(key: &'static str, raw: &str) -> StoredSelection {
             detail: err.to_string(),
         },
     }
+}
+
+/// `keys` with every retired key replaced by the harness it became
+/// (`tool_adapters::current_key`), each once, in order.
+fn current_keys(keys: &[String]) -> Vec<String> {
+    let mut current: Vec<String> = Vec::new();
+    for key in keys.iter().map(|key| current_key(key)) {
+        if !current.iter().any(|seen| seen == key) {
+            current.push(key.to_string());
+        }
+    }
+    current
 }
 
 /// Whether `key` is a global Deployment folder key: a folder serving some

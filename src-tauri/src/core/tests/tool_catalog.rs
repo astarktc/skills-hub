@@ -74,6 +74,9 @@ fn the_group_roster_is_carried_at_project_scope_only() {
             "Amp",
             "Kimi Code CLI",
             "Cline",
+            "OpenHands",
+            "Zencoder / Zenflow",
+            "Goose",
             "Gemini CLI",
             "GitHub Copilot",
             // round 20 ticket 07 rows
