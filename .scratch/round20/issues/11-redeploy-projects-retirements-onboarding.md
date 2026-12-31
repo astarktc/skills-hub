@@ -1,6 +1,6 @@
 # 11: Redeploy's project leg, the OpenClaw retirements, and onboarding's former-dir scan
 
-Status: ready-for-agent
+Status: claimed
 
 **Blocked by:** 10.
 
@@ -82,4 +82,11 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
     recorded, never once per move. This is the existing project rule (`project_sync.rs` `ProjectSkipped`); the
     spec's per-move `skipped { folder_missing | disabled }` keeps `disabled` per move and drops `folder_missing`
     from that list.
+- 2026-12-31 (orchestrator): claimed. Verified first: tickets 10, 16 and 21 are done and BACKLOG #129's fix is on
+  `origin/main` (`4e5b4e53`); no other thread, branch or open PR holds this ticket. Opus 5.6 (high) implements in a
+  worktree; GPT-6.3 Astra and GPT-6.2 Sol review in parallel (Q28: a redeploy and removal lane). No release.
+  - **Reading taken (two-way; say so if wrong):** retiring Clawdbot and MoltBot adds no detect dir. OpenClaw is
+    detected by `~/.openclaw` alone, so on a machine with only `~/.clawdbot` the re-keyed rows belong to a harness
+    that is not detected and stay where they are, still serving that old install (the upstream table reads
+    `~/.clawdbot/skills` only when `~/.openclaw` is absent).
 
