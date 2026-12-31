@@ -728,8 +728,15 @@ export const resources = {
           only_in_skill: "missing here",
         },
         truncated: "Showing the first 500 files of this folder, and every file the skill has.",
-        diffLegend: "Lines marked − are the skill's; lines marked + are in this folder.",
-        noDifference: "This file is the same as the skill's.",
+        // The open file against the skill's, by its tree mark (`compared`).
+        fileIs: {
+          same: "This file is the same as the skill's.",
+          changed: "Lines marked − are the skill's; lines marked + are in this folder.",
+          only_here: "Only this folder has this file; the skill doesn't.",
+          only_in_skill: "This folder doesn't have this file; the skill does.",
+          gone: "Neither this folder nor the skill has this file any more.",
+        },
+        noFinalNewline: "(no newline at the end of the file)",
         afterCancel_one:
           "You pressed Cancel while this skill was already being added. It is in your library now; choose what happens to the folder in its way.",
         afterCancel_other:

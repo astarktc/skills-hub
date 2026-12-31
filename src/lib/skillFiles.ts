@@ -167,50 +167,86 @@ export function ancestorDirs(path: string): string[] {
   return parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
 }
 
-/** One line of a file compared with the skill's: in both, only the skill's, or only this folder's. */
-export type DiffLine = { kind: "same" | "removed" | "added"; text: string };
+/**
+ * One line of a file compared with the skill's: in both, only the skill's, or
+ * only this folder's. `noNewline`: a changed line its file ends on without a
+ * newline — what tells it from the same words on the other side.
+ */
+export type DiffLine = { kind: "same" | "removed" | "added"; text: string; noNewline?: true };
 
 /** Above this many line pairs the diff is not aligned: the two texts are shown whole, one after the other. */
 const DIFF_CELLS_LIMIT = 4_000_000;
+
+type Line = { text: string; ended: boolean };
+
+/** A text's lines, each with whether a newline ends it; an empty text has none. */
+function linesOf(text: string | null): Line[] {
+  if (text === null || text === "") return [];
+  const parts = text.split("\n");
+  const last = parts.pop() ?? "";
+  const lines = parts.map((part): Line => ({ text: part, ended: true }));
+  return last === "" ? lines : [...lines, { text: last, ended: false }];
+}
 
 /**
  * A line diff of `ours` (the skill's file) against `theirs` (the folder in
  * the way): the longest common subsequence of lines, then every line of
  * `ours` it skips as `removed` and every line of `theirs` as `added`, in
- * reading order. A side without the file is `null` (all lines on the other
- * side). Pure; bounded — beyond `DIFF_CELLS_LIMIT` the two texts are listed
- * whole, removed then added.
+ * reading order. A line is common only with its newline: a file that lacks
+ * the final one differs in its last line. A side without the file is `null`
+ * (all lines on the other side) and an empty file has no lines, so only
+ * `compareFile` tells the two apart. Pure; bounded — beyond
+ * `DIFF_CELLS_LIMIT` the two texts are listed whole, removed then added.
  */
 export function lineDiff(ours: string | null, theirs: string | null): DiffLine[] {
-  const split = (text: string | null) => (text === null || text === "" ? [] : text.replace(/\n$/, "").split("\n"));
-  const a = split(ours);
-  const b = split(theirs);
-  if (a.length * b.length > DIFF_CELLS_LIMIT) {
-    return [
-      ...a.map((text): DiffLine => ({ kind: "removed", text })),
-      ...b.map((text): DiffLine => ({ kind: "added", text })),
-    ];
-  }
+  const a = linesOf(ours);
+  const b = linesOf(theirs);
+  const both = ours !== null && theirs !== null;
+  const changed = (kind: "removed" | "added", line: Line): DiffLine => ({
+    kind,
+    text: line.text,
+    ...(both && !line.ended ? { noNewline: true as const } : {}),
+  });
+  if (a.length * b.length > DIFF_CELLS_LIMIT)
+    return [...a.map((line) => changed("removed", line)), ...b.map((line) => changed("added", line))];
+  const same = (i: number, j: number) => a[i].text === b[j].text && a[i].ended === b[j].ended;
   // lcs[i][j]: the common length of a[i..] and b[j..].
   const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--)
     for (let j = b.length - 1; j >= 0; j--)
-      lcs[i][j] = a[i] === b[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+      lcs[i][j] = same(i, j) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
   const out: DiffLine[] = [];
   let i = 0;
   let j = 0;
   while (i < a.length && j < b.length) {
-    if (a[i] === b[j]) {
-      out.push({ kind: "same", text: a[i] });
+    if (same(i, j)) {
+      out.push({ kind: "same", text: a[i].text });
       i++;
       j++;
     } else if (lcs[i + 1][j] >= lcs[i][j + 1]) {
-      out.push({ kind: "removed", text: a[i++] });
+      out.push(changed("removed", a[i++]));
     } else {
-      out.push({ kind: "added", text: b[j++] });
+      out.push(changed("added", b[j++]));
     }
   }
-  while (i < a.length) out.push({ kind: "removed", text: a[i++] });
-  while (j < b.length) out.push({ kind: "added", text: b[j++] });
+  while (i < a.length) out.push(changed("removed", a[i++]));
+  while (j < b.length) out.push(changed("added", b[j++]));
   return out;
+}
+
+/**
+ * What an open file of a compared folder is against the skill's, in the
+ * tree mark's own words (`FileComparison`), so the two agree: `same` only for
+ * equal texts, a side without the file (`null`) never read as an empty one.
+ * `gone`: neither side has it any more. `lines` is what the view shows.
+ */
+export type FileDifference = { kind: FileComparison | "gone"; lines: DiffLine[] };
+
+export function compareFile(ours: string | null, theirs: string | null): FileDifference {
+  if (ours === null && theirs === null) return { kind: "gone", lines: [] };
+  if (ours === theirs) return { kind: "same", lines: [] };
+  return {
+    kind: ours === null ? "only_here" : theirs === null ? "only_in_skill" : "changed",
+    lines: lineDiff(ours, theirs),
+  };
 }
