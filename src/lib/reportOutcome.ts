@@ -2438,8 +2438,9 @@ export function redeployOutcome(
     if (entry.status !== "unfinished") continue;
     out.errors.push({
       title: ctx.t("redeploy.report.unfinishedTitle", { name: entry.skill_name, path: entry.path }),
-      message: ctx.t("redeploy.report.unfinishedMessage"),
+      message: entry.error ? errorMessage(ctx, entry.error) : ctx.t("redeploy.report.unfinishedMessage"),
       subject: { skillId: entry.skill_id, skillName: entry.skill_name, tool: entry.tool, ...inProject(entry.project_id) },
+      ...(entry.error ? { error: entry.error } : {}),
     });
   }
   for (const item of report.left_behind) {

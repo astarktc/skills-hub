@@ -184,6 +184,7 @@ pub enum SignalError {
         path: String,
         resolved: String,
         reason: DestinationRefusal,
+        relative_source_of: Option<String>,
     },
 }
 
@@ -325,10 +326,11 @@ impl fmt::Display for SignalError {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             } => {
                 write!(
                     f,
-                    "write to {path} refused ({reason:?}): its folder resolves to {resolved}"
+                    "write to {path} refused ({reason:?}, relative source of {relative_source_of:?}): its folder resolves to {resolved}"
                 )
             }
         }
@@ -726,6 +728,10 @@ pub enum CommandError {
         /// Where its folder physically leads.
         resolved: String,
         reason: DestinationRefusal,
+        /// With `useUnknown`: the name of the `local` skill whose recorded source
+        /// path (`resolved`, as recorded) is not absolute, so nothing says which
+        /// folder it is. Re-pointing that skill settles it. `null` otherwise.
+        relative_source_of: Option<String>,
     },
     /// An Update replayed the operator's invocation Edit onto new upstream
     /// bytes whose own invocation mode disagrees with both the Edit's base
@@ -949,10 +955,12 @@ impl From<SignalError> for CommandError {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             } => CommandError::DestinationRefused {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             },
         }
     }

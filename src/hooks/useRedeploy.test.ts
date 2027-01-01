@@ -134,6 +134,7 @@ const ANSWERED: RedeployResultDto = {
         tool: "codex",
         path: "/home/op/.codex/skills/beta",
         status: "finished",
+        error: null,
       },
     ],
   },
@@ -296,7 +297,7 @@ describe("useRedeploy launch check", () => {
   it("records the journal the launch check finished as a background run", async () => {
     const finished: RedeployReport = {
       ...EMPTY_REPORT,
-      journal: [{ entry_id: "e1", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished" }],
+      journal: [{ entry_id: "e1", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished", error: null }],
     };
     stubBackend({ check: { finished, preview: NONE }, runs: [] });
     const { result } = render();

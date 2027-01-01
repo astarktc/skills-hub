@@ -382,6 +382,10 @@ pub struct JournalOutcome {
     /// The old artifact.
     pub path: String,
     pub status: JournalStatus,
+    /// What an `unfinished` one waits for, when the operator can settle it: a
+    /// skill whose source cannot be located (`DESTINATION_REFUSED` `useUnknown`
+    /// with `relativeSourceOf`).
+    pub error: Option<CommandError>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -453,7 +457,8 @@ pub enum RedeployLeftReason {
     InUse,
     /// A recorded Deployment, or a local source, could not be read, so whether it
     /// is this folder, or lies inside it, is unknown: kept, and no longer
-    /// journaled. Nobody is named.
+    /// journaled. Nobody is named. (A source whose recorded path is not absolute
+    /// keeps the entry journaled instead: `JournalOutcome::error`.)
     UseUnknown,
 }
 
@@ -695,7 +700,7 @@ pub(crate) fn redeploy_unlocked(
         done += 1;
         let answer = edited_answer(answers, &entry, &mut report);
         let settled = settle_answered(&ctx, &entry, answer, &mut report)?;
-        let status = record_settled(&ctx, &entry, settled, &mut report)?;
+        let (status, error) = record_settled(&ctx, &entry, settled, &mut report)?;
         report.journal.push(JournalOutcome {
             entry_id: entry.id.clone(),
             project_id: entry.project_id.clone(),
@@ -704,6 +709,7 @@ pub(crate) fn redeploy_unlocked(
             tool: entry.tool.clone(),
             path: entry.old_path.clone(),
             status,
+            error,
         });
     }
 
@@ -981,7 +987,7 @@ pub(crate) fn finish_journal_unlocked(
     }
     for entry in workable.entries {
         let settled = settle_entry(&ctx, &entry, None)?;
-        let status = record_settled(&ctx, &entry, settled, &mut report)?;
+        let (status, error) = record_settled(&ctx, &entry, settled, &mut report)?;
         report.journal.push(JournalOutcome {
             entry_id: entry.id.clone(),
             project_id: entry.project_id.clone(),
@@ -990,6 +996,7 @@ pub(crate) fn finish_journal_unlocked(
             tool: entry.tool.clone(),
             path: entry.old_path.clone(),
             status,
+            error,
         });
     }
     // An entry still awaiting its answer changed nothing: the launch offer
@@ -1995,13 +2002,16 @@ fn execute(
         let stays = match &settled {
             Settled::Awaiting => Some(true),
             Settled::Left { reason, .. } => Some(*reason == RedeployLeftReason::Edited),
-            Settled::Unfinished => Some(false),
+            Settled::Unfinished | Settled::Waiting(_) => Some(false),
             Settled::Finished | Settled::Retained { .. } => None,
         };
         if let Some(edited) = stays {
             left_old = Some(left_old.unwrap_or(false) || edited);
         }
-        let still_owed = matches!(settled, Settled::Awaiting | Settled::Unfinished);
+        let still_owed = matches!(
+            settled,
+            Settled::Awaiting | Settled::Unfinished | Settled::Waiting(_)
+        );
         if let (true, Some(row_id)) = (still_owed, row_id) {
             if let Some(row) = moved.rows.iter_mut().find(|row| row.id == row_id) {
                 row.entry_id = Some(entry.id.clone());
@@ -2500,6 +2510,12 @@ fn staged_replace(
 enum Blocking {
     Known(PathBuf),
     Unread(PathBuf),
+    /// `skill`'s local source, recorded by a path (`recorded`) that is not
+    /// absolute: where it is cannot be established.
+    Unlocated {
+        recorded: String,
+        skill: String,
+    },
 }
 
 impl Blocking {
@@ -2509,6 +2525,12 @@ impl Blocking {
         match self {
             Blocking::Known(path) => refuse_place(dest, path, known),
             Blocking::Unread(path) => refuse_place(dest, path, DestinationRefusal::UseUnknown),
+            Blocking::Unlocated { recorded, skill } => SignalError::DestinationRefused {
+                path: dest.to_string_lossy().into_owned(),
+                resolved: recorded.clone(),
+                reason: DestinationRefusal::UseUnknown,
+                relative_source_of: Some(skill.clone()),
+            },
         }
     }
 }
@@ -2519,6 +2541,7 @@ fn refuse_place(dest: &Path, resolved: &Path, reason: DestinationRefusal) -> Sig
         path: dest.to_string_lossy().into_owned(),
         resolved: resolved.to_string_lossy().into_owned(),
         reason,
+        relative_source_of: None,
     }
 }
 
@@ -2559,8 +2582,10 @@ enum Touch {
 /// make no difference, and everything is placed from one observation in which a
 /// failed read is never absence ([`Place::observed`]). A source that is gone
 /// matches only through the folders still around it (BACKLOG #133). One that
-/// cannot be placed, or an entry that cannot, is [`Blocking::Unread`], unless
-/// another source is known to forbid it.
+/// cannot be placed, or an entry that cannot, is [`Blocking::Unread`], and one
+/// whose recorded path is not absolute is [`Blocking::Unlocated`] wherever it leads
+/// now ([`LocalSource::unlocated`]): it can forbid `touch`, never clear it. Both
+/// only when no source is known to forbid it.
 fn touches_local_source(
     ctx: &Ctx<'_>,
     skill: &SkillRecord,
@@ -2613,9 +2638,17 @@ fn touches_local_source(
             Ok(is || holds || lies_in)
         })();
         match forbids {
-            Ok(false) => {}
             Ok(true) => return Ok(Some(Blocking::Known(source.path))),
-            Err(_) => unread = unread.or(Some(Blocking::Unread(source.path))),
+            Ok(false) if source.unlocated.is_none() => {}
+            Ok(false) | Err(_) => {
+                unread = unread.or(Some(match source.unlocated {
+                    Some(skill) => Blocking::Unlocated {
+                        recorded: source.recorded,
+                        skill,
+                    },
+                    None => Blocking::Unread(source.path),
+                }))
+            }
         }
     }
     Ok(unread)
@@ -2635,52 +2668,53 @@ fn refuse_writing_in_a_source(ctx: &Ctx<'_>, planned: &Planned) -> Result<()> {
 /// A folder a `local` skill was added from.
 struct LocalSource {
     path: PathBuf,
-    /// Whether the record itself says where the folder is. One recorded by a
-    /// relative path does not: read from another folder, it names another one.
-    anchored: bool,
+    /// As the record spells it.
+    recorded: String,
+    /// The skill's name, when `recorded` is not absolute: nothing says what it led
+    /// from when the skill was added, so `path`, where it leads now, may be another
+    /// folder. Touching that one is refused all the same; not touching it shows
+    /// nothing about where the source is.
+    unlocated: Option<String>,
 }
 
 impl LocalSource {
-    /// Every way the folder recorded as `recorded` is read.
+    /// Every way the folder `skill` was added from, recorded as `recorded`, is read.
     ///
     /// Byte for byte, as Update reads it (`skill_update`: the stored text is the
     /// path it opens, a space at either end part of a name): an absolute path is
     /// that path, and a relative one leads from `here`, the folder the app runs
     /// in. `~` leading one is the home folder as well, as everywhere a path is
-    /// typed; Update would open a folder of that name.
-    fn read(recorded: &str, home: &Path, here: Option<&Path>) -> Vec<Self> {
+    /// typed; Update, like the Add that recorded it, opens a folder of that name, so
+    /// it is a relative path all the same.
+    fn read(skill: &str, recorded: &str, home: &Path, here: Option<&Path>) -> Vec<Self> {
         let path = Path::new(recorded);
+        let source = |path: PathBuf, unlocated: Option<String>| Self {
+            path,
+            recorded: recorded.to_string(),
+            unlocated,
+        };
         if path.is_absolute() {
-            return vec![Self {
-                path: path.to_path_buf(),
-                anchored: true,
-            }];
+            return vec![source(path.to_path_buf(), None)];
         }
         if recorded.is_empty() {
             // Names nothing, and opens nothing.
             return Vec::new();
         }
         let from_here = here.map_or_else(|| path.to_path_buf(), |here| here.join(path));
-        let Ok(under_home) = path.strip_prefix("~") else {
-            return vec![Self {
-                path: from_here,
-                anchored: false,
-            }];
-        };
-        [home.join(under_home), from_here]
+        path.strip_prefix("~")
+            .ok()
+            .map(|under_home| home.join(under_home))
             .into_iter()
-            .map(|path| Self {
-                path,
-                anchored: true,
-            })
+            .chain([from_here])
+            .map(|path| source(path, Some(skill.to_string())))
             .collect()
     }
 
     /// Where it is now; for one that is gone, where the folders still around it
     /// are. An error when that cannot be told: a path the OS cannot follow now, one
     /// recorded after bytes of it that are no Unicode were replaced
-    /// (`to_string_lossy`), which names no path any more, or a relative one that
-    /// leads nowhere from here, which names a folder somewhere else.
+    /// (`to_string_lossy`), which names no path any more, or one that is not absolute
+    /// and leads nowhere, which names a folder somewhere else.
     fn placed(&self) -> Result<Place> {
         if !self.path.is_absolute() {
             anyhow::bail!("{:?} leads from a folder that cannot be read", self.path);
@@ -2690,7 +2724,7 @@ impl LocalSource {
             .path
             .to_string_lossy()
             .contains(char::REPLACEMENT_CHARACTER);
-        if !place.exists() && (lossy || !self.anchored) {
+        if !place.exists() && (lossy || self.unlocated.is_some()) {
             anyhow::bail!("{:?} does not say where the source is", self.path);
         }
         Ok(place)
@@ -2710,8 +2744,10 @@ fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<LocalSource>> {
         .list_skills()?
         .into_iter()
         .filter(|skill| skill.source_type == "local")
-        .filter_map(|skill| skill.source_ref)
-        .flat_map(|recorded| LocalSource::read(&recorded, &ctx.roots.home, here.as_deref()))
+        .filter_map(|skill| Some((skill.name, skill.source_ref?)))
+        .flat_map(|(skill, recorded)| {
+            LocalSource::read(&skill, &recorded, &ctx.roots.home, here.as_deref())
+        })
         .collect())
 }
 
@@ -2723,22 +2759,13 @@ enum Removal {
     NotOurs,
     /// A local source forbids it ([`source_keeps`]), whatever the evidence or the
     /// answer says: untouched.
-    Kept(RedeployLeftReason),
+    Kept(Blocking),
 }
 
-/// Why a local source keeps a redeploy from removing, or asking about, `path`,
+/// The local source that keeps a redeploy from removing, or asking about, `path`,
 /// which a row recorded before ([`touches_local_source`]).
-fn source_keeps(
-    ctx: &Ctx<'_>,
-    skill: &SkillRecord,
-    path: &Path,
-) -> Result<Option<RedeployLeftReason>> {
-    Ok(
-        touches_local_source(ctx, skill, path, Touch::Recorded)?.map(|source| match source {
-            Blocking::Known(_) => RedeployLeftReason::LocalSource,
-            Blocking::Unread(_) => RedeployLeftReason::UseUnknown,
-        }),
-    )
+fn source_keeps(ctx: &Ctx<'_>, skill: &SkillRecord, path: &Path) -> Result<Option<Blocking>> {
+    touches_local_source(ctx, skill, path, Touch::Recorded)
 }
 
 /// Remove `path`, an artifact of `skill` a redeploy superseded or staged, under
@@ -2750,8 +2777,8 @@ fn remove_ours(
     managed: &[PathBuf],
     authority: SupersededAuthority<'_>,
 ) -> Result<Removal> {
-    if let Some(reason) = source_keeps(ctx, skill, path)? {
-        return Ok(Removal::Kept(reason));
+    if let Some(source) = source_keeps(ctx, skill, path)? {
+        return Ok(Removal::Kept(source));
     }
     let removed =
         remove_superseded_artifact_unlocked(ctx.store, ctx.central_dir, path, managed, authority)?;
@@ -2797,6 +2824,7 @@ fn cannot_replace_safely(dest: &Path) -> anyhow::Error {
         resolved: path.clone(),
         path,
         reason: DestinationRefusal::CannotReplaceSafely,
+        relative_source_of: None,
     })
 }
 
@@ -2900,6 +2928,8 @@ enum Settled {
     /// No positive evidence to let it go (the module's journal rule); stays
     /// journaled, retried by every run and launch.
     Unfinished,
+    /// The same, for what the operator can settle: where a local source is.
+    Waiting(CommandError),
 }
 
 fn left(reason: RedeployLeftReason) -> Settled {
@@ -2915,6 +2945,18 @@ fn left_at(reason: RedeployLeftReason, at: &Path) -> Settled {
         reason,
         error: None,
         at: Some(at.to_path_buf()),
+    }
+}
+
+/// What a local source keeps at `at` ([`Removal::Kept`]). One that cannot be
+/// located decides nothing for good: the entry waits until its skill is re-pointed.
+fn kept_by(source: Blocking, at: &Path) -> Settled {
+    match source {
+        Blocking::Known(_) => left_at(RedeployLeftReason::LocalSource, at),
+        Blocking::Unread(_) => left_at(RedeployLeftReason::UseUnknown, at),
+        Blocking::Unlocated { .. } => Settled::Waiting(CommandError::from_anyhow(
+            source.refusal(at, DestinationRefusal::LocalSource).into(),
+        )),
     }
 }
 
@@ -3256,14 +3298,14 @@ fn remove_old(
         return Ok(match removal(SupersededAuthority::Answered) {
             Ok(Removal::Gone) => Settled::Finished,
             Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, old),
-            Ok(Removal::Kept(reason)) => left_at(reason, old),
+            Ok(Removal::Kept(source)) => kept_by(source, old),
             Err(err) => failed(err),
         });
     }
     match removal(SupersededAuthority::Evidence(&evidence)) {
         Ok(Removal::Gone) => return Ok(Settled::Finished),
         // Theirs, not an edited copy of ours: never asked about.
-        Ok(Removal::Kept(reason)) => return Ok(left_at(reason, old)),
+        Ok(Removal::Kept(source)) => return Ok(kept_by(source, old)),
         Ok(Removal::NotOurs) => {}
         Err(err) => return Ok(failed(err)),
     }
@@ -3274,7 +3316,7 @@ fn remove_old(
         Some(EditedCopyDecision::Delete) => match removal(SupersededAuthority::Answered) {
             Ok(Removal::Gone) => Ok(Settled::Finished),
             Ok(Removal::NotOurs) => Ok(left_at(RedeployLeftReason::NotOurs, old)),
-            Ok(Removal::Kept(reason)) => Ok(left_at(reason, old)),
+            Ok(Removal::Kept(source)) => Ok(kept_by(source, old)),
             Err(err) => Ok(failed(err)),
         },
         Some(EditedCopyDecision::Leave) => Ok(left_at(RedeployLeftReason::Edited, old)),
@@ -3338,7 +3380,7 @@ fn settle_replacing(
             Some(now) if now == staged => match discard_staged() {
                 Ok(Removal::Gone) => Settled::Finished,
                 Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, stage),
-                Ok(Removal::Kept(reason)) => left_at(reason, stage),
+                Ok(Removal::Kept(source)) => kept_by(source, stage),
                 Err(err) => {
                     log::warn!("[redeploy] could not discard {:?}: {err:#}", stage);
                     Settled::Unfinished
@@ -3356,7 +3398,7 @@ fn settle_replacing(
         Some(now) if now == staged => Ok(match discard_staged() {
             Ok(Removal::Gone) => Settled::Finished,
             Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, stage),
-            Ok(Removal::Kept(reason)) => left_at(reason, stage),
+            Ok(Removal::Kept(source)) => kept_by(source, stage),
             Err(err) => Settled::Left {
                 reason: RedeployLeftReason::RemovalFailed,
                 error: Some(CommandError::from_anyhow(err)),
@@ -3403,7 +3445,7 @@ fn record_settled(
     entry: &RedeployJournalRecord,
     settled: Settled,
     report: &mut RedeployReport,
-) -> Result<JournalStatus> {
+) -> Result<(JournalStatus, Option<CommandError>)> {
     let store = ctx.store;
     // Where the skill is served now: the new place (for a staged
     // replacement's entry, the place it replaced into).
@@ -3417,7 +3459,7 @@ fn record_settled(
     };
     let old = Path::new(&entry.old_path);
     let skill_name = skill_name_of(store, &entry.skill_id)?;
-    Ok(match settled {
+    let status = match settled {
         Settled::Finished => {
             store.delete_redeploy_journal_entry(&entry.id)?;
             JournalStatus::Finished
@@ -3489,7 +3531,9 @@ fn record_settled(
             JournalStatus::AwaitingAnswer
         }
         Settled::Unfinished => JournalStatus::Unfinished,
-    })
+        Settled::Waiting(error) => return Ok((JournalStatus::Unfinished, Some(error))),
+    };
+    Ok((status, None))
 }
 
 /// The answer to the edited-copy question `entry` raised, with what it

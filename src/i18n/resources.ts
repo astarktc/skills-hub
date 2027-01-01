@@ -267,6 +267,8 @@ export const resources = {
             "Didn't replace the folder at {{path}}: another deployment is recorded there or reached through it ({{resolved}}), and Skills Hub couldn't confirm that it is what this move would put there. No folder was changed and the move is still pending. Remove or disable that deployment, then Move again.",
           useUnknown:
             "Didn't deploy to {{path}}: Skills Hub couldn't read {{resolved}}, so it couldn't check whether a deployment, or a folder you added a skill from, would be changed. No folder was changed and the move is still pending. Make sure it can be read, then Move again.",
+          relativeSource:
+            "Nothing was changed at {{path}}. The folder {{name}} was added from is recorded as {{resolved}}, which isn't a full path, so Skills Hub can't tell where it is or whether this would change it. Use Change source on {{name}} to choose that folder by its full path, then Move Deployments again.",
           projectDeployment:
             "Left {{path}} as it is: a project's deployment is recorded there, so an import neither deploys over it nor removes it.",
         },

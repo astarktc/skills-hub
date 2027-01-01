@@ -2472,6 +2472,7 @@ export function createFixtureBackend(
         skill_name: nameOf(move.skillId),
         tool: move.tool,
         path: move.from,
+        error: null,
       };
       if (settled === "delete") {
         report.journal.push({ ...entry, status: "finished" });

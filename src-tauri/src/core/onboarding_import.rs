@@ -680,6 +680,7 @@ fn project_deployment_at(path: &Path) -> SignalError {
         resolved: path.clone(),
         path,
         reason: DestinationRefusal::ProjectDeployment,
+        relative_source_of: None,
     }
 }
 

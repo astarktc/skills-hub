@@ -422,7 +422,7 @@ describe("the redeploy's ask", () => {
       ...EMPTY,
       moves: [move("a", { status: "moved" })],
       journal: [
-        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
+        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished", error: null },
       ],
     };
     const merged = mergeRedeployRetry(first, retry);
@@ -439,7 +439,7 @@ describe("the redeploy's ask", () => {
     const retry: RedeployReport = {
       ...EMPTY,
       journal: [
-        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "left_behind" },
+        { entry_id: "e-b", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "left_behind", error: null },
       ],
       left_behind: [
         { project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", reason: "edited", readers: [], duplicate_readers: [], error: null, in_use_by: null },
@@ -477,8 +477,8 @@ describe("the redeploy's ask", () => {
     const merged = mergeRedeployRetry(twoAtOnePath, {
       ...EMPTY,
       journal: [
-        { entry_id: "e-2", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished" },
-        { entry_id: "e-1", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "awaiting_answer" },
+        { entry_id: "e-2", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "finished", error: null },
+        { entry_id: "e-1", project_id: null, skill_id: "b", skill_name: "b", tool: "codex", path: "/h/.codex/skills/b", status: "awaiting_answer", error: null },
       ],
     });
     expect(merged.moves.map((m) => m.status.status)).toEqual(["left_old", "moved"]);
@@ -542,7 +542,7 @@ describe("the redeploy's ask", () => {
     const back = (retry: Partial<RedeployReport>) =>
       mergeRedeployRetry(both, { ...EMPTY, ...retry }).skipped_projects.map((skip) => skip.project_id);
     const gone = { ...both.moves[1], project_id: "gone" };
-    const entry = { entry_id: "e", project_id: "gone", skill_id: "a", skill_name: "a", tool: "goose", path: "/gone/a" };
+    const entry = { entry_id: "e", project_id: "gone", skill_id: "a", skill_name: "a", tool: "goose", path: "/gone/a", error: null };
     expect(back({ moves: [{ ...gone, status: { status: "unchanged" } }] })).toEqual([]);
     expect(back({ journal: [{ ...entry, status: "finished" }] })).toEqual([]);
     expect(back({ rekeyed: [{ project_id: "gone", from: "goose", to: "agents_skills" }] })).toEqual([]);
@@ -574,6 +574,7 @@ describe("the redeploy's ask", () => {
       tool: "mux",
       path: "/h/.xum/skills/x",
       status: "unfinished" as const,
+      error: null,
     };
     const withUnfinished: RedeployReport = { ...first, journal: [...first.journal, unfinished] };
     const again = mergeRedeployRetry(withUnfinished, { ...EMPTY, journal: [unfinished] });

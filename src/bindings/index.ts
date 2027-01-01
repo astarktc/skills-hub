@@ -584,7 +584,13 @@ detail: string } |
 /**  The path the write was asked to create. */
 path: string;
 /**  Where its folder physically leads. */
-resolved: string; reason: DestinationRefusal } |
+resolved: string; reason: DestinationRefusal;
+/**
+ *  With `useUnknown`: the name of the `local` skill whose recorded source
+ *  path (`resolved`, as recorded) is not absolute, so nothing says which
+ *  folder it is. Re-pointing that skill settles it. `null` otherwise.
+ */
+relativeSourceOf: string | null } |
 /**
  *  An Update replayed the operator's invocation Edit onto new upstream
  *  bytes whose own invocation mode disagrees with both the Edit's base
@@ -1119,6 +1125,12 @@ export type JournalOutcome = {
 	/**  The old artifact. */
 	path: string,
 	status: JournalStatus,
+	/**
+	 *  What an `unfinished` one waits for, when the operator can settle it: a
+	 *  skill whose source cannot be located (`DESTINATION_REFUSED` `useUnknown`
+	 *  with `relativeSourceOf`).
+	 */
+	error: CommandError | null,
 };
 
 export type JournalStatus =
@@ -1958,7 +1970,8 @@ export type RedeployLeftReason =
 /**
  *  A recorded Deployment, or a local source, could not be read, so whether it
  *  is this folder, or lies inside it, is unknown: kept, and no longer
- *  journaled. Nobody is named.
+ *  journaled. Nobody is named. (A source whose recorded path is not absolute
+ *  keeps the entry journaled instead: `JournalOutcome::error`.)
  */
 "use_unknown";
 

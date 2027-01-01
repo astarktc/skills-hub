@@ -1646,7 +1646,7 @@ describe("importOutcome", () => {
     expect(out.toast).toEqual({ kind: tone === "success" ? "success" : "warning", tone, message });
   });
   it("a harness whose place a project's Deployment has is a quiet note, never a failure to retry", () => {
-    const error = { code: "DESTINATION_REFUSED", path: "/h/.kilo/skills/git", resolved: "/h/.kilo/skills/git", reason: "projectDeployment" } as const;
+    const error = { code: "DESTINATION_REFUSED", path: "/h/.kilo/skills/git", resolved: "/h/.kilo/skills/git", reason: "projectDeployment", relativeSourceOf: null } as const;
     const out = importOutcome(importReport(imported({ targets: [{ ...syncReport[0], status: { status: "skipped", error } }] })), ctx);
     expect([out.errors, out.warnings]).toEqual([[], []]);
     expect(out.notes).toEqual([
@@ -3529,7 +3529,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         journal: [
-          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", status: "finished" },
+          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/h/.codex/skills/a", status: "finished", error: null },
         ],
       },
       spoken,
@@ -3543,7 +3543,7 @@ describe("redeployOutcome", () => {
       {
         ...EMPTY,
         journal: [
-          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "mux", path: "/h/.xum/skills/a", status: "unfinished" },
+          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "mux", path: "/h/.xum/skills/a", status: "unfinished", error: null },
         ],
       },
       spoken,
@@ -3555,6 +3555,26 @@ describe("redeployOutcome", () => {
     });
     expect(outcome.errors.map((e) => e.title)).toEqual([t("redeploy.report.unfinishedTitle", { name: "a", path: "/h/.xum/skills/a" })]);
     expect(outcome.errors[0].subject).toEqual({ skillId: "a", skillName: "a", tool: "mux" });
+    expect(outcome.errors[0].message).toBe("redeploy.report.unfinishedMessage");
+  });
+
+  it("one that waits for a source to be located says which skill to re-point", () => {
+    const error = {
+      code: "DESTINATION_REFUSED", path: "/h/.mux/skills/a", resolved: "skills/b", reason: "useUnknown", relativeSourceOf: "b",
+    } as const;
+    const outcome = redeployOutcome(
+      {
+        ...EMPTY,
+        journal: [
+          { entry_id: "e-a", project_id: null, skill_id: "a", skill_name: "a", tool: "mux", path: error.path, status: "unfinished", error },
+        ],
+      },
+      spoken,
+    );
+    expect(outcome.errors[0].message).toContain(
+      t("errors.destinationRefused.relativeSource", { path: error.path, resolved: error.resolved, name: "b" }),
+    );
+    expect(outcome.errors[0].error).toEqual(error);
   });
 
   it("an answer refused as stale is an error, and the headline counts it", () => {

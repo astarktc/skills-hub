@@ -230,6 +230,10 @@ export function describeCommandError(
       // Library, outside the folder Skills Hub manages for the row, or into
       // (or around) another Deployment — or (the redeploy) the folder at the
       // new place could not be replaced without a moment the skill is missing.
+      // A source recorded by a path that is not absolute has its own remedy,
+      // and its own skill, which need not be the one that was moving.
+      if (e.relativeSourceOf)
+        return t("errors.destinationRefused.relativeSource", { path: e.path, resolved: e.resolved, name: e.relativeSourceOf });
       return t(DESTINATION_REFUSAL_KEYS[e.reason], { path: e.path, resolved: e.resolved });
     case "REMOVAL_PERMISSION_DENIED":
       // The OS refused for lack of permission: say what to check and that a

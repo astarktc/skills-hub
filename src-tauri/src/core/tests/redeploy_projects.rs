@@ -1778,6 +1778,20 @@ fn listing(dir: &Path) -> Vec<std::ffi::OsString> {
     names
 }
 
+/// What a "not checked" refusal names: the place, the source as recorded, and the
+/// skill to re-point when that is no absolute path.
+fn unchecked(error: &CommandError) -> Option<(&str, &str, Option<&str>)> {
+    match error {
+        CommandError::DestinationRefused {
+            path,
+            resolved,
+            reason: DestinationRefusal::UseUnknown,
+            relative_source_of,
+        } => Some((path, resolved, relative_source_of.as_deref())),
+        _ => None,
+    }
+}
+
 fn refusal_of(moved: &crate::core::redeploy::RedeployMove) -> Option<DestinationRefusal> {
     match &moved.status {
         RedeployStatus::Failed {
@@ -2258,6 +2272,99 @@ fn a_source_recorded_by_a_relative_path_is_read_as_update_reads_it() {
     assert!(present(&old) && theirs.join("SKILL.md").is_file());
 }
 
+/// What a path that is not absolute led from was never recorded, so a folder it
+/// leads to now is no evidence of where the source is: the one at the new place may
+/// be it. Adopted, it would be ours to remove with the assignment. The move is
+/// refused as not checked and names the skill to re-point; recorded by its full
+/// path, a source elsewhere refuses nothing.
+#[test]
+fn a_source_whose_recorded_path_is_not_absolute_proves_no_place_safe() {
+    // Each leads to a folder that is there and is not the operator's: one in this
+    // crate, the folder the process runs in, and the home folder.
+    for recorded in ["src", ".", "~"] {
+        let f = fixture(&["openclaw"]);
+        let root = project(&f, "p1");
+        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+        let theirs = under(&root, "skills/alpha");
+        copy_of(&f.central, &theirs);
+        set_local_source(&f, Path::new(recorded));
+        let before = rows(&f, "p1");
+
+        let report = f.run(&[]);
+
+        let (after, old_stays) = (rows(&f, "p1"), present(&old));
+        crate::core::project_sync::unassign_skill_from_project(
+            &f.store,
+            &f.central_dir(),
+            "p1",
+            "alpha",
+        )
+        .unwrap();
+        assert!(
+            theirs.join("SKILL.md").is_file(),
+            "{recorded:?}: the operator's folder was removed"
+        );
+        let RedeployStatus::Failed { error } = &only_move(&report).status else {
+            panic!("{recorded:?}: {report:#?}")
+        };
+        assert_eq!(
+            unchecked(error),
+            Some((theirs.to_str().unwrap(), recorded, Some("alpha"))),
+            "{recorded:?}"
+        );
+        assert_eq!((after, old_stays), (before, true), "{recorded:?}");
+    }
+}
+
+/// The removal half: what an earlier run left to remove waits as well, a copy or a
+/// link provably ours included (the source may be recorded through that link). It
+/// stays journaled, says which skill to re-point, at a launch too, and is finished
+/// once that is done.
+#[test]
+fn an_old_copy_waits_while_a_source_cannot_be_located() {
+    // A link: only where one can be made unprivileged.
+    let cases: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+    for &by_link in cases {
+        let f = fixture(&[]);
+        let root = project(&f, "p1");
+        let old = if by_link {
+            #[cfg(unix)]
+            linked(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+            under(&root, ".kilocode/skills/alpha")
+        } else {
+            deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha")
+        };
+        interrupt(&f, test_seams::crash_after_switch);
+        let mut other = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+        other.id = "beta".into();
+        other.name = "beta".into();
+        other.central_path = f.central_dir().join("beta").to_string_lossy().into_owned();
+        other.source_type = "local".into();
+        other.source_ref = Some("src".into());
+        f.store.upsert_skill(&other).unwrap();
+
+        let launch = finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
+            .unwrap()
+            .expect("something to say");
+        for report in [launch, f.run(&[])] {
+            assert!(present(&old), "by link {by_link}: {report:#?}");
+            assert_eq!(report.journal[0].status, JournalStatus::Unfinished);
+            assert_eq!(
+                report.journal[0].error.as_ref().and_then(unchecked),
+                Some((old.to_str().unwrap(), "src", Some("beta")))
+            );
+            assert!(report.left_behind.is_empty(), "{report:#?}");
+        }
+        assert_eq!(f.preview().journal, 1, "still offered");
+
+        other.source_ref = Some(f.at("elsewhere").to_string_lossy().into_owned());
+        f.store.upsert_skill(&other).unwrap();
+        let report = f.run(&[]);
+        assert!(!present(&old), "by link {by_link}: {report:#?}");
+        assert_eq!(f.preview().journal, 0);
+    }
+}
+
 /// The declared limit (BACKLOG #133): a source that is not there any more
 /// cannot be told from any other path, so nothing is refused for it. What
 /// exists around its path is still judged as it is.
@@ -2437,10 +2544,17 @@ fn a_run_does_what_its_offer_showed_or_nothing() {
 }
 
 /// The retry of an answered ask does what its answers name: a move that became
-/// possible while the ask was open is left for the next offer.
+/// possible while the ask was open is left for the next offer. Keep and Overwrite
+/// are both answers; an Overwrite is refused where two folders cannot be exchanged
+/// in one step (Windows), which changes nothing about the rest.
 #[test]
 fn a_retry_does_only_what_its_answers_name() {
-    for appears in APPEARS {
+    use OverrideDecision::{Keep, Overwrite};
+    for (appears, decision) in APPEARS
+        .into_iter()
+        .flat_map(|appears| [(appears, Keep), (appears, Overwrite)])
+    {
+        let case = format!("{appears:?}, {decision:?}");
         let f = fixture(&[]);
         let root = project(&f, "p1");
         add_tools(&f, "p1", &["goose"]);
@@ -2451,16 +2565,33 @@ fn a_retry_does_only_what_its_answers_name() {
         bring_about(&f);
         let before = rows(&f, "later");
 
-        let report = f.run(&[occupied_answer(&asked, OverrideDecision::Overwrite)]);
+        let report = f.run(&[occupied_answer(&asked, decision)]);
 
-        assert!(!present(&asked_about), "{appears:?}: {report:#?}");
-        assert!(present(&old), "{appears:?}: not asked about");
-        assert_eq!(rows(&f, "later"), before);
-        assert_eq!(report.moves.len(), 1);
-        // What follows from the move it was asked about is done with it.
-        assert_eq!(tools(&f, "p1"), vec!["agents_skills"]);
+        assert!(present(&old), "{case}: not asked about");
+        assert_eq!(rows(&f, "later"), before, "{case}");
+        assert_eq!(report.moves.len(), 1, "{case}: {report:#?}");
+        let replaced = decision == Overwrite && cfg!(not(windows));
+        assert_eq!(present(&asked_about), !replaced, "{case}: {report:#?}");
+        if replaced {
+            // What follows from the move it was asked about is done with it.
+            assert_eq!(tools(&f, "p1"), vec!["agents_skills"], "{case}");
+        } else {
+            assert_eq!(tools(&f, "p1"), vec!["goose"], "{case}");
+        }
+        if decision == Overwrite && !replaced {
+            assert_eq!(
+                refusal_of(only_move(&report)),
+                Some(DestinationRefusal::CannotReplaceSafely),
+                "{case}"
+            );
+        }
         let next = f.preview();
-        assert_eq!(next.projects.moves + next.journal, 1, "the next offer's");
+        let asked_again = usize::from(!replaced);
+        assert_eq!(
+            next.projects.moves as usize + next.journal as usize,
+            1 + asked_again,
+            "{case}: the next offer's"
+        );
     }
 }
 
