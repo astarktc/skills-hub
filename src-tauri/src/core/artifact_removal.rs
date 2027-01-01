@@ -857,7 +857,7 @@ impl<'a> TargetBuilder<'a> {
 /// also counts as present, because it does not prove absence — removal is
 /// attempted, fails, and the row is kept with Sync status `error` (ADR-0002)
 /// rather than deleted blind.
-fn is_present(path: &Path) -> bool {
+pub(crate) fn is_present(path: &Path) -> bool {
     match path.symlink_metadata() {
         Ok(_) => true,
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,

@@ -133,7 +133,7 @@ fn the_two_shared_folders_take_their_convention_keys() {
 /// every project.
 #[test]
 fn every_harness_is_served_by_its_own_folder() {
-    let installed = InstalledSet::default();
+    let installed = InstalledSet::from_keys(default_tool_adapters().iter().map(ToolAdapter::key));
     let roots = roots();
     let root = PathBuf::from("/work/app");
     for layout in [

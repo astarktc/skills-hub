@@ -26,8 +26,8 @@ use crate::core::installer::InstallerPaths;
 use crate::core::project_sync::{assign_skill_to_project_tools, ProjectSyncOutcomeStatus};
 use crate::core::propagation::{propagate_unlocked, PropagationSkip, PropagationStatus};
 use crate::core::redeploy::{
-    pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployPreview,
-    RedeployReport, RedeployRequest, RedeployStatus,
+    pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployLeftReason,
+    RedeployPreview, RedeployReport, RedeployRequest, RedeployStatus,
 };
 use crate::core::settings::{placement_settings, test_placement};
 use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope, EnableReport};
@@ -354,6 +354,52 @@ fn a_row_the_redeploy_has_nothing_to_move_for_holds_no_deploy_back() {
     assert!(f.present(PI), "left as recorded");
 }
 
+/// Only "nothing is there" is absence. A recorded place that cannot be read may
+/// hold the Deployment, so no second copy is written meanwhile. (A NUL is what every
+/// platform refuses to look up with another error than not found.)
+#[test]
+fn a_deployment_whose_place_cannot_be_read_still_holds_a_deploy_back() {
+    let f = unmoved(&["pi"], &["pi"]);
+    let mut row = f.row("pi");
+    let unreadable = format!("{}\0", row.target_path);
+    row.target_path = unreadable.clone();
+    f.store.upsert_skill_target(&row).unwrap();
+
+    let outcomes = f.sync(&["pi"]);
+
+    assert_eq!(
+        told(&outcomes),
+        [("pi", pending_at(Path::new(&unreadable)))]
+    );
+    assert!(!f.present(AGENTS));
+}
+
+/// Nor does a place that cannot be read prove the folder's own Deployment is in it:
+/// with Pi's waiting, that row waits too.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_serving_folder_proves_no_deployment_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+    let folder = f.at(".agents/skills");
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    if f.present(AGENTS) {
+        return allow(0o755); // root reads it all the same
+    }
+
+    let outcomes = f.sync(&["pi"]);
+    allow(0o755);
+
+    assert_eq!(
+        told(&outcomes),
+        [
+            ("agents_skills", pending_at(&f.at(PI))),
+            ("pi", pending_at(&f.at(PI))),
+        ]
+    );
+}
+
 /// Off stays off: every row the folder would take over is disabled, so the
 /// folder is (Q24), and no deploy brings the skill back where Pi reads it.
 #[test]
@@ -669,19 +715,28 @@ fn the_move_to_the_serving_folder_never_takes_a_local_source() {
     assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
 }
 
-/// The chain rule: `~/.agents/skills` leads through Pi's own folder, so the old
-/// link is how the new place is reached and nothing of it is removed.
+/// The chain rule: the operator made the skill's place in `~/.agents/skills` a link
+/// of its own that leads through Pi's old one. It is adopted, and the old link stays:
+/// without it the skill would be nowhere.
 #[cfg(unix)]
 #[test]
-fn the_move_removes_nothing_the_serving_folder_is_reached_through() {
+fn the_move_keeps_an_old_link_the_new_place_leads_through() {
     let f = unmoved(&["pi"], &["pi"]);
-    fs::create_dir_all(f.at(".agents")).unwrap();
-    std::os::unix::fs::symlink(f.at(".pi/agent/skills"), f.at(".agents/skills")).unwrap();
+    let hop = f._dir.path().join("hop");
+    std::os::unix::fs::symlink(f.at(".pi/agent/skills"), &hop).unwrap();
+    fs::create_dir_all(f.at(".agents/skills")).unwrap();
+    std::os::unix::fs::symlink(hop.join("alpha"), f.at(AGENTS)).unwrap();
 
-    f.run();
+    let report = f.run();
 
-    assert!(f.at(AGENTS).join("SKILL.md").is_file());
-    assert!(f.present(PI), "the one artifact");
+    let left: Vec<_> = report
+        .left_behind
+        .iter()
+        .map(|left| (left.reason, PathBuf::from(&left.path)))
+        .collect();
+    assert_eq!(left, [(RedeployLeftReason::HoldsDeployment, f.at(PI))]);
+    assert!(f.present(PI));
+    assert!(f.at(AGENTS).join("SKILL.md").is_file(), "still served");
     let moved = f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Synced)]);
     assert_eq!(f.rows(), moved);
 }

@@ -11,6 +11,7 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::core::{
+    artifact_removal::is_present,
     content_identity::{self, Source},
     environment::HostRoots,
     errors::{CommandError, SignalError},
@@ -852,12 +853,13 @@ impl<'a> Arriving<'a> {
         }
     }
 
-    /// Where `row`'s Deployment still is. One recorded with nothing there has
-    /// nothing to wait for, as for [`moved_elsewhere`].
+    /// Where `row` records a Deployment that may still be there. Only one proven
+    /// gone has nothing to wait for ([`is_present`]): a place that cannot be read
+    /// may hold it, and would show beside a copy written meanwhile.
     fn place(row: &SkillTargetRecord) -> Option<PathBuf> {
-        (row.owns_artifact() && row.status != SyncStatus::Disabled)
+        is_live(row)
             .then(|| PathBuf::from(&row.target_path))
-            .filter(|recorded| recorded.symlink_metadata().is_ok())
+            .filter(|recorded| is_present(recorded))
     }
 
     /// The first Deployment that waits to be moved here.
@@ -915,6 +917,11 @@ impl<'a> Arriving<'a> {
     }
 }
 
+/// Whether `row` claims a Deployment that is on.
+fn is_live(row: &SkillTargetRecord) -> bool {
+    row.owns_artifact() && row.status != SyncStatus::Disabled
+}
+
 /// Whether `row` is the folder's row-to-be: neither stored, nor one Enable took
 /// out of the store to record again.
 fn is_new(stored: &[SkillTargetRecord], row: &BatchRow) -> bool {
@@ -922,7 +929,8 @@ fn is_new(stored: &[SkillTargetRecord], row: &BatchRow) -> bool {
 }
 
 /// Whether the stored row keyed `row.key` has its Deployment at the skill's place
-/// in the folder now: writing it there again makes no second copy.
+/// in the folder now: writing it there again makes no second copy. A place that
+/// cannot be read proves none.
 fn deployed_here(
     stored: &[SkillTargetRecord],
     target: &PlannedToolTarget,
@@ -933,7 +941,7 @@ fn deployed_here(
     stored
         .iter()
         .filter(|stored| stored.tool == row.key && Path::new(&stored.target_path) == destination)
-        .any(|stored| Arriving::place(stored).is_some())
+        .any(|stored| is_live(stored) && destination.symlink_metadata().is_ok())
 }
 
 /// Where the stored row keyed `row.key` owns an artifact still on disk, when
