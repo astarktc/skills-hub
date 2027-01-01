@@ -199,4 +199,16 @@ previews "would move N" and runs as one redeploy action with a report.
     the two Enable cases, Import's Replace and identical-original rules, Retry, Propagation. Then 3 (the preference
     switched on, with the registry moves, the selection translation, Q30 and the offer) and 4 (the wire, the Harnesses
     pane, the fixture).
-
+- 2027-01-01 (orchestrator): pull request 2 (PR #36) reviewed: Astra fix-then-ship (1, 2 blocking), Sol
+  fix-then-ship (101–103 blocking). Disposition:
+  - **Import's reporting under the preference leaves this ticket for ticket 22** (its comment of today lists the
+    cases). Three of the five blockers were Import misstating an original's fate; none removes anything. PR #36 puts
+    Import back to what pull request 1 merged.
+  - **Fixed in PR #36:** the rule is keyed by where a write lands and which rows record that place (Astra 1; this
+    also covers the Codex hazard declared for the switch-on); a harness key with no row of its own enables nothing
+    else (Astra 3); an unanswered question never gives up a claim on a row Enable did not take (Astra 4); the two
+    frontend retry merges keep a row the answer settled or left pending (Astra 5 / Sol 105, Sol 106).
+  - **For the UI pull request (4), the carried Sol 101 from ticket 10, now sharper (Sol 107):** a `REDEPLOY_PENDING`
+    skip is a named, actionable line with no Retry on every surface that can receive it (bulk and pair deploy, Retry,
+    Enable, Import's run, Add's result and its auto-close). It says the old path is recorded and could not be ruled
+    out, not that a copy was verified; with the preference on the holding path can belong to the other folder.

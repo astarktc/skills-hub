@@ -72,3 +72,25 @@ whatever the group holds at that moment (BACKLOG #134).
   deploys over nor removes such an entry (`DestinationRefusal.projectDeployment`). Two gaps its verification review
   assigned here: Import can remove an identical original that **contains** a project's Deployment; an Import
   overwrite answer runs as an ordinary deploy and does not pass that guard.
+- 2027-01-01 (orchestrator): **Import under the shared-folder preference moves here** from ticket 12's second pull
+  request (PR #36), whose two reviews found three more ways for Import's result to misstate what happened to an
+  original. Nothing is removed by any of them; they are about what the review promises and the result says. With the
+  preference on, Import deploys to the folder that serves a harness, so an original in the harness's own folder is
+  often not at a deploy's destination. This ticket's snapshot must decide and show, per original:
+  - identical and at an admitted destination → taken over there; divergent and at one → asked before replacement;
+    outside every destination → stays **at this path**, even when a deployment is planned elsewhere; a second
+    spelling of one physical entry → the same destination, not a second copy. Fates are settled against **all**
+    admitted destinations and their actual outcomes, by physical identity, one observation per distinct path, an
+    unreadable one kept apart from absent (Sol 102: another target in the batch can replace an original that was
+    reported left).
+  - A managed-name Replace that replaces some originals and leaves others names each: the group is not a plain
+    "Replaced", the replaced original is named, and nothing says "deployed elsewhere" unless a target succeeded
+    (Sol 103, 104). A left original's path appears in the Result, not only in the run note.
+  - The review before Import cannot use one "all linked" badge for a mixed group, and says which harnesses get a
+    deployment and which may be left without the skill when "remove the other copies" is chosen.
+  - A folder that is one physical folder under two spellings is deduplicated in the report by identity in both
+    states of the preference (Astra 2 / Sol 101: today's spelling-only rule lists such an original twice).
+  - Until this ticket lands, with the preference on a managed-name Replace can read "Replaced" while the operator's
+    fork in the harness's own folder stays, unreported. Ticket 17 is blocked by this ticket.
+  - Also from those reviews, older: auto-deploy-off cleanup reads any metadata error as `Removed`
+    (`onboarding_import.rs` ~911–917).
