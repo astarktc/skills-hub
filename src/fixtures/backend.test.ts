@@ -580,7 +580,7 @@ describe("first-run and empty", () => {
     expect(plan.copy_count).toBeGreaterThan(plan.group_count);
 
     const before = (await handlers.getManagedSkills()).length;
-    const selections = plan.groups.map((g) => ({ group_name: g.name, chosen_path: g.variants[0].path, name: null, staying: [] }));
+    const selections = plan.groups.map((g) => ({ group_name: g.name, chosen_path: g.variants[0].path, name: null }));
     const report = await handlers.importOnboardingSelection(selections, { auto_sync: true, tools: null, remove_originals: true }, sink().channel );
     const byStatus = (s: string) => report.groups.filter((g) => g.status.status === s).map((g) => g.group_name);
     expect(byStatus("skipped")).toEqual(managed);
@@ -593,7 +593,7 @@ describe("first-run and empty", () => {
     const plan = await handlers.getOnboardingPlan();
     const replace = (name: string) => {
       const group = plan.groups.find((g) => g.name === name)!;
-      return { group_name: name, chosen_path: group.variants[0].path, name: null, replace: true, staying: [] };
+      return { group_name: name, chosen_path: group.variants[0].path, name: null, replace: true };
     };
     const report = await handlers.importOnboardingSelection(
       [replace("frontend-design"), replace("tdd")],
@@ -632,7 +632,7 @@ describe("first-run and empty", () => {
       const { handlers } = backendFor("first-run");
       const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "systematic-debugging")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, staying: [] }],
+        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null }],
         { auto_sync: false, tools: null, remove_originals: remove },
         sink().channel,
       );
@@ -669,7 +669,7 @@ describe("first-run and empty", () => {
       const { handlers } = backendFor("first-run");
       const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "handoff")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, remove_divergent: remove, staying: [] }],
+        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, remove_divergent: remove }],
         { auto_sync: false, tools: null, remove_originals: false },
         sink().channel,
       );
@@ -906,7 +906,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "commit-message")!;
     const codex = group.variants.find((v) => v.tool === "codex")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: codex.path, name: null, staying: [] }],
+      [{ group_name: group.name, chosen_path: codex.path, name: null }],
       { auto_sync: true, tools: ["codex"], remove_originals: true },
       sink().channel,
     );
@@ -930,7 +930,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
       const codex = group.variants.find((v) => v.tool === "codex")!;
       const gemini = group.variants.find((v) => v.tool === "gemini_cli")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: codex.path, name: null, staying: [] }],
+        [{ group_name: group.name, chosen_path: codex.path, name: null }],
         { auto_sync: true, tools: synced, remove_originals: true },
         sink().channel,
       );
@@ -958,7 +958,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: ["claude_code"], scan_selected_only: false } });
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "pdf")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "pdf", chosen_path: group.variants[0].path, name: null, staying: [] }],
+      [{ group_name: "pdf", chosen_path: group.variants[0].path, name: null }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -973,7 +973,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: [], scan_selected_only: false } });
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "web-design-guidelines")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, staying: [] }],
+      [{ group_name: group.name, chosen_path: group.variants[0].path, name: null }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -987,7 +987,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     const { handlers } = backendFor("first-run");
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "ego-browser")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "ego-browser", chosen_path: group.variants[0].path, name: null, staying: [] }],
+      [{ group_name: "ego-browser", chosen_path: group.variants[0].path, name: null }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -1131,13 +1131,13 @@ describe("N1: progress ticks only the work that reached each phase", () => {
     const { handlers } = backendFor("failures");
     const plan = await handlers.getOnboardingPlan();
     expect(plan.invalid.map((i) => i.name)).toEqual(["broken-skill"]);
-    const pick = (name: string) => ({ group_name: name, chosen_path: plan.groups.find((g) => g.name === name)!.variants[0].path, name: null, staying: [] });
+    const pick = (name: string) => ({ group_name: name, chosen_path: plan.groups.find((g) => g.name === name)!.variants[0].path, name: null });
     const tddId = plan.groups.find((g) => g.name === "tdd")!.managed_skill_id;
     const progress = sink<{ phase: string; group_name: string }>();
     const report = await handlers.importOnboardingSelection(
       [
         pick("tdd"),
-        { group_name: "vanished", chosen_path: "/nowhere", name: null, staying: [] },
+        { group_name: "vanished", chosen_path: "/nowhere", name: null },
         { ...pick("sql-review"), name: "tdd" },
         pick("commit-message"),
       ],
@@ -1496,7 +1496,7 @@ describe("D9: Skill health and the failed / declined first sync (ticket 02)", ()
     const group = plan.groups.find((g) => g.name === "commit-message")!;
     const chosen = group.variants.find((v) => v.tool === "codex")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: chosen.path, name: null, staying: [] }],
+      [{ group_name: group.name, chosen_path: chosen.path, name: null }],
       { auto_sync: false, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -2245,7 +2245,7 @@ describe("fixture parity with Rust (#90)", () => {
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "handoff")!;
     const chosen = group.variants.find((v) => v.tool === "claude_code")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "handoff", chosen_path: chosen.path, name: null, remove_divergent: true, staying: [] }],
+      [{ group_name: "handoff", chosen_path: chosen.path, name: null, remove_divergent: true }],
       { auto_sync: false, tools: null, remove_originals: false },
       sink().channel,
     );
@@ -2749,45 +2749,6 @@ describe("fixture redeploy", () => {
     expect(state.settings.global_selected_tools).toEqual(["claude_code", "clawdbot"]);
     await save(["claude_code"]);
     expect(state.settings.global_selected_tools).toEqual(["claude_code"]);
-  });
-
-  it("an import leaves a copy in a former folder where it is, and says so", async () => {
-    const { handlers, state } = backendFor("redeploy");
-    const plan = await handlers.getOnboardingPlan();
-    const group = plan.groups.find((g) => g.name === "kilo-notes")!;
-    expect(group.variants.map((v) => [v.tool, v.former_dir])).toEqual([["kilo_code", true]]);
-    const [{ path }] = group.variants;
-    const { groups } = await handlers.importOnboardingSelection(
-      [{ group_name: "kilo-notes", chosen_path: path, name: null, remove_divergent: false, replace: false, staying: [] }],
-      { auto_sync: false, tools: null, remove_originals: true },
-      sink().channel,
-    );
-    expect(groups[0].status).toMatchObject({
-      status: "imported",
-      originals: [{ path, tool: "kilo_code", status: { status: "left_in_former_dir" } }],
-    });
-    expect(state.foreign.some((f) => f.name === "kilo-notes")).toBe(true);
-  });
-
-  it("a copy the review showed as staying is never deployed over, and its harness is skipped", async () => {
-    const { handlers, state } = backendFor("redeploy");
-    // The same path is Amp's own folder now, whatever the review called it.
-    const copy = state.foreign.find((f) => f.name === "release-notes")!;
-    copy.tool = "amp";
-    const path = `${globalRoot("amp")}/release-notes`;
-    const { groups } = await handlers.importOnboardingSelection(
-      [{ group_name: "release-notes", chosen_path: path, name: null, staying: [{ tool: "kimi_cli", path }] }],
-      { auto_sync: true, tools: ["amp", "pi"], remove_originals: true },
-      sink().channel,
-    );
-    const { status } = groups[0];
-    if (status.status !== "imported") throw new Error(status.status);
-    expect(status.targets.map((target) => [target.tool_key, target.status])).toEqual([
-      ["amp", { status: "skipped", error: { code: "DESTINATION_KEPT", tool: "amp", path, known: true } }],
-      ["pi", expect.objectContaining({ status: "synced" })],
-    ]);
-    expect(status.originals).toEqual([{ path, tool: "kimi_cli", status: { status: "left_in_former_dir" } }]);
-    expect(state.foreign).toContain(copy);
   });
 
   it("answers naming another question are refused and touch nothing (Rust answer identity)", async () => {

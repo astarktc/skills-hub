@@ -1,22 +1,19 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use super::artifact_removal::recorded_target_paths;
 use super::environment::HostRoots;
 use serde::Serialize;
 use specta::Type;
 
 use super::content_identity::{self, Source};
 use super::manifest::{find_skill_md, parse_skill_md};
-use super::removal_fence::{EntryId, Place};
 use super::skill_discovery::InvalidManifestReason;
 use super::skill_files::is_ignored;
 use super::skill_store::SkillStore;
 use super::tool_adapters::{
-    catalog_rows, former_skills_dirs_in, is_installed_in, scan_tool_dir, skills_dir_in,
-    DetectedSkill, ToolAdapter,
+    catalog_rows, is_installed_in, scan_tool_dir, skills_dir_in, DetectedSkill, ToolAdapter,
 };
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -24,10 +21,6 @@ pub struct OnboardingVariant {
     pub tool: String,
     pub name: String,
     pub path: PathBuf,
-    /// The copy is in a folder `tool` was deployed to before a correction
-    /// (`ToolAdapter::former_skills_dirs`), not the one it is now: a deploy
-    /// never lands on this copy, and an import leaves it there.
-    pub former_dir: bool,
     pub fingerprint: Option<String>,
     pub is_link: bool,
     pub link_target: Option<PathBuf>,
@@ -104,17 +97,29 @@ impl OnboardingScanScope {
     }
 }
 
-/// Scan the Tools in `scope` under `roots` for unmanaged skills, each in its
-/// skills dir and its former ones, excluding what is ours ([`Ours`]).
+/// Scan the Tools in `scope` under `roots` for unmanaged skills, excluding
+/// anything already living in (or linked into) `central_dir` and every
+/// target the store already manages.
 pub fn build_onboarding_plan(
     roots: &HostRoots,
     central_dir: &Path,
     store: &SkillStore,
     scope: &OnboardingScanScope,
 ) -> Result<OnboardingPlan> {
-    let ours = Ours::read(store, roots, central_dir)?;
+    let managed_targets = store
+        .list_owned_skill_target_paths()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(tool, path)| managed_target_key(&tool, Path::new(&path)))
+        .collect::<std::collections::HashSet<_>>();
     let managed_names = managed_names(store)?;
-    let mut plan = build_onboarding_plan_in_home(roots, scope, &ours, &managed_names)?;
+    let mut plan = build_onboarding_plan_in_home(
+        roots,
+        scope,
+        Some(central_dir),
+        Some(&managed_targets),
+        &managed_names,
+    )?;
     compare_with_managed(store, &mut plan.groups);
     Ok(plan)
 }
@@ -176,68 +181,50 @@ fn managed_names(store: &SkillStore) -> Result<HashMap<String, String>> {
 fn build_onboarding_plan_in_home(
     roots: &HostRoots,
     scope: &OnboardingScanScope,
-    ours: &Ours,
+    exclude_root: Option<&Path>,
+    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
     managed_names: &HashMap<String, String>,
 ) -> Result<OnboardingPlan> {
     // The registry rows (shadow-aware in tests, like every catalog).
-    let adapters: Vec<&'static ToolAdapter> = catalog_rows()
-        .filter(|adapter| scope.includes(roots, adapter))
-        .collect();
-    let scanned = adapters.len();
-    let current = adapters
-        .iter()
-        .map(|adapter| (*adapter, skills_dir_in(roots, adapter), false));
-    let former = adapters.iter().flat_map(|adapter| {
-        former_skills_dirs_in(roots, adapter)
-            .into_iter()
-            .map(|dir| (*adapter, dir, true))
-    });
-    let mut all_detected: Vec<(DetectedSkill, bool)> = Vec::new();
+    let adapters: Vec<&'static ToolAdapter> = catalog_rows().collect();
+    let mut all_detected: Vec<DetectedSkill> = Vec::new();
     let mut invalid: Vec<OnboardingInvalidEntry> = Vec::new();
-    // Every scanned harness's own folder first: an entry in a former dir that
-    // was seen there (another harness deploys to the folder now, as Amp to
-    // Kimi's old one, or the old folder is an alias of the new) is that
-    // folder's, never listed again as the one that left.
-    let mut seen: HashSet<EntryId> = HashSet::new();
-    for (adapter, dir, former_dir) in current.chain(former) {
-        let scan = scan_tool_dir(adapter, &dir)?;
-        // Each entry's identity is read once, for both questions.
-        let mut lists = |path: &Path| {
-            let id = EntryId::of(path);
-            let new = match &id {
-                Ok(Some(id)) => seen.insert(*id) || !former_dir,
-                _ => true,
-            };
-            new && ours.admits(path, &id)
-        };
-        // The same exclusions for both: a path the app owns is never
-        // reported, valid or not.
-        for skill in scan.skills {
-            if lists(&skill.path) {
-                all_detected.push((skill, former_dir));
-            }
+    let mut scanned = 0usize;
+
+    for adapter in adapters {
+        if !scope.includes(roots, adapter) {
+            continue;
         }
-        for dir in scan.invalid {
-            if lists(&dir.entry.path) {
-                invalid.push(OnboardingInvalidEntry {
+        scanned += 1;
+        let scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
+        all_detected.extend(filter_detected(
+            scan.skills,
+            exclude_root,
+            exclude_managed_targets,
+        ));
+        // The same exclusions as the skills: a path the app owns is never
+        // reported, valid or not.
+        invalid.extend(
+            scan.invalid
+                .into_iter()
+                .filter(|dir| is_unmanaged(&dir.entry, exclude_root, exclude_managed_targets))
+                .map(|dir| OnboardingInvalidEntry {
                     tool: dir.entry.tool.as_key().to_string(),
                     name: dir.entry.name,
                     path: dir.entry.path,
                     reason: dir.reason,
-                });
-            }
-        }
+                }),
+        );
     }
 
     let mut grouped: HashMap<String, Vec<OnboardingVariant>> = HashMap::new();
-    for (skill, former_dir) in all_detected.iter() {
+    for skill in all_detected.iter() {
         let fingerprint = content_identity::read(Source::Directory(&skill.path));
         let entry = grouped.entry(skill.name.clone()).or_default();
         entry.push(OnboardingVariant {
             tool: skill.tool.as_key().to_string(),
             name: skill.name.clone(),
             path: skill.path.clone(),
-            former_dir: *former_dir,
             fingerprint,
             is_link: skill.is_link,
             link_target: skill.link_target.clone(),
@@ -281,104 +268,61 @@ fn build_onboarding_plan_in_home(
     })
 }
 
-/// What the scan leaves out because the app put it there: the Library, and
-/// every link into it, by **physical identity** (where an entry resolves,
-/// never how its path or its link text is spelled); and every place a
-/// Deployment of either scope is recorded at ([`Recorded`]), whichever key its
-/// row carries — one the redeploy has not moved out of a former dir included. A
-/// recorded place stays out even when something else occupies it now: that
-/// folder is the overwrite ask's question, not an original to import. A row that
-/// never materialised (a pair marker, a "Keep existing" decline) records
-/// nothing, so a folder there is listed.
-#[derive(Debug, Default)]
-struct Ours {
-    /// The configured Library folder and every recorded copy (one a split
-    /// library keeps elsewhere).
-    library: Vec<Place>,
-    recorded: Recorded,
+fn filter_detected(
+    detected: Vec<DetectedSkill>,
+    exclude_root: Option<&Path>,
+    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
+) -> Vec<DetectedSkill> {
+    detected
+        .into_iter()
+        .filter(|skill| is_unmanaged(skill, exclude_root, exclude_managed_targets))
+        .collect()
 }
 
-impl Ours {
-    fn read(store: &SkillStore, roots: &HostRoots, central_dir: &Path) -> Result<Self> {
-        let mut copies = vec![central_dir.to_path_buf()];
-        for skill in store.list_skills()? {
-            copies.push(PathBuf::from(skill.central_path));
-        }
-        Ok(Self {
-            library: copies
-                .iter()
-                .filter(|copy| copy.is_absolute())
-                .map(|copy| Place::of(copy))
-                .collect::<Result<_>>()?,
-            recorded: Recorded::from_readings(
-                recorded_target_paths(store, roots)?
-                    .into_iter()
-                    .map(|path| (EntryId::of(&path), path)),
-            ),
-        })
-    }
-
-    /// Whether the entry at `path`, whose identity read `id`, may be listed.
-    fn admits(&self, path: &Path, id: &std::io::Result<Option<EntryId>>) -> bool {
-        let in_library = Place::of(path)
-            .ok()
-            .map(|place| self.library.iter().any(|copy| place.within(copy)));
-        let admitted = self.recorded.admits(path, id, in_library);
-        if id.is_err() || in_library.is_none() {
-            log::warn!("[onboarding] cannot place {path:?}; not listed");
-        }
-        admitted
-    }
-}
-
-/// Every place a Deployment is recorded at, as reading each once answered.
-#[derive(Debug, Default)]
-struct Recorded {
-    paths: HashSet<PathBuf>,
-    ids: HashSet<EntryId>,
-    /// The names of those that could not be read: what they are is unknown.
-    unread: HashSet<std::ffi::OsString>,
-}
-
-impl Recorded {
-    fn from_readings(
-        readings: impl IntoIterator<Item = (std::io::Result<Option<EntryId>>, PathBuf)>,
-    ) -> Self {
-        let mut recorded = Self::default();
-        for (id, path) in readings {
-            match id {
-                Ok(id) => recorded.ids.extend(id),
-                Err(_) => recorded
-                    .unread
-                    .extend(path.file_name().map(|name| name.to_os_string())),
-            }
-            recorded.paths.insert(path);
-        }
-        recorded
-    }
-
-    /// Whether an entry may be an original to import, from what reading it
-    /// answered: known not to be in the Library, nor a recorded Deployment. The
-    /// recorded path is compared as spelled as well as by identity, so a
-    /// reading that failed never lists the app's own; and an entry of the same
-    /// name as a recorded place that could not be read may be that place by
-    /// another spelling. Anything unknown is not listed: it could not be
-    /// compared, taken over or removed either.
-    fn admits(
-        &self,
-        path: &Path,
-        id: &std::io::Result<Option<EntryId>>,
-        in_library: Option<bool>,
-    ) -> bool {
-        let Ok(Some(id)) = id else {
+/// Not inside (or linked into) the central repo, and not a recorded target.
+fn is_unmanaged(
+    skill: &DetectedSkill,
+    exclude_root: Option<&Path>,
+    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
+) -> bool {
+    if let Some(exclude_root) = exclude_root {
+        if is_under(&skill.path, exclude_root) {
             return false;
-        };
-        in_library == Some(false)
-            && !self.paths.contains(path)
-            && !self.ids.contains(id)
-            && !path
-                .file_name()
-                .is_some_and(|name| self.unread.contains(name))
+        }
+        if let Some(target) = &skill.link_target {
+            if is_under(target, exclude_root) {
+                return false;
+            }
+        }
+    }
+    if let Some(exclude) = exclude_managed_targets {
+        if exclude.contains(&managed_target_key(skill.tool.as_key(), &skill.path)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_under(path: &Path, base: &Path) -> bool {
+    path.starts_with(base)
+}
+
+fn managed_target_key(tool: &str, path: &Path) -> String {
+    let tool = tool.to_ascii_lowercase();
+    let normalized = normalize_path_for_key(path);
+    format!("{tool}\n{normalized}")
+}
+
+fn normalize_path_for_key(path: &Path) -> String {
+    let normalized: PathBuf = path.components().collect();
+    let s = normalized.to_string_lossy().to_string();
+    #[cfg(windows)]
+    {
+        s.to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        s
     }
 }
 

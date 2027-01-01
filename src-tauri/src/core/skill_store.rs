@@ -1439,6 +1439,29 @@ impl SkillStore {
         })
     }
 
+    /// Every global target path the app **owns** ([`owns_artifact`]:
+    /// `synced_at` set), with its Tool — what Onboarding discovery hides as
+    /// already managed. A row that never materialised (a pair-grain marker,
+    /// a "Keep existing" decline, a failed first sync's `error` row) owns
+    /// nothing at its path, so an unmanaged folder sitting there stays
+    /// discoverable.
+    pub fn list_owned_skill_target_paths(&self) -> Result<Vec<(String, String)>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT tool, target_path
+         FROM skill_targets
+         WHERE synced_at IS NOT NULL",
+            )?;
+            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+
+            let mut items = Vec::new();
+            for row in rows {
+                items.push(row?);
+            }
+            Ok(items)
+        })
+    }
+
     /// Read one global target row: the row a Propagation ask was raised for
     /// (`propagation::resolve_target_collisions`), and tests. The removal
     /// module plans from `list_skill_targets`.

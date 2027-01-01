@@ -654,7 +654,6 @@ fn onboarding_import_leaves_a_disabled_pair(replace: bool) {
             name: None,
             replace,
             remove_divergent: false,
-            staying: Vec::new(),
         }],
         &ImportPolicy {
             auto_sync: true,

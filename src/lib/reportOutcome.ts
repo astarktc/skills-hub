@@ -216,7 +216,6 @@ export type HeadlineVerb =
   | "imported"
   /** Import: a managed name whose copies were replaced by the managed skill (≥ 1 target deployed). */
   | "replaced"
-  | "deployed"
   /** Import: a managed name the operator chose Replace for and then kept every copy in the ask. */
   | "kept"
   | "removed"
@@ -234,7 +233,6 @@ export const HEADLINE_DONE_KEY: Record<HeadlineVerb, string> = {
   synced: "outcome.done.synced",
   imported: "outcome.done.imported",
   replaced: "outcome.done.replaced",
-  deployed: "outcome.done.deployed",
   kept: "outcome.done.kept",
   removed: "outcome.done.removed",
   assigned: "outcome.done.assigned",
@@ -586,13 +584,12 @@ function projectSyncCounts(report: ProjectSyncReport) {
  * rows and the headline share (audit F3 / F4). An import, a skipped managed
  * name and a failed admission are the group's own status. A Replace is what
  * its settled target rows say: `replaced` when at least one target was
- * deployed over a copy, `deployed` when the skill was deployed and no copy
- * was replaced (they are all in folders their harnesses no longer use); `failed` when none was and a target failed; `kept` when the
+ * deployed; `failed` when none was and a target failed; `kept` when the
  * operator answered Keep for every collision (and nothing was deployed);
  * otherwise `skipped` — every target skipped (disabled, not installed), no
  * target at all, or a collision nobody answered.
  */
-export type ImportGroupKind = "imported" | "replaced" | "deployed" | "kept" | "skipped" | "failed";
+export type ImportGroupKind = "imported" | "replaced" | "kept" | "skipped" | "failed";
 
 /** A target row that failed outright (a collision is not one; an unwritable harness is). */
 export const isImportTargetFailure = (row: BatchTargetOutcome) =>
@@ -602,10 +599,7 @@ export const isImportTargetFailure = (row: BatchTargetOutcome) =>
 export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
   if (status.status !== "replaced") return status.status;
   const rows = status.targets;
-  const deployed = rows.flatMap((row) =>
-    row.status.status === "synced" || row.status.status === "overwritten" ? [row.status.outcome] : [],
-  );
-  if (deployed.length > 0) return deployed.some((outcome) => outcome.replaced) ? "replaced" : "deployed";
+  if (rows.some((row) => row.status.status === "synced" || row.status.status === "overwritten")) return "replaced";
   if (rows.some(isImportTargetFailure)) return "failed";
   const declined = rows.some((row) => row.status.status === "declined");
   const unanswered = rows.some(
@@ -615,7 +609,7 @@ export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
 }
 
 function importCounts(report: ImportReport) {
-  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, deployed: 0, kept: 0, skipped: 0, failed: 0 };
+  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, kept: 0, skipped: 0, failed: 0 };
   for (const group of report.groups) counts[importGroupKind(group.status)]++;
   return counts;
 }
@@ -1433,11 +1427,12 @@ export function importOutcome(
     const kind = importGroupKind(group.status);
     // Target-level counts belong to a group that went ahead; a Replace that
     // replaced nothing is counted once, as its own kind.
-    const wentAhead = kind === "imported" || kind === "replaced" || kind === "deployed";
+    const wentAhead = kind === "imported" || kind === "replaced";
     const skill: EntrySubject = { skillId: group.status.skill_id, skillName: group.status.skill_name };
     const forcedTools =
       group.status.status === "imported" ? group.status.forced_tools : [];
-    const originals = group.status.originals;
+    const originals =
+      group.status.status === "imported" ? group.status.originals : [];
     for (const tool of forcedTools)
       forcedLines.push(
         t("status.importSourceToolForced", { name, tool: label(ctx, tool) }),
@@ -1449,12 +1444,6 @@ export function importOutcome(
       // The same skip policy as the bulk sync fold: a Disabled pair is
       // skipped by design, silently — never a sync failure.
       if (isDisabledSkip(target)) continue;
-      // A harness whose place holds a copy the import leaves alone: by design,
-      // and recorded, with the copy's own line beside it.
-      if (target.status.status === "skipped" && target.status.error.code === "DESTINATION_KEPT") {
-        out.notes.push(t("outcome.notDeployedLine", { name, reason: errorMessage(ctx, target.status.error) }));
-        continue;
-      }
       if (target.status.status === "declined") {
         if (wentAhead) declined++;
         out.notes.push(declinedNote(ctx, name, target.tool_key));
@@ -1501,8 +1490,6 @@ export function importOutcome(
           }),
           subject: { ...skill, tool: original.tool },
         });
-      } else if (original.status.status === "left_in_former_dir") {
-        out.notes.push(t("outcome.leftFormerLine", { name, tool, path: original.path }));
       } else if (original.status.status === "failed") {
         targetsFailed++;
         out.errors.push({
@@ -1533,7 +1520,6 @@ export function importOutcome(
     done: [
       { verb: "imported", count: counts.imported },
       { verb: "replaced", count: counts.replaced },
-      { verb: "deployed", count: counts.deployed },
       { verb: "kept", count: counts.kept },
     ],
     counts: {

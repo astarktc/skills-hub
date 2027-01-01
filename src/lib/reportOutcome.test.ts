@@ -1596,36 +1596,7 @@ describe("importOutcome", () => {
         status: "replaced",
         skill_id: "s1",
         skill_name: "git",
-        central_path: "/central/git",
-        targets: [
-          {
-            ...syncReport[0],
-            status: { status: "synced", outcome: { mode_used: "symlink", target_path: "/target", replaced: true } },
-          },
-        ],
-        originals: [],
-      } as ImportGroupStatus,
-      errors: 0,
-      warnings: 0,
-    },
-    {
-      // Every copy is in a folder its harness no longer uses: none was replaced.
-      name: "a replace that only deployed, one harness's place kept",
-      status: {
-        status: "replaced",
-        skill_id: "s1",
-        skill_name: "git",
-        central_path: "/central/git",
-        targets: [
-          syncReport[0],
-          {
-            ...syncReport[0],
-            tool_key: "amp",
-            folder_key: "amp",
-            status: { status: "skipped", error: { code: "DESTINATION_KEPT", tool: "amp", path: "/old/git", known: false } },
-          },
-        ],
-        originals: [{ path: "/old/git", tool: "claude", status: { status: "left_in_former_dir" } }],
+        targets: [syncReport[0]],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 0,
@@ -1636,14 +1607,12 @@ describe("importOutcome", () => {
         status: "replaced",
         skill_id: "s1",
         skill_name: "git",
-        central_path: "/central/git",
         targets: [
           {
             ...syncReport[0],
             status: { status: "failed", error: { code: "TARGET_EXISTS", path: "/copy", modifiedAt: null, sameContent: false, owner: { kind: "foreign" as const } } },
           },
         ],
-        originals: [],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 1,
@@ -1671,19 +1640,10 @@ describe("importOutcome", () => {
       // A Replace counts as what its targets settled as (audit F3): one
       // deployed copy is a replace; an unanswered collision replaced nothing.
       "replaced over an identical copy": ["success", line(["outcome.done.replaced", 1])],
-      "a replace that only deployed, one harness's place kept": ["success", line(["outcome.done.deployed", 1])],
       "replace answered TARGET_EXISTS": ["conflict", line(["outcome.skipped", 1], ["runReport.collisions", 1])],
     };
     const [tone, message] = expected[name];
-    const { detail, ...headline } = out.toast!;
-    expect(headline).toEqual({ kind: tone === "success" ? "success" : "warning", tone, message });
-    // A harness skipped for a copy that stays, and that copy, are said, quietly.
-    expect(detail === undefined).toBe(!name.includes("place kept"));
-    if (detail !== undefined) {
-      expect(out.notes).toHaveLength(2);
-      expect(out.notes[0]).toContain("errors.destinationKeptUnread");
-      expect(out.notes[1]).toBe(t("outcome.leftFormerLine", { name: "git", tool: "CLAUDE", path: "/old/git" }));
-    }
+    expect(out.toast).toEqual({ kind: tone === "success" ? "success" : "warning", tone, message });
   });
   it("reports a not-detected target as a per-tool warning that does not hold the import open", () => {
     const out = importOutcome(importReport(imported({ targets: [syncReport[2]] })), ctx);
@@ -2515,7 +2475,6 @@ describe("importGroupKind / import headline by settled targets", () => {
     skill_name: "tdd",
     central_path: "/central/tdd",
     targets,
-    originals: [],
   });
   const groups = (count: number, prefix = "s") =>
     Array.from({ length: count }, (_, i) => ({ group_name: `${prefix}${i}`, status: imported({ skill_id: `${prefix}${i}` }) }));

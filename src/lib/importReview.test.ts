@@ -26,7 +26,6 @@ const t = (key: string, opts?: Record<string, unknown>) =>
 const labels = { claude_code: "Claude Code", cursor: "Cursor", pi: "Pi", codex: "Codex" };
 
 const variant = (tool: string, name: string, overrides: Partial<OnboardingVariant> = {}): OnboardingVariant => ({
-  former_dir: false,
   tool,
   name,
   path: `/h/${tool}/${name}`,
@@ -231,12 +230,12 @@ describe("importSelections / importPolicy", () => {
       replace: { tdd: true },
     };
     expect(importSelections(PLAN, choices)).toEqual([
-      { group_name: "ego-browser", chosen_path: "/h/claude_code/ego-browser", name: null, staying: [] },
-      { group_name: "handoff", chosen_path: "/h/pi/handoff", name: null, remove_divergent: true, staying: [] },
-      { group_name: "tdd", chosen_path: "/h/cursor/tdd", name: null, replace: true, staying: [] },
+      { group_name: "ego-browser", chosen_path: "/h/claude_code/ego-browser", name: null },
+      { group_name: "handoff", chosen_path: "/h/pi/handoff", name: null, remove_divergent: true },
+      { group_name: "tdd", chosen_path: "/h/cursor/tdd", name: null, replace: true },
     ]);
     expect(importSelections(PLAN, base)).toEqual([
-      { group_name: "ego-browser", chosen_path: "/h/claude_code/ego-browser", name: null, staying: [] },
+      { group_name: "ego-browser", chosen_path: "/h/claude_code/ego-browser", name: null },
     ]);
   });
 
@@ -260,7 +259,7 @@ const synced = (tool: string): BatchTargetOutcome => ({
   skill_name: "s",
   tool_key: tool,
   folder_key: tool,
-  status: { status: "synced", outcome: { mode_used: "symlink", target_path: `/t/${tool}`, replaced: true } },
+  status: { status: "synced", outcome: { mode_used: "symlink", target_path: `/t/${tool}`, replaced: false } },
 });
 
 describe("importResultRows", () => {
@@ -302,7 +301,7 @@ describe("importResultRows", () => {
           ],
         },
       },
-      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")], originals: [] } },
+      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")] } },
       { group_name: "pdf", status: { status: "skipped", reason: { reason: "name_managed", skill_id: "p" } } },
       { group_name: "mcp", status: { status: "failed", error: { code: "RATE_LIMITED", resetMinutes: 3 } } },
     ],
@@ -336,7 +335,7 @@ describe("importResultRows", () => {
   it("a Replace whose every copy was kept in the ask reads Kept, not Replaced", () => {
     const declined = { ...synced("cursor"), status: { status: "declined" as const } };
     const rows = importResultRows(
-      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined], originals: [] } }] },
+      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined] } }] },
       { t, toolLabelById: labels },
     );
     expect(rows.map((row) => [row.status, row.lines])).toEqual([
@@ -364,7 +363,7 @@ describe("importResultRows", () => {
 
 describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
   const replaced = (targets: BatchTargetOutcome[]): ImportReport => ({
-    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets, originals: [] } }],
+    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets } }],
   });
   const skip = (tool: string, code: "TARGET_DISABLED" | "TOOL_NOT_INSTALLED"): BatchTargetOutcome => ({
     ...synced(tool),
@@ -493,148 +492,5 @@ describe("keptByChoice", () => {
       removeOthers: { handoff: true },
     });
     expect([...keptByChoice(PLAN, removing)]).toEqual([]);
-  });
-});
-
-describe("a copy in a harness's former folder (round 20 Q10)", () => {
-  // No deploy lands on it: its harness gets the skill in the folder it uses
-  // now, so "replaced by a link" and "you're asked first" would both be false.
-  const former = (tool: string, overrides: Partial<OnboardingVariant> = {}) =>
-    variant(tool, "alpha", { former_dir: true, path: `/h/former/${tool}/alpha`, ...overrides });
-  const plan = (variants: OnboardingVariant[], overrides: Partial<OnboardingGroup> = {}): OnboardingPlan => ({
-    ...PLAN,
-    groups: [group("alpha", variants, overrides)],
-    invalid: [],
-  });
-  const review = (onboarding: OnboardingPlan, choices: Partial<ImportChoices>, autoDeploy: boolean) =>
-    importReviewModel(
-      onboarding,
-      { ...defaultChoices(onboarding), ...choices },
-      { t, toolLabelById: labels, autoDeploy, deployTools: ["claude_code", "codex"] },
-    );
-  const stays = { toolLabel: "Codex", path: "/h/former/codex/alpha" };
-
-  it("the only copy: it is added and stays, by path", () => {
-    const { importRows, policy } = review(plan([former("codex")]), { removeOriginals: true }, false);
-    expect(importRows[0]).toMatchObject({ groupFate: "added", staying: [stays] });
-    expect(importRows[0].copies[0].fate).toBe("chosenStays");
-    // Nothing is linked over it or removed, so no count may say so.
-    expect(policy.identical).toBe(0);
-  });
-
-  it("the import is told every copy shown as staying, and no other", () => {
-    const shown = [{ tool: "codex", path: stays.path }];
-    const beside = plan([variant("claude_code", "alpha"), former("codex")]);
-    expect(importSelections(beside, defaultChoices(beside))[0].staying).toEqual(shown);
-    const managed = plan([variant("claude_code", "alpha"), former("codex")], { name_is_managed: true, managed_skill_id: "a" });
-    expect(importSelections(managed, { ...defaultChoices(managed), replace: { alpha: true } })[0].staying).toEqual(shown);
-    const current = plan([variant("claude_code", "alpha")]);
-    expect(importSelections(current, defaultChoices(current))[0].staying).toEqual([]);
-  });
-
-  it("the button says what a Replace does: one whose copies all stay deploys", () => {
-    const managed = (name: string, copy: OnboardingVariant) =>
-      group(name, [copy], { name_is_managed: true, managed_skill_id: name });
-    const [kept, met] = [managed("alpha", former("codex")), managed("beta", variant("claude_code", "beta"))];
-    const label = (...groups: OnboardingGroup[]) =>
-      review({ ...PLAN, groups, invalid: [] }, { replace: { alpha: true, beta: true } }, true).action.label;
-    expect(label(kept)).toBe(t("importReview.action.deploy", { count: 1 }));
-    expect(label(met)).toBe(t("importReview.action.replace", { count: 1 }));
-    expect(label(kept, met)).toBe(t("importReview.action.replaceAndDeploy", { count: 2 }));
-  });
-
-  it("the result says Replaced only where a copy was, and why a harness was not deployed to", () => {
-    const target = (tool: string, replaced: boolean): BatchTargetOutcome => ({
-      ...synced(tool),
-      status: { status: "synced", outcome: { mode_used: "symlink", target_path: `/t/${tool}`, replaced } },
-    });
-    const kept: BatchTargetOutcome = {
-      ...synced("cursor"),
-      status: { status: "skipped", error: { code: "DESTINATION_KEPT", tool: "cursor", path: stays.path, known: true } },
-    };
-    const row = (targets: BatchTargetOutcome[]) =>
-      importResultRows(
-        {
-          groups: [
-            {
-              group_name: "alpha",
-              status: { status: "replaced", skill_id: "a", skill_name: "alpha", central_path: "/c", targets, originals: [] },
-            },
-          ],
-        },
-        { t, toolLabelById: labels },
-      )[0];
-    expect(row([target("codex", false)])).toMatchObject({
-      status: "deployed",
-      lines: [t("importReview.result.deployed", { harnesses: "Codex" })],
-    });
-    expect(row([target("codex", false), target("claude_code", true)]).status).toBe("replaced");
-    const skipped = row([kept]);
-    expect(skipped).toMatchObject({ status: "skipped", attention: false });
-    expect(skipped.lines).toEqual([
-      t("importReview.result.skippedTarget", {
-        harness: "Cursor",
-        reason: t("errors.destinationKept", { tool: t("tools.cursor", { defaultValue: "cursor" }), path: stays.path }),
-      }),
-    ]);
-  });
-
-  it.each([
-    [true, false, "linked"],
-    [false, false, "leftInPlace"],
-    [false, true, "removed"],
-  ] as const)(
-    "an identical copy beside a current one: the group's fate is the current one's (auto-deploy %s, remove originals %s)",
-    (autoDeploy, removeOriginals, groupFate) => {
-      const { importRows, policy } = review(plan([variant("claude_code", "alpha"), former("codex")]), { removeOriginals }, autoDeploy);
-      expect(importRows[0]).toMatchObject({ groupFate, groupFateCount: 1, staying: [stays] });
-      expect(importRows[0].copies[1].fate).toBe("stays");
-      expect(policy.identical).toBe(1);
-    },
-  );
-
-  it("one that differs stays, chosen or not, and removing the others does not count it", () => {
-    const conflict = plan([variant("claude_code", "alpha"), former("codex", { fingerprint: "other" })]);
-    const selected = { selected: { alpha: true }, removeOthers: { alpha: true } };
-    const other = review(conflict, selected, true).importRows[0];
-    expect(other.copies.map((copy) => copy.fate)).toEqual(["chosenLinked", "stays"]);
-    expect(other.others).toBe(0);
-    const chosen = review(conflict, { ...selected, variant: { alpha: "/h/former/codex/alpha" } }, true).importRows[0];
-    expect(chosen.copies[1].fate).toBe("chosenStays");
-  });
-
-  it("a Replace is about the copies in the folders in use; one in a former folder stays", () => {
-    const managed = { name_is_managed: true, managed_skill_id: "a" };
-    const mixed = plan(
-      [variant("claude_code", "alpha", { same_as_managed: true }), former("pi", { fingerprint: "fork", same_as_managed: false })],
-      managed,
-    );
-    const [row] = review(mixed, { replace: { alpha: true } }, true).managedRows;
-    expect(row.copies.map((copy) => copy.fate)).toEqual(["linked", "stays"]);
-    expect(row).toMatchObject({ replaceable: 1, replaceableHarnesses: ["Claude Code"], formerHarnesses: ["Pi"], differs: 0 });
-    const [alone] = review(plan([former("codex", { same_as_managed: true })], managed), {}, true).managedRows;
-    expect(alone).toMatchObject({ replaceable: 0, replaceableHarnesses: [], differs: 0 });
-  });
-
-  it("the result says where it stays", () => {
-    const report: ImportReport = {
-      groups: [
-        {
-          group_name: "alpha",
-          status: {
-            status: "imported",
-            skill_id: "id",
-            skill_name: "alpha",
-            central_path: "/central/alpha",
-            targets: [],
-            forced_tools: [],
-            originals: [{ path: stays.path, tool: "codex", status: { status: "left_in_former_dir" } }],
-          },
-        },
-      ],
-    };
-    expect(importResultRows(report, { t, toolLabelById: labels })[0].lines).toContain(
-      t("importReview.result.staysFormer", { harness: stays.toolLabel, path: stays.path }),
-    );
   });
 });

@@ -485,8 +485,7 @@ function redeploy(now: number): FixtureState {
  * with a different folder where it goes), Goose's entry about to join the
  * `.agents/skills` group; quartermaster's entry for Clawdbot, which is OpenClaw
  * now (installed here, so it is re-keyed); and archived-app, whose folder is
- * missing, skipped whole until it is back. A skill the operator put in Kilo's old
- * folder is there to import, and stays there.
+ * missing, skipped whole until it is back.
  */
 function leaveProjectsInOldFolders(state: FixtureState, now: number) {
   // Goose is not installed: a project's rows move all the same (Rust `redeploy::plan`).
@@ -533,12 +532,6 @@ function leaveProjectsInOldFolders(state: FixtureState, now: number) {
   if (hub) hub.tools = [...hub.tools, "kilo_code", "goose"];
   state.installedTools = [...state.installedTools, "openclaw"];
   state.seenTools = [...state.installedTools];
-  state.foreign.push({
-    ...foreign("kilo_code", "kilo-notes", "hand-made kilo notes"),
-    formerDir: ".kilocode/skills",
-    description: "Notes for Kilo, written by hand",
-    modifiedAt: now - 5 * DAY,
-  });
   const quartermaster = state.projects.find((p) => p.id === "prj-quartermaster");
   if (quartermaster) quartermaster.tools = [...quartermaster.tools, "clawdbot"];
   state.projects.push(

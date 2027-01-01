@@ -519,19 +519,6 @@ pub enum CommandError {
         /// Where the row records its artifact.
         path: String,
     },
-    /// An import did not deploy here: the destination is a copy it leaves where
-    /// it is (one the review showed in a folder its harness no longer uses,
-    /// which is this harness's folder). Nothing was written and nothing is
-    /// asked. A skip reason, never a failure.
-    DestinationKept {
-        /// The key of the row that was not written.
-        tool: String,
-        /// The harness's place for the skill.
-        path: String,
-        /// Read and found to be that copy; `false`: one of the two could not be
-        /// read, so it could not be told apart from it.
-        known: bool,
-    },
     /// A sync target is occupied by a folder the app does not own. Every
     /// producer's row carries what the one overwrite ask shows (D12): the
     /// path, the folder's modification time and whether its content is
@@ -967,15 +954,6 @@ impl From<GlobalSyncError> for CommandError {
             GlobalSyncError::RedeployPending { tool_key, path } => CommandError::RedeployPending {
                 tool: tool_key,
                 path: path.to_string_lossy().into_owned(),
-            },
-            GlobalSyncError::DestinationKept {
-                tool_key,
-                path,
-                known,
-            } => CommandError::DestinationKept {
-                tool: tool_key,
-                path: path.to_string_lossy().into_owned(),
-                known,
             },
             GlobalSyncError::TargetExists {
                 target_path,

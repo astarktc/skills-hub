@@ -32,7 +32,7 @@ use crate::core::log_reveal::{log_reveal_target, resolve_reveal_item};
 use crate::core::onboarding::{build_onboarding_plan, OnboardingPlan, OnboardingScanScope};
 use crate::core::onboarding_import::{
     import_onboarding_selection as import_onboarding_selection_core, ImportPhase, ImportPolicy,
-    ImportReport, ImportSelection, StayingCopy,
+    ImportReport, ImportSelection,
 };
 use crate::core::redeploy::{RedeployAnswer, RedeployPreview, RedeployProgress, RedeployReport};
 use crate::core::refresh::{
@@ -1132,19 +1132,6 @@ pub struct OnboardingSelectionDto {
     /// them in place.
     #[serde(default)]
     pub remove_divergent: bool,
-    /// Every copy of the group the reviewed plan marked `former_dir`: what the
-    /// review showed as staying. Required — an import that did not say would
-    /// not know. It only ever makes an import do less.
-    pub staying: Vec<StayingCopyDto>,
-}
-
-/// One copy the review showed as staying where it is.
-#[derive(Debug, Clone, Deserialize, Type)]
-pub struct StayingCopyDto {
-    /// The harness it was listed under: named on the report's line, and
-    /// nothing else.
-    pub tool: String,
-    pub path: String,
 }
 
 /// What happens to the originals: sync the imported skill to `tools`
@@ -1201,14 +1188,6 @@ pub async fn import_onboarding_selection(
                 name: s.name,
                 replace: s.replace,
                 remove_divergent: s.remove_divergent,
-                staying: s
-                    .staying
-                    .into_iter()
-                    .map(|copy| StayingCopy {
-                        tool: copy.tool,
-                        path: PathBuf::from(copy.path),
-                    })
-                    .collect(),
             })
             .collect();
         let report = import_onboarding_selection_core(

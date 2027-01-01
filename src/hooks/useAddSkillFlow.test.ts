@@ -1166,7 +1166,6 @@ describe("useAddSkillFlow import flow", () => {
     name: string,
     overrides: Partial<OnboardingVariant> = {},
   ): OnboardingVariant => ({
-  former_dir: false,
     tool,
     name,
     path: `/home/.${tool}/skills/${name}`,
@@ -1274,7 +1273,7 @@ describe("useAddSkillFlow import flow", () => {
     // One command per batch — not an install/sync/remove sequence per group.
     expect(importCalls()).toHaveLength(1);
     const [, selections, policy] = importCalls()[0];
-    expect(selections).toEqual([{ group_name: "alpha", chosen_path: "/home/.claude/skills/alpha", name: null, staying: [] }]);
+    expect(selections).toEqual([{ group_name: "alpha", chosen_path: "/home/.claude/skills/alpha", name: null }]);
     // goose is selected but not installed and still named; cursor is deselected.
     expect(policy).toEqual({ auto_sync: true, tools: ["claude", "goose"], remove_originals: true });
     expect(setup.reporter.notify).toHaveBeenCalledWith("success", t("outcome.done.imported", { count: 1 }), undefined);
@@ -1306,7 +1305,7 @@ describe("useAddSkillFlow import flow", () => {
     await runImport(setup);
 
     const [, selections] = importCalls()[0];
-    expect(selections).toEqual([{ group_name: "alpha", chosen_path: "/home/.pi/skills/alpha", name: null, staying: [] }]);
+    expect(selections).toEqual([{ group_name: "alpha", chosen_path: "/home/.pi/skills/alpha", name: null }]);
   });
 
   it("sends the per-run originals choice when auto-deploy is off (D13)", async () => {
@@ -1355,9 +1354,9 @@ describe("useAddSkillFlow import flow", () => {
 
     const [, selections] = importCalls()[0];
     expect(selections).toEqual([
-      { group_name: "alpha", chosen_path: "/home/.claude/skills/alpha", name: null, staying: [] },
-      { group_name: "beta", chosen_path: "/home/.cursor/skills/beta", name: null, remove_divergent: true, staying: [] },
-      { group_name: "tdd", chosen_path: "/home/.cursor/skills/tdd", name: null, replace: true, staying: [] },
+      { group_name: "alpha", chosen_path: "/home/.claude/skills/alpha", name: null },
+      { group_name: "beta", chosen_path: "/home/.cursor/skills/beta", name: null, remove_divergent: true },
+      { group_name: "tdd", chosen_path: "/home/.cursor/skills/tdd", name: null, replace: true },
     ]);
   });
 
@@ -1381,7 +1380,7 @@ describe("useAddSkillFlow import flow", () => {
     });
 
     const [, selections] = importCalls()[0];
-    expect(selections).toEqual([{ group_name: "beta", chosen_path: "/home/.claude/skills/beta", name: null, staying: [] }]);
+    expect(selections).toEqual([{ group_name: "beta", chosen_path: "/home/.claude/skills/beta", name: null }]);
     expect(result.current.importReview.result?.headline).toBe(t("outcome.done.imported", { count: 1 }));
     expect(result.current.importReview.result?.rows[0].attention).toBe(false);
     const [outcome] = vi.mocked(setup.reporter.applyOutcome).mock.calls[0];
@@ -1455,7 +1454,7 @@ describe("useAddSkillFlow import flow", () => {
       await result.current.importReview.retry(["beta"]);
     });
     const [, retried] = importCalls()[1];
-    expect(retried).toEqual([{ group_name: "beta", chosen_path: "/home/.claude/skills/beta", name: null, staying: [] }]);
+    expect(retried).toEqual([{ group_name: "beta", chosen_path: "/home/.claude/skills/beta", name: null }]);
     // The run's rows: alpha's outcome kept, beta's replaced in place.
     expect(rows().map((row) => row.name)).toEqual(["alpha", "beta"]);
 

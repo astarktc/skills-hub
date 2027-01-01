@@ -77,12 +77,6 @@ export type FixtureSkill = {
 export type ForeignDir = {
   tool: string;
   name: string;
-  /**
-   * It is in this folder its harness used before a correction (relative to
-   * home), not its skills dir: the scan lists it as the harness's, no deploy
-   * lands on it, and no import removes it (Rust `former_skills_dirs`).
-   */
-  formerDir?: string;
   /** Content fingerprint; equal fingerprints mean byte-identical. */
   fingerprint: string;
   linkTarget: string | null;

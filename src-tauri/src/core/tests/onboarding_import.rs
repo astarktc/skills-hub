@@ -10,13 +10,11 @@ use crate::core::removal_fence::central_repo_of;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::core::errors::CommandError;
-use crate::core::global_sync::BatchTargetStatus;
 use crate::core::installer::InstallerPaths;
 use crate::core::onboarding::OnboardingScanScope;
 use crate::core::onboarding_import::{
-    import_onboarding_selection, ImportGroupStatus, ImportPhase, ImportPolicy, ImportReport,
-    ImportSelection, ImportSkipReason, Kept, OriginalStatus, StayingCopy,
+    import_onboarding_selection, ImportGroupStatus, ImportPhase, ImportPolicy, ImportSelection,
+    ImportSkipReason, OriginalStatus,
 };
 use crate::core::skill_store::SkillStore;
 use crate::core::sync_status::SyncMode;
@@ -103,7 +101,6 @@ fn selection(group_name: &str, chosen: &Path) -> ImportSelection {
         name: None,
         replace: false,
         remove_divergent: false,
-        staying: Vec::new(),
     }
 }
 
@@ -1190,7 +1187,6 @@ fn an_invalid_manifest_is_never_admitted() {
 fn remove_others(group_name: &str, chosen: &Path) -> ImportSelection {
     ImportSelection {
         remove_divergent: true,
-        staying: Vec::new(),
         ..selection(group_name, chosen)
     }
 }
@@ -1641,12 +1637,14 @@ fn remove_divergent_settles_a_shared_dir_once_and_reports_every_harness() {
 // ── physical admission of an original's removal (BACKLOG #107) ─────────────
 
 /// A Tool's skills dir linked onto a Managed skill's central copy makes an
-/// "original" a folder *inside the central library*, spelled under the Tool's
-/// dir. The scan places entries physically (round 20 Q10), so it is never an
-/// original of the group: no policy can reach it, and the central bytes stay.
+/// "original" a folder *inside the central library*. The lexical registry
+/// fence admits it (the path is spelled under the Tool's dir); physical
+/// admission refuses it with the typed refusal, and the central bytes stay.
 #[cfg(unix)]
 #[test]
-fn a_folder_of_the_library_reached_through_an_aliased_tool_dir_is_no_original() {
+fn an_original_inside_the_central_library_through_an_aliased_tool_dir_is_refused() {
+    use crate::core::errors::{CommandError, RemovalRefusal};
+
     let f = fixture();
     install_tool(&f, "claude_code");
     let beta_original = seed_skill_dir(&f, "claude_code", "beta", "beta body");
@@ -1676,8 +1674,18 @@ fn a_folder_of_the_library_reached_through_an_aliased_tool_dir_is_no_original() 
     let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
         panic!("alpha should import: {:?}", report);
     };
-    assert_eq!(originals.len(), 1, "{originals:?}");
-    assert_eq!(originals[0].tool, "claude_code");
+    assert!(
+        matches!(
+            original_at(originals, &cursor_dir.join("alpha"), "cursor"),
+            OriginalStatus::Failed {
+                error: CommandError::RemovalRefused {
+                    reason: RemovalRefusal::CentralLibrary,
+                    ..
+                }
+            }
+        ),
+        "{originals:?}"
+    );
     assert_eq!(
         fs::read_to_string(bundled.join("SKILL.md")).expect("central bytes survive"),
         bundled_body
@@ -1712,383 +1720,4 @@ fn an_import_renamed_to_a_name_that_is_not_one_folder_name_is_refused() {
     assert!(original.exists(), "the original is left alone");
     assert!(!f.paths.central_dir.join("../alpha").exists());
     assert!(f.store.list_skills().unwrap().is_empty());
-}
-
-// ---------------------------------------------------------------------------
-// An original in a harness's former folder (round 20 Q10)
-// ---------------------------------------------------------------------------
-
-/// A skill at `rel` under the home, whatever harness that folder is.
-fn seed_at(f: &Fixture, rel: &str, name: &str, body: &str) -> PathBuf {
-    let mut dir = f.paths.roots.home.clone();
-    dir.extend(rel.split('/'));
-    let dir = dir.join(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(
-        dir.join("SKILL.md"),
-        format!("---\nname: {name}\n---\n{body}\n"),
-    )
-    .unwrap();
-    dir
-}
-
-/// What each original of the imported (or replaced) group `alpha` settled as.
-fn originals_of(
-    report: &crate::core::onboarding_import::ImportReport,
-) -> Vec<(PathBuf, OriginalStatus)> {
-    let (ImportGroupStatus::Imported { originals, .. }
-    | ImportGroupStatus::Replaced { originals, .. }) = imported(report, "alpha")
-    else {
-        panic!("{report:?}")
-    };
-    originals
-        .iter()
-        .map(|original| (original.path.clone(), original.status.clone()))
-        .collect()
-}
-
-/// An original in a harness's former folder is imported and deployed from like
-/// any other, and it stays: identical or not, chosen or not, whatever the
-/// policy and whatever was chosen about the other copies. The report says so by
-/// its path. What is in a current folder keeps its rules.
-#[test]
-fn an_original_in_a_former_dir_always_stays() {
-    let deploy = || {
-        let mut on = policy_off(true);
-        on.auto_sync = true;
-        on.tools = Some(vec!["kilo_code".into()]);
-        on
-    };
-    for (policy, body, remove_divergent) in [
-        (deploy(), "mine", false),
-        (deploy(), "another version", true),
-        (policy_off(true), "mine", false),
-        (policy_off(true), "another version", true),
-    ] {
-        let case = format!("{body}, deploy {}", policy.auto_sync);
-        let f = fixture();
-        install_tool(&f, "claude_code");
-        install_tool(&f, "kilo_code");
-        let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
-        let former = seed_at(&f, ".kilocode/skills", "alpha", body);
-        let mut selection = selection("alpha", &chosen);
-        selection.remove_divergent = remove_divergent;
-        let deploys = policy.auto_sync;
-
-        let report = run(&f, &[selection], policy);
-
-        assert!(former.join("SKILL.md").is_file(), "{case}: {report:?}");
-        let left: Vec<_> = originals_of(&report)
-            .into_iter()
-            .filter(|(path, _)| *path == former)
-            .collect();
-        assert!(
-            matches!(left[..], [(_, OriginalStatus::LeftInFormerDir)]),
-            "{case}: {report:?}"
-        );
-        assert_eq!(
-            f.paths.roots.home.join(".kilo/skills/alpha").exists(),
-            deploys,
-            "{case}: deployed where Kilo reads"
-        );
-        if !deploys {
-            assert!(!chosen.exists(), "{case}: a current original goes as asked");
-        }
-    }
-}
-
-/// The only copy of a group, chosen from a former folder: it becomes the
-/// Library skill, its harness gets a link where it reads, and it stays.
-#[test]
-fn a_chosen_original_in_a_former_dir_stays() {
-    let f = fixture();
-    install_tool(&f, "kilo_code");
-    let former = seed_at(&f, ".kilocode/skills", "alpha", "mine");
-    let mut on = policy_off(true);
-    on.auto_sync = true;
-    on.tools = Some(Vec::new());
-
-    let report = run(&f, &[selection("alpha", &former)], on);
-
-    assert_links_to_central(&f, &f.paths.roots.home.join(".kilo/skills/alpha"), "alpha");
-    assert!(former.join("SKILL.md").is_file());
-    assert!(matches!(
-        originals_of(&report)[..],
-        [(_, OriginalStatus::LeftInFormerDir)]
-    ));
-}
-
-/// Replace deploys the Managed skill where the harness reads now; the copy in
-/// its former folder stays, identical or not.
-#[test]
-fn replace_leaves_a_copy_in_a_former_dir() {
-    for body in ["managed", "forked"] {
-        let f = fixture();
-        install_tool(&f, "kilo_code");
-        manage_alpha(&f, "managed");
-        let former = seed_at(&f, ".kilocode/skills", "alpha", body);
-
-        let report = run(&f, &[replace("alpha", &former)], policy_off(false));
-
-        assert!(f.paths.roots.home.join(".kilo/skills/alpha").exists());
-        assert!(former.join("SKILL.md").is_file(), "{body}");
-        assert!(matches!(
-            originals_of(&report)[..],
-            [(_, OriginalStatus::LeftInFormerDir)]
-        ));
-    }
-}
-
-/// What an import says of each harness it deployed to or not: its key, and
-/// whether its place was written.
-fn deployed_to(report: &ImportReport) -> Vec<(String, bool)> {
-    let (ImportGroupStatus::Imported { targets, .. } | ImportGroupStatus::Replaced { targets, .. }) =
-        imported(report, "alpha")
-    else {
-        panic!("{report:?}")
-    };
-    targets
-        .iter()
-        .map(|target| {
-            let written = match &target.status {
-                BatchTargetStatus::Synced { .. } => true,
-                // Skipped, so no ask is raised and no retry can name it.
-                BatchTargetStatus::Skipped {
-                    error: CommandError::DestinationKept { tool, known, .. },
-                } => {
-                    assert_eq!((tool, known), (&target.tool_key, &true));
-                    false
-                }
-                other => panic!("{other:?}"),
-            };
-            (target.tool_key.clone(), written)
-        })
-        .collect()
-}
-
-fn stays(tool: &str, path: &Path) -> StayingCopy {
-    StayingCopy {
-        tool: tool.to_string(),
-        path: path.to_path_buf(),
-    }
-}
-
-fn deploy_to(tools: &[&str], scan: &[&str]) -> ImportPolicy {
-    ImportPolicy {
-        auto_sync: true,
-        remove_originals: true,
-        tools: Some(tools.iter().map(|tool| tool.to_string()).collect()),
-        scan_scope: OnboardingScanScope::Selected(
-            scan.iter().map(|tool| tool.to_string()).collect(),
-        ),
-    }
-}
-
-/// Kimi Code's former folder is Amp's current one, and Amp, outside the scan, is
-/// deployed to. The review said the copy stays, so it does, identical or not,
-/// and Amp is not deployed to in this import: nothing is written over it, and
-/// nothing is asked that an answer could replace it under. So with the former
-/// folder a link onto the other harness's, and with an import renamed onto
-/// another group's copy. Every other harness gets the skill.
-#[test]
-fn a_copy_that_stays_is_never_deployed_over_for_another_harness() {
-    for (case, body, renamed) in [
-        ("identical", "mine", false),
-        ("different", "another version", false),
-        ("another group's", "another version", true),
-    ] {
-        for replacing in [false, true] {
-            if replacing && renamed {
-                continue;
-            }
-            let case = format!("{case}, replacing {replacing}");
-            let f = fixture();
-            for tool in ["kimi_cli", "amp", "claude_code"] {
-                install_tool(&f, tool);
-            }
-            if replacing {
-                manage_alpha(&f, "mine");
-            }
-            let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
-            let name = if renamed { "beta" } else { "alpha" };
-            let former = seed_at(&f, ".config/agents/skills", name, body);
-            let before = fs::read_to_string(former.join("SKILL.md")).unwrap();
-            let mut selection = if replacing {
-                replace("alpha", &chosen)
-            } else {
-                selection("alpha", &chosen)
-            };
-            selection.name = renamed.then(|| "beta".to_string());
-
-            let report = run(
-                &f,
-                &[selection],
-                deploy_to(&["amp", "claude_code"], &["kimi_cli", "claude_code"]),
-            );
-
-            assert!(!former.is_symlink(), "{case}: still the folder it was");
-            assert_eq!(
-                fs::read_to_string(former.join("SKILL.md")).unwrap(),
-                before,
-                "{case}"
-            );
-            if !replacing {
-                let deployed = deployed_to(&report);
-                assert!(deployed.contains(&("amp".into(), false)), "{case}");
-                assert!(deployed.contains(&("claude_code".into(), true)), "{case}");
-            }
-            if !renamed {
-                assert!(
-                    matches!(&originals_of(&report)[..], [(path, OriginalStatus::LeftInFormerDir)]
-                        if *path == former),
-                    "{case}: {report:?}"
-                );
-            }
-            let (ImportGroupStatus::Imported { skill_id, .. }
-            | ImportGroupStatus::Replaced { skill_id, .. }) = imported(&report, "alpha")
-            else {
-                panic!("{case}: {report:?}")
-            };
-            let rows = f.store.list_skill_targets(skill_id).unwrap();
-            assert!(rows.iter().all(|row| row.tool != "amp"), "{case}: {rows:?}");
-        }
-    }
-}
-
-/// The same entry under two spellings: Kilo's former folder is a link onto
-/// Cursor's folder, which is outside the scan and deployed to. What the review
-/// showed at Kilo's path is what the deploy would replace at Cursor's.
-#[cfg(unix)]
-#[test]
-fn a_copy_that_stays_is_known_by_its_entry_not_its_spelling() {
-    let f = fixture();
-    install_tool(&f, "kilo_code");
-    install_tool(&f, "cursor");
-    let real = seed_skill_dir(&f, "cursor", "alpha", "mine");
-    let former_dir = f.paths.roots.home.join(".kilocode/skills");
-    fs::create_dir_all(former_dir.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink(real.parent().unwrap(), &former_dir).unwrap();
-    let former = former_dir.join("alpha");
-
-    let report = run(
-        &f,
-        &[selection("alpha", &former)],
-        deploy_to(&["cursor", "kilo_code"], &["kilo_code"]),
-    );
-
-    assert!(!real.is_symlink() && real.join("SKILL.md").is_file());
-    let mut deployed = deployed_to(&report);
-    deployed.sort();
-    assert_eq!(
-        deployed,
-        vec![("cursor".into(), false), ("kilo_code".into(), true)]
-    );
-    assert!(matches!(
-        &originals_of(&report)[..],
-        [(path, OriginalStatus::LeftInFormerDir)] if *path == former
-    ));
-}
-
-/// The plan is read again at import. Kimi Code alone was here when the review
-/// showed its former copy as staying; then Amp was found, and the same path is
-/// Amp's current copy. What was shown decides: it is not removed, neither as an
-/// identical original nor as a copy that differs, nor replaced. Shown as Amp's
-/// own, it follows the choices made about it as ever.
-#[test]
-fn a_copy_shown_as_staying_stays_whatever_the_plan_calls_it_since() {
-    for (case, body, deploys) in [
-        ("identical, removing originals", "mine", false),
-        ("different, removing the others", "another version", false),
-        ("identical, deploying", "mine", true),
-    ] {
-        for shown in [true, false] {
-            let case = format!("{case}, shown as staying {shown}");
-            let f = fixture();
-            for tool in ["kimi_cli", "amp", "claude_code"] {
-                install_tool(&f, tool);
-            }
-            let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
-            let copy = seed_at(&f, ".config/agents/skills", "alpha", body);
-            let mut selection = remove_others("alpha", &chosen);
-            if shown {
-                selection.staying = vec![stays("kimi_cli", &copy)];
-            }
-            let mut policy = deploy_to(&["claude_code"], &["kimi_cli", "amp", "claude_code"]);
-            policy.auto_sync = deploys;
-
-            let report = run(&f, &[selection], policy);
-
-            let untouched = !copy.is_symlink() && copy.join("SKILL.md").is_file();
-            assert_eq!(untouched, shown, "{case}: {report:?}");
-            let left: Vec<_> = match imported(&report, "alpha") {
-                ImportGroupStatus::Imported { originals, .. } => originals
-                    .iter()
-                    .filter(|original| original.path == copy)
-                    .map(|original| (original.tool.as_str(), &original.status))
-                    .collect(),
-                other => panic!("{other:?}"),
-            };
-            if shown {
-                assert!(
-                    matches!(left[..], [("kimi_cli", OriginalStatus::LeftInFormerDir)]),
-                    "{case}: {left:?}"
-                );
-            }
-        }
-    }
-}
-
-/// A copy the review showed as staying that the fresh plan does not list at all
-/// (its harness is out of the scan now) is kept and reported all the same. One
-/// gone since keeps nothing: its place is deployed to.
-#[test]
-fn a_copy_shown_as_staying_that_the_plan_lists_no_more_stays() {
-    for gone in [false, true] {
-        let f = fixture();
-        install_tool(&f, "amp");
-        install_tool(&f, "claude_code");
-        let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
-        let copy = seed_at(&f, ".config/agents/skills", "alpha", "mine");
-        if gone {
-            fs::remove_dir_all(&copy).unwrap();
-        }
-        let mut selection = selection("alpha", &chosen);
-        selection.staying = vec![stays("kimi_cli", &copy)];
-
-        let report = run(&f, &[selection], deploy_to(&["amp"], &["claude_code"]));
-
-        assert_eq!(copy.is_symlink(), gone, "{report:?}");
-        assert!(deployed_to(&report).contains(&("amp".into(), gone)));
-        assert_eq!(originals_of(&report).len(), usize::from(!gone));
-    }
-}
-
-/// An entry that cannot be read cannot be told apart from one that stays, on
-/// either side, so it is not touched; one that is gone keeps nothing.
-#[test]
-fn an_unreadable_entry_counts_as_one_that_stays() {
-    let dir = tempfile::tempdir().unwrap();
-    let here = dir.path().join("here");
-    let other = dir.path().join("other");
-    fs::create_dir_all(&here).unwrap();
-    fs::create_dir_all(&other).unwrap();
-    let unreadable = || Err(std::io::Error::other("unreadable"));
-    let id = |path: &Path| crate::core::removal_fence::EntryId::of(path);
-    let holds = |kept, path: &Path| Kept(vec![kept]).holds(path);
-
-    assert_eq!(holds((here.clone(), id(&here)), &here), Some(true));
-    assert_eq!(holds((here.clone(), id(&here)), &other), None);
-    assert_eq!(holds((here.clone(), unreadable()), &other), Some(false));
-    assert_eq!(holds((other.join("gone"), Ok(None)), &other), None);
-    // The candidate's folder is a file: what is there cannot be read. Unix
-    // only: Windows reports a path under a file as absent, not unreadable, and
-    // nothing can be written there either.
-    #[cfg(unix)]
-    {
-        fs::write(dir.path().join("file"), "").unwrap();
-        assert_eq!(
-            holds((here.clone(), id(&here)), &dir.path().join("file/alpha")),
-            Some(false)
-        );
-    }
 }

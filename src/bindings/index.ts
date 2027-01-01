@@ -457,22 +457,6 @@ tool: string;
 /**  Where the row records its artifact. */
 path: string } |
 /**
- *  An import did not deploy here: the destination is a copy it leaves where
- *  it is (one the review showed in a folder its harness no longer uses,
- *  which is this harness's folder). Nothing was written and nothing is
- *  asked. A skip reason, never a failure.
- */
-{ code: "DESTINATION_KEPT";
-/**  The key of the row that was not written. */
-tool: string;
-/**  The harness's place for the skill. */
-path: string;
-/**
- *  Read and found to be that copy; `false`: one of the two could not be
- *  read, so it could not be told apart from it.
- */
-known: boolean } |
-/**
  *  A sync target is occupied by a folder the app does not own. Every
  *  producer's row carries what the one overwrite ask shows (D12): the
  *  path, the folder's modification time and whether its content is
@@ -892,9 +876,8 @@ targets: BatchTargetOutcome[];
 forced_tools: string[];
 /**
  *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); when
- *  auto-sync is on, the divergent siblings (kept in place) and every
- *  copy in a harness's former folder (left there) — the other
+ *  auto-sync is off (removed, left in place or kept divergent); only
+ *  the divergent siblings (kept in place) when auto-sync is on — the
  *  identical ones are the `targets`.
  */
 originals: OriginalOutcome[] } |
@@ -908,12 +891,7 @@ originals: OriginalOutcome[] } |
  *  The Managed skill's central copy: the source a retry of one of its
  *  `TARGET_EXISTS` rows syncs from.
  */
-central_path: string; targets: BatchTargetOutcome[];
-/**
- *  The group's copies in a harness's former folder, where no deploy
- *  lands: each left there (`left_in_former_dir`), and only those.
- */
-originals: OriginalOutcome[] } |
+central_path: string; targets: BatchTargetOutcome[] } |
 /**  Not imported by design; nothing of this group was touched. */
 { status: "skipped"; reason: ImportSkipReason } |
 /**  Admission or finalize failed; nothing of this group was touched. */
@@ -1522,24 +1500,12 @@ export type OnboardingSelectionDto = {
 	 *  them in place.
 	 */
 	remove_divergent?: boolean,
-	/**
-	 *  Every copy of the group the reviewed plan marked `former_dir`: what the
-	 *  review showed as staying. Required — an import that did not say would
-	 *  not know. It only ever makes an import do less.
-	 */
-	staying: StayingCopyDto[],
 };
 
 export type OnboardingVariant = {
 	tool: string,
 	name: string,
 	path: string,
-	/**
-	 *  The copy is in a folder `tool` was deployed to before a correction
-	 *  (`ToolAdapter::former_skills_dirs`), not the one it is now: a deploy
-	 *  never lands on this copy, and an import leaves it there.
-	 */
-	former_dir: boolean,
 	fingerprint: string | null,
 	is_link: boolean,
 	link_target: string | null,
@@ -1594,13 +1560,6 @@ export type OriginalStatus =
  *  (either policy).
  */
 { status: "kept_divergent" } |
-/**
- *  It is in a folder its harness used before a correction
- *  (`OnboardingVariant::former_dir`), in the plan the operator reviewed or
- *  in the import's own: left there whatever it holds and whatever was
- *  chosen ([`Kept`]).
- */
-{ status: "left_in_former_dir" } |
 /**
  *  The path was refused or could not be removed, or (`IDENTITY_UNKNOWN`)
  *  its content could not be compared so it was retained. Report data.
@@ -2646,16 +2605,6 @@ export type SkillTargetDto = {
 	 *  ownership).
 	 */
 	deployed: boolean,
-};
-
-/**  One copy the review showed as staying where it is. */
-export type StayingCopyDto = {
-	/**
-	 *  The harness it was listed under: named on the report's line, and
-	 *  nothing else.
-	 */
-	tool: string,
-	path: string,
 };
 
 /**

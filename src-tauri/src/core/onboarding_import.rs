@@ -7,9 +7,7 @@
 //! * **Which paths a group owns** is re-read from a fresh
 //!   [`build_onboarding_plan`], never taken from the caller: a stale UI must
 //!   not be able to name a path that is no longer part of the group (and get
-//!   it deleted). The selection carries `(group_name, chosen_path)`, and the
-//!   copies the review showed as staying, which can only take paths **out** of
-//!   what an import touches.
+//!   it deleted). The selection carries only `(group_name, chosen_path)`.
 //! * **Admission** (does the chosen variant look like a skill?) runs outside
 //!   the mutation guard — it only reads.
 //! * **Apply** runs under [`mutation_guard::serialized`], one hold *per
@@ -41,21 +39,6 @@
 //!   touched and each identical original is reported `LeftInPlace`. Either
 //!   way a divergent sibling is left in place and reported: sharing a name
 //!   never proved it was the same skill.
-//! * **An original in a harness's former folder** (the plan's `former_dir`) is
-//!   never removed or replaced, under any policy or choice: who else still
-//!   reads that folder is not established here. Its harness gets the skill in
-//!   the folder it reads now, and the copy is reported where it stays
-//!   (`LeftInFormerDir`).
-//! * **What the review showed as staying, stays** ([`Kept`]): the plan is read
-//!   again at import, and between the two a harness can appear whose current
-//!   folder is that former one (Amp, for Kimi Code's old
-//!   `~/.config/agents/skills`), which would make the copy an ordinary original.
-//!   So each selection names the copies its review showed as staying, and the
-//!   import keeps those **and** the fresh plan's own, by path and by physical
-//!   identity. The list is the client's on purpose: it can only make an import
-//!   do less. A deploy whose destination is such a copy is withheld before
-//!   anything is written or asked (`DESTINATION_KEPT`), so that harness is not
-//!   deployed to in this import and no answer can reach the copy later.
 //! * **The other copies of a conflict** (`remove_divergent`, the operator's
 //!   keep/remove choice): when set, every copy whose content is *known* to
 //!   differ from the finalized central copy is removed first (within the
@@ -85,8 +68,7 @@ use anyhow::Result;
 use super::content_identity::{self, Comparison, Source};
 use super::errors::{CommandError, SignalError};
 use super::global_sync::{
-    sync_skills_to_tools_sparing_unlocked, BatchPolicy, BatchSkill, BatchTargetOutcome,
-    BatchTargetStatus,
+    sync_skills_to_tools_unlocked, BatchPolicy, BatchSkill, BatchTargetOutcome,
 };
 use super::installer::{install_imported_skill, InstallerPaths};
 use super::mutation_guard;
@@ -94,7 +76,7 @@ use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
 };
 use super::placement::{row_folder, ScopeKind};
-use super::removal_fence::{Claim, EntryId, Fence, ProtectedLibrary};
+use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::skill_discovery::require_skill_md;
 use super::skill_store::SkillStore;
 use super::sync_engine::remove_path_any;
@@ -118,110 +100,6 @@ pub struct ImportSelection {
     /// not the skill the operator kept). `false` leaves them in place, as
     /// before. Ignored for a managed-name group.
     pub remove_divergent: bool,
-    /// The copies of the group the review showed as staying where they are
-    /// (every variant its plan marked `former_dir`): none is removed or
-    /// replaced, whatever the fresh plan calls it now ([`Kept`]).
-    pub staying: Vec<StayingCopy>,
-}
-
-/// One copy the review showed as staying, as the frontend states it.
-#[derive(Clone, Debug)]
-pub struct StayingCopy {
-    /// The harness it was listed under, named on the report's line.
-    pub tool: String,
-    pub path: PathBuf,
-}
-
-/// The entries an import leaves exactly as they are: every copy any of its
-/// selections showed as staying, and every copy the fresh plan finds in a
-/// harness's former folder (of any group: a renamed import can be deployed over
-/// another group's). Each is known by its path and by its physical identity, read
-/// once under the guard.
-struct Kept(Vec<(PathBuf, std::io::Result<Option<EntryId>>)>);
-
-impl Kept {
-    fn read(groups: &[OnboardingGroup], selections: &[ImportSelection]) -> Self {
-        let mut paths: Vec<&Path> = Vec::new();
-        let reviewed = selections
-            .iter()
-            .flat_map(|selection| &selection.staying)
-            .map(|copy| copy.path.as_path());
-        let former = groups
-            .iter()
-            .flat_map(|group| &group.variants)
-            .filter(|variant| variant.former_dir)
-            .map(|variant| variant.path.as_path());
-        for path in reviewed.chain(former) {
-            if !paths.contains(&path) {
-                paths.push(path);
-            }
-        }
-        Self(
-            paths
-                .into_iter()
-                .map(|path| (path.to_path_buf(), EntryId::of(path)))
-                .collect(),
-        )
-    }
-
-    /// Whether `path` is one of them: the same spelling, or the same entry under
-    /// another (`Some(true)`). An entry that could not be read, on either side,
-    /// cannot be told apart, so it is one (`Some(false)`). One that is gone
-    /// keeps nothing.
-    fn holds(&self, path: &Path) -> Option<bool> {
-        let id = EntryId::of(path);
-        let mut unread = false;
-        for (kept, kept_id) in &self.0 {
-            match (kept_id, &id) {
-                (Ok(None), _) => {}
-                (_, _) if kept == path => return Some(true),
-                (Ok(kept_id), Ok(id)) if kept_id == id => return Some(true),
-                (Ok(_), Ok(_)) => {}
-                _ => unread = true,
-            }
-        }
-        unread.then_some(false)
-    }
-
-    /// The copies of one group that stay, as the report says them: what its
-    /// review showed, then whatever else of the group is kept. Each entry once,
-    /// and none that is gone.
-    fn left(&self, selection: &ImportSelection, group: &OnboardingGroup) -> Vec<OriginalOutcome> {
-        let reviewed = selection
-            .staying
-            .iter()
-            .map(|copy| (copy.path.as_path(), copy.tool.as_str()));
-        let fresh = group
-            .variants
-            .iter()
-            .filter(|variant| self.holds(&variant.path).is_some())
-            .map(|variant| (variant.path.as_path(), variant.tool.as_str()));
-        let mut seen: Vec<EntryId> = Vec::new();
-        let mut left: Vec<OriginalOutcome> = Vec::new();
-        for (path, tool) in reviewed.chain(fresh) {
-            if left.iter().any(|copy| copy.path == path) {
-                continue;
-            }
-            // As it was read before anything was written: one gone by then is
-            // no copy left, whatever was deployed to its place since.
-            let recorded = self.0.iter().find(|(kept, _)| kept == path);
-            let id = match recorded {
-                Some((_, Ok(None))) => continue,
-                Some((_, id)) => id.as_ref().ok().copied().flatten(),
-                None => EntryId::of(path).ok().flatten(),
-            };
-            if id.is_some_and(|id| seen.contains(&id)) {
-                continue;
-            }
-            seen.extend(id);
-            left.push(OriginalOutcome {
-                path: path.to_path_buf(),
-                tool: tool.to_string(),
-                status: OriginalStatus::LeftInFormerDir,
-            });
-        }
-        left
-    }
 }
 
 /// The batch's policy: what happens to the originals.
@@ -276,11 +154,6 @@ pub enum OriginalStatus {
     /// Content differs from the central copy, so it was left in place
     /// (either policy).
     KeptDivergent,
-    /// It is in a folder its harness used before a correction
-    /// (`OnboardingVariant::former_dir`), in the plan the operator reviewed or
-    /// in the import's own: left there whatever it holds and whatever was
-    /// chosen ([`Kept`]).
-    LeftInFormerDir,
     /// The path was refused or could not be removed, or (`IDENTITY_UNKNOWN`)
     /// its content could not be compared so it was retained. Report data.
     Failed { error: CommandError },
@@ -310,9 +183,8 @@ pub enum ImportGroupStatus {
         /// policy already named every one of them or auto-sync is off.
         forced_tools: Vec<String>,
         /// Originals settled, per Tool: every variant still present when
-        /// auto-sync is off (removed, left in place or kept divergent); when
-        /// auto-sync is on, the divergent siblings (kept in place) and every
-        /// copy in a harness's former folder (left there) — the other
+        /// auto-sync is off (removed, left in place or kept divergent); only
+        /// the divergent siblings (kept in place) when auto-sync is on — the
         /// identical ones are the `targets`.
         originals: Vec<OriginalOutcome>,
     },
@@ -326,9 +198,6 @@ pub enum ImportGroupStatus {
         /// `TARGET_EXISTS` rows syncs from.
         central_path: PathBuf,
         targets: Vec<BatchTargetOutcome>,
-        /// The group's copies in a harness's former folder, where no deploy
-        /// lands: each left there (`left_in_former_dir`), and only those.
-        originals: Vec<OriginalOutcome>,
     },
     /// Not imported by design; nothing of this group was touched.
     Skipped { reason: ImportSkipReason },
@@ -392,17 +261,13 @@ pub fn import_onboarding_selection(
             Ok(Admission::Import(group)) => {
                 on_progress(applying);
                 mutation_guard::serialized(|| {
-                    let kept = Kept::read(&plan.groups, selections);
-                    apply_one_unlocked(paths, store, selection, group, &kept, policy, now)
+                    apply_one_unlocked(paths, store, selection, group, policy, now)
                 })
             }
             Ok(Admission::Replace { group, skill_id }) => {
                 on_progress(applying);
                 mutation_guard::serialized(|| {
-                    let kept = Kept::read(&plan.groups, selections);
-                    replace_with_managed_unlocked(
-                        paths, store, selection, group, &kept, skill_id, now,
-                    )
+                    replace_with_managed_unlocked(paths, store, group, skill_id, now)
                 })
             }
             // Decided at admission: nothing to apply, no applying tick.
@@ -483,15 +348,12 @@ fn admit<'a>(
 /// global sync batch over the group's Tools, same-content policy, no
 /// override. An identical copy is replaced in place; a divergent one is the
 /// pair's `TARGET_EXISTS` row (the frontend's overwrite ask retries it with
-/// an Overwrite override through `sync_skills_to_tools`). A copy that stays
-/// (`kept`) is neither, and the harness it would be replaced for is skipped. The
-/// caller holds the mutation guard.
+/// an Overwrite override through `sync_skills_to_tools`). The caller holds
+/// the mutation guard.
 fn replace_with_managed_unlocked(
     paths: &InstallerPaths,
     store: &SkillStore,
-    selection: &ImportSelection,
     group: &OnboardingGroup,
-    kept: &Kept,
     skill_id: &str,
     now: i64,
 ) -> ImportGroupStatus {
@@ -527,21 +389,20 @@ fn replace_with_managed_unlocked(
         overwrite_if_same_content: true,
         overrides: Vec::new(),
     };
-    let targets = sync_skills_to_tools_sparing_unlocked(
+    let targets = sync_skills_to_tools_unlocked(
         &paths.roots,
         store,
         &paths.central_dir,
         &skills,
         &tools,
-        &|path| kept.holds(path),
         &batch_policy,
         now,
+        |_| {},
     );
     ImportGroupStatus::Replaced {
         skill_id: record.id,
         skill_name: record.name,
         central_path: PathBuf::from(record.central_path),
-        originals: kept.left(selection, group),
         targets,
     }
 }
@@ -553,7 +414,6 @@ fn apply_one_unlocked(
     store: &SkillStore,
     selection: &ImportSelection,
     group: &OnboardingGroup,
-    kept: &Kept,
     policy: &ImportPolicy,
     now: i64,
 ) -> ImportGroupStatus {
@@ -582,7 +442,6 @@ fn apply_one_unlocked(
             store,
             &installed.skill_id,
             group,
-            kept,
             &selection.chosen_path,
         )
     } else {
@@ -594,7 +453,7 @@ fn apply_one_unlocked(
             .any(|original| original.path == variant.path)
     };
     let (targets, forced_tools, mut originals) = if policy.auto_sync {
-        sync_imported_unlocked(paths, store, &installed, group, kept, policy, now, &settled)
+        sync_imported_unlocked(paths, store, &installed, group, policy, now, &settled)
     } else {
         (
             Vec::new(),
@@ -603,7 +462,6 @@ fn apply_one_unlocked(
                 .variants
                 .iter()
                 .filter(settled)
-                .filter(|variant| kept.holds(&variant.path).is_none())
                 .filter_map(|variant| {
                     if policy.remove_originals {
                         Some(settle_original(
@@ -620,7 +478,6 @@ fn apply_one_unlocked(
                 .collect(),
         )
     };
-    originals.extend(kept.left(selection, group));
     originals.splice(0..0, removed_divergent);
     // Finalised, then an original could not be settled: that settles here as
     // the new skill's health (its targets' failures are their own `error`
@@ -657,20 +514,17 @@ fn apply_one_unlocked(
 /// so a deselected Tool does not keep an untracked identical duplicate.
 /// A variant whose current content differs from the finalized central copy is not
 /// touched: it is reported `KeptDivergent`, as the auto-sync-off path
-/// reports it; one that stays ([`Kept`]) is not written over, and is the
-/// caller's to report. Returns the outcomes, the Tools included beyond the policy,
+/// reports it. Returns the outcomes, the Tools included beyond the policy,
 /// and the divergent originals.
 ///
 /// The identical Tools are appended *after* the policy's Tools; a Tool whose
 /// Deployment folder a policy Tool already names is covered by it (one folder,
 /// one row — the batch dedupes by folder key) and is not "forced".
-#[allow(clippy::too_many_arguments)]
 fn sync_imported_unlocked(
     paths: &InstallerPaths,
     store: &SkillStore,
     installed: &super::installer::InstallResult,
     group: &OnboardingGroup,
-    kept: &Kept,
     policy: &ImportPolicy,
     now: i64,
     unsettled: &dyn Fn(&&OnboardingVariant) -> bool,
@@ -692,12 +546,6 @@ fn sync_imported_unlocked(
     let mut identical_tools: Vec<String> = Vec::new();
     let mut originals: Vec<OriginalOutcome> = Vec::new();
     for variant in group.variants.iter().filter(unsettled) {
-        let stays = kept.holds(&variant.path).is_some();
-        // A copy in its harness's current folder that stays takes that harness
-        // out of this import: there is nothing to add it for.
-        if stays && !variant.former_dir {
-            continue;
-        }
         if content_identity::same_content(
             Source::Managed {
                 store,
@@ -708,7 +556,7 @@ fn sync_imported_unlocked(
             if !identical_tools.contains(&variant.tool) {
                 identical_tools.push(variant.tool.clone());
             }
-        } else if !stays {
+        } else {
             originals.push(OriginalOutcome {
                 path: variant.path.clone(),
                 tool: variant.tool.clone(),
@@ -738,15 +586,15 @@ fn sync_imported_unlocked(
         overwrite_if_same_content: true,
         overrides: Vec::new(),
     };
-    let targets = sync_skills_to_tools_sparing_unlocked(
+    let targets = sync_skills_to_tools_unlocked(
         &paths.roots,
         store,
         &paths.central_dir,
         &skills,
         &tools,
-        &|path| kept.holds(path),
         &batch_policy,
         now,
+        |_| {},
     );
     // A divergent sibling sitting where a target lands is that target's
     // `TARGET_EXISTS` row — the askable one (D12). Reported once, there:
@@ -754,7 +602,7 @@ fn sync_imported_unlocked(
     let collided: Vec<&Path> = targets
         .iter()
         .filter_map(|outcome| match &outcome.status {
-            BatchTargetStatus::Failed {
+            super::global_sync::BatchTargetStatus::Failed {
                 error: CommandError::TargetExists { path, .. },
             } => Some(Path::new(path.as_str())),
             _ => None,
@@ -799,8 +647,8 @@ fn leave_original(
     })
 }
 
-/// The keep/remove choice's "remove" for every copy of the group but those
-/// that stay ([`Kept`]): each physical path is settled **once** ([`remove_divergent_copy`]) and its
+/// The keep/remove choice's "remove" for every copy of the group: each
+/// physical path is settled **once** ([`remove_divergent_copy`]) and its
 /// status fanned out to every variant naming it — Tools sharing a skills dir
 /// (Amp and Kimi's `.config/agents/skills`) each get the same row; the path is
 /// never removed twice, and the second harness never reads the first's
@@ -810,16 +658,11 @@ fn remove_divergent_copies(
     store: &SkillStore,
     skill_id: &str,
     group: &OnboardingGroup,
-    kept: &Kept,
     chosen: &Path,
 ) -> Vec<OriginalOutcome> {
     let mut settled: Vec<(&Path, Option<OriginalStatus>)> = Vec::new();
     let mut outcomes = Vec::new();
-    for variant in group
-        .variants
-        .iter()
-        .filter(|copy| kept.holds(&copy.path).is_none())
-    {
+    for variant in &group.variants {
         let status = match settled.iter().find(|(path, _)| *path == variant.path) {
             Some((_, status)) => status.clone(),
             None => {

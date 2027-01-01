@@ -270,10 +270,6 @@ export const resources = {
         },
         redeployPending:
           "Not deployed to {{tool}} here: its deployment at {{path}} waits to move to its new folder. Use Move Deployments in Settings → Harnesses.",
-        destinationKept:
-          "Not deployed to {{tool}} in this import: its folder is where a copy this import leaves alone is ({{path}}). To deploy there, move that copy aside yourself, then deploy the skill.",
-        destinationKeptUnread:
-          "Not deployed to {{tool}} in this import: Skills Hub couldn't check whether {{path}} is a copy this import leaves alone. Nothing was written there.",
         libraryDestination: {
           notAbsolute:
             "Choose a full folder path for the Library — {{path}} is not one.",
@@ -589,8 +585,6 @@ export const resources = {
           imported_other: "{{count}} imported",
           replaced_one: "{{count}} replaced",
           replaced_other: "{{count}} replaced",
-          deployed_one: "{{count}} deployed",
-          deployed_other: "{{count}} deployed",
           kept_one: "{{count}} kept",
           kept_other: "{{count}} kept",
           removed_one: "{{count}} removed",
@@ -632,8 +626,6 @@ export const resources = {
         overwrittenLine: "{{name}}: overwrote the folder at {{path}} ({{tool}})",
         leftInPlaceLine: "Left {{path}} in place: it isn't what Skills Hub put there",
         keptInUseLine: "Kept {{path}}: still used by {{harnesses}}",
-        leftFormerLine: "{{name}}: your original for {{tool}} stays at {{path}}",
-        notDeployedLine: "{{name}}: {{reason}}",
         keptDifferentLine_one: "{{name}}: {{count}} different copy kept in {{harnesses}}",
         keptDifferentLine_other: "{{name}}: {{count}} different copies kept in {{harnesses}}",
       },
@@ -1720,13 +1712,9 @@ export const resources = {
           linked: "Replaced by a link to the Library skill",
           removed: "Removed",
           leftInPlace: "Left in place",
-          // In a folder its harness no longer uses (round 20 Q10): it is never touched.
-          chosenStays: "Becomes the Library skill; this folder stays at {{path}}",
-          stays: "Stays at {{path}}",
           askFirst: "Left in place until you answer: you're asked before a link replaces it",
         },
         groupFate: {
-          added: "Becomes the Library skill",
           linked_one: "Becomes the Library skill; its folder is replaced by a link to it",
           linked_other: "Becomes the Library skill; its {{count}} folders are replaced by links to it",
           removed_one: "Becomes the Library skill; its folder is then removed",
@@ -1738,9 +1726,9 @@ export const resources = {
         removeOthers_other: "Remove the {{count}} other copies of {{name}}",
         // The differing copies go before any deploy (#98): say what that leaves.
         removeOthersOn:
-          "The copies that differ from the one you chose are deleted from the folders their harnesses use now, then the Library skill is deployed to your selected harnesses. A harness the deploy doesn't reach, or where it fails, is left without this skill. A copy in a folder its harness no longer uses stays.",
+          "The copies that differ from the one you chose are deleted from their harnesses first, then the Library skill is deployed to your selected harnesses. A harness the deploy doesn't reach, or where it fails, is left without this skill.",
         removeOthersOnLibraryOnly:
-          "The copies that differ from the one you chose are deleted from the folders their harnesses use now. Auto-deploy is off, so those harnesses are left without this skill until you deploy it. A copy in a folder its harness no longer uses stays.",
+          "The copies that differ from the one you chose are deleted from their harnesses. Auto-deploy is off, so those harnesses are left without this skill until you deploy it.",
         removeOthersOff: "Unchecked, the copies that differ stay where they are.",
         lastFailure: "Last import failed: {{reason}}",
         invalidReason: "Can't be imported: {{reason}}",
@@ -1756,10 +1744,6 @@ export const resources = {
           replace_one: "Replace {{harnesses}}'s copy with the managed skill",
           replace_other: "Replace the copies in {{harnesses}} with the managed skill",
           replaceLinks: "Each copy is replaced by a link to your managed skill.",
-          // Every copy is in a folder its harness no longer uses.
-          replaceFormer: "Deploy the managed skill to {{harnesses}}",
-          replaceFormerHint: "It is deployed to the folder each harness uses now; the copies found stay where they are.",
-          replaceAlso: "It is also deployed to {{harnesses}}, in the folder used now; a copy found in a former folder stays.",
           replaceAsks_one: "The copy that differs is asked about before it's replaced.",
           replaceAsks_other: "The {{count}} copies that differ are asked about before they're replaced.",
         },
@@ -1780,11 +1764,6 @@ export const resources = {
           import: "Import",
           replace_one: "Replace {{count}} skill's copies",
           replace_other: "Replace {{count}} skills' copies",
-          // Every copy is in a folder its harness no longer uses: none is replaced.
-          deploy_one: "Deploy {{count}} managed skill",
-          deploy_other: "Deploy {{count}} managed skills",
-          replaceAndDeploy_one: "Replace and deploy {{count}} skill",
-          replaceAndDeploy_other: "Replace and deploy {{count}} skills",
           nothing: "Select a skill to import, or choose Replace for a name you already manage.",
           nothingImportable: "Nothing here can be imported yet: fix the SKILL.md in its folder, then review again.",
         },
@@ -1792,7 +1771,6 @@ export const resources = {
           status: {
             imported: "Imported",
             replaced: "Replaced",
-            deployed: "Deployed",
             kept: "Kept",
             skipped: "Skipped",
             failed: "Failed",
@@ -1805,7 +1783,6 @@ export const resources = {
           toReview: "Folder left to review in {{harnesses}}",
           notDeployed: "Not deployed to {{harness}}: {{reason}}",
           removed: "Copies removed from {{harnesses}}",
-          staysFormer: "Your original for {{harness}} stays at {{path}}",
           leftInPlace: "Copies left in place in {{harnesses}}",
           keptDifferent: "Your different copy kept in {{harnesses}}",
           removeFailed: "Couldn't remove the copy in {{harness}}: {{reason}}",

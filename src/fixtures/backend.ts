@@ -83,7 +83,6 @@ import type {
 import type { CommandName, Commands } from "../lib/tauri";
 import {
   HOME,
-  type ForeignDir,
   basename,
   expandHome,
   fingerprint,
@@ -447,9 +446,7 @@ export function createFixtureBackend(
     return mode;
   };
 
-  const foreignRoot = (f: ForeignDir) => (f.formerDir === undefined ? globalRoot(f.tool) : `${HOME}/${f.formerDir}`);
-  const foreignPath = (f: ForeignDir) => `${foreignRoot(f)}/${f.name}`;
-  const foreignAt = (path: string) => state.foreign.findIndex((f) => foreignPath(f) === path);
+  const foreignAt = (path: string) => state.foreign.findIndex((f) => `${globalRoot(f.tool)}/${f.name}` === path);
 
   /**
    * Rust `ownership::check` for one global row, at its recorded path, now:
@@ -575,8 +572,6 @@ export function createFixtureBackend(
     policy: FixtureBatchPolicy,
     onProgress: ProgressSink<SyncProgressDto> | null,
     plan: FirstSyncPlan | null = null,
-    /** Rust `global_sync::Spare`: places an import leaves as they are, never written or asked about. */
-    spared: ReadonlySet<string> = new Set(),
   ): Promise<BatchTargetOutcome[]> => {
     const outcomes: BatchTargetOutcome[] = [];
     const notInstalled = (s: BatchSyncSkillDto, tool: string, folder: string): BatchTargetOutcome => ({
@@ -641,12 +636,6 @@ export function createFixtureBackend(
             folder_key: key,
             status,
           });
-          if (spared.has(row.path)) {
-            outcomes.push(
-              outcome({ status: "skipped", error: { code: "DESTINATION_KEPT", tool: row.key, path: row.path, known: true } }),
-            );
-            continue;
-          }
           if (folderOff) {
             outcomes.push(outcome({ status: "skipped", error: { code: "TARGET_DISABLED", tool: row.key } }));
             continue;
@@ -1808,13 +1797,8 @@ export function createFixtureBackend(
     for (const tool of TOOL_REGISTRY.filter((t) => scope.includes(t.key))) {
       const root = globalRoot(tool.key);
       const seen = new Set<string>();
-      // Its skills dir, then what sits in a former one of its own.
-      const inFolders = [
-        ...state.foreign.filter((f) => f.formerDir === undefined && globalRoot(f.tool) === root),
-        ...state.foreign.filter((f) => f.formerDir !== undefined && f.tool === tool.key),
-      ];
-      for (const dir of inFolders) {
-        const path = foreignPath(dir);
+      for (const dir of state.foreign.filter((f) => globalRoot(f.tool) === root)) {
+        const path = `${root}/${dir.name}`;
         // One folder per path within this harness's dir.
         if (seen.has(path)) continue;
         seen.add(path);
@@ -1836,7 +1820,6 @@ export function createFixtureBackend(
           tool: tool.key,
           name: dir.name,
           path,
-          former_dir: dir.formerDir !== undefined,
           fingerprint: dir.fingerprint,
           is_link: dir.linkTarget !== null,
           link_target: dir.linkTarget,
@@ -1890,36 +1873,11 @@ export function createFixtureBackend(
   };
 
   /**
-   * Rust `onboarding_import::Kept`: what the reviewed plans showed as staying, and
-   * the fresh plan's own copies in former folders. The fixture has no aliases, so a
-   * path is an entry.
-   */
-  const keptPaths = (plan: OnboardingPlan, selections: readonly OnboardingSelectionDto[]): ReadonlySet<string> =>
-    new Set(
-      [
-        ...selections.flatMap((selection) => selection.staying.map((copy) => copy.path)),
-        ...plan.groups.flatMap((group) => group.variants.filter((v) => v.former_dir).map((v) => v.path)),
-      ].filter((path) => foreignAt(path) >= 0),
-    );
-  /** Rust `Kept::left`: each copy of the group that stays, once, under the harness the review named. */
-  const leftOriginals = (selection: OnboardingSelectionDto, group: OnboardingGroup, kept: ReadonlySet<string>): OriginalOutcome[] => {
-    const named = new Map<string, string>();
-    for (const copy of [...selection.staying, ...group.variants])
-      if (kept.has(copy.path) && !named.has(copy.path)) named.set(copy.path, copy.tool);
-    return [...named].map(([path, tool]) => ({ path, tool, status: { status: "left_in_former_dir" } }));
-  };
-
-  /**
    * Replace (Rust `onboarding_import::replace_with_managed_unlocked`): sync
    * the Managed skill to every Tool of the group, same-content policy, no
    * override — a divergent copy answers an askable TARGET_EXISTS row.
    */
-  const replaceGroup = async (
-    selection: OnboardingSelectionDto,
-    group: OnboardingGroup,
-    kept: ReadonlySet<string>,
-    skillId: string,
-  ): Promise<ImportGroupStatus> => {
+  const replaceGroup = async (group: OnboardingGroup, skillId: string): Promise<ImportGroupStatus> => {
     const skill = state.skills.find((s) => s.dto.id === skillId);
     if (!skill) return { status: "failed", error: { code: "NOT_FOUND", kind: "skill", id: skillId } };
     const tools = [...new Set(group.variants.map((v) => v.tool))];
@@ -1928,8 +1886,6 @@ export function createFixtureBackend(
       tools,
       { overwrite: false, overwrite_if_same_content: true },
       null,
-      null,
-      kept,
     );
     return {
       status: "replaced",
@@ -1937,7 +1893,6 @@ export function createFixtureBackend(
       skill_name: skill.dto.name,
       central_path: skill.dto.central_path,
       targets,
-      originals: leftOriginals(selection, group, kept),
     };
   };
 
@@ -1956,7 +1911,6 @@ export function createFixtureBackend(
   const importGroup = async (
     selection: OnboardingSelectionDto,
     group: OnboardingGroup,
-    kept: ReadonlySet<string>,
     policy: ImportPolicyDto,
   ): Promise<ImportGroupStatus> => {
     const failed = (error: CommandError): ImportGroupStatus => ({ status: "failed", error });
@@ -1975,7 +1929,7 @@ export function createFixtureBackend(
     });
     const identical = (v: (typeof group.variants)[number]) => v.fingerprint === skill.contentHash;
     const present = (v: (typeof group.variants)[number]) =>
-      state.foreign.some((f) => foreignPath(f) === v.path);
+      state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path);
     const originals: OriginalOutcome[] = [];
     // Rust `remove_divergent_original`: the operator's "remove the other
     // copies" runs first, so a target Tool then gets the link at that path.
@@ -1984,7 +1938,7 @@ export function createFixtureBackend(
     const settled = new Map<string, OriginalOutcome["status"]>();
     if (selection.remove_divergent) {
       for (const v of group.variants) {
-        if (kept.has(v.path) || v.path === chosen.path || identical(v)) continue;
+        if (v.path === chosen.path || identical(v)) continue;
         let status = settled.get(v.path);
         if (!status) {
           if (!present(v)) continue;
@@ -1992,7 +1946,7 @@ export function createFixtureBackend(
             ? { status: "failed", error: PERMISSION_DENIED(v.path) }
             : { status: "removed" };
           if (status.status === "removed")
-            state.foreign = state.foreign.filter((f) => foreignPath(f) !== v.path);
+            state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
           settled.set(v.path, status);
         }
         originals.push({ path: v.path, tool: v.tool, status });
@@ -2004,10 +1958,9 @@ export function createFixtureBackend(
     if (policy.auto_sync ?? false) {
       const identicalTools: string[] = [];
       for (const v of variants) {
-        if (kept.has(v.path) && !v.former_dir) continue;
         if (identical(v)) {
           if (!identicalTools.includes(v.tool)) identicalTools.push(v.tool);
-        } else if (!kept.has(v.path)) {
+        } else {
           originals.push({ path: v.path, tool: v.tool, status: { status: "kept_divergent" } });
         }
       }
@@ -2018,8 +1971,6 @@ export function createFixtureBackend(
         [...requested, ...forced],
         { overwrite: false, overwrite_if_same_content: true },
         null,
-        null,
-        kept,
       );
       // Rust: a divergent sibling sitting where a target lands is that
       // target's `TARGET_EXISTS` row — the askable one (D12). Reported once,
@@ -2029,19 +1980,19 @@ export function createFixtureBackend(
           o.status.status === "failed" && o.status.error.code === "TARGET_EXISTS" ? [o.status.error.path] : [],
         ),
       );
-      const uncollided = originals.filter((o) => !collided.has(o.path));
-      originals.splice(0, originals.length, ...uncollided);
+      const kept = originals.filter((o) => !collided.has(o.path));
+      originals.splice(0, originals.length, ...kept);
     } else if (!policy.remove_originals) {
       // Rust `leave_original`: nothing touched; every original still present
       // is reported per Tool.
-      for (const v of variants.filter((v) => !kept.has(v.path))) {
-        if (!state.foreign.some((f) => foreignPath(f) === v.path)) continue;
+      for (const v of variants) {
+        if (!state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path)) continue;
         originals.push({ path: v.path, tool: v.tool, status: { status: identical(v) ? "left_in_place" : "kept_divergent" } });
       }
     } else {
       // Rust `settle_original`, per variant in plan order.
-      for (const v of variants.filter((v) => !kept.has(v.path))) {
-        const gone = !state.foreign.some((f) => foreignPath(f) === v.path);
+      for (const v of variants) {
+        const gone = !state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path);
         if (gone) {
           originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
         } else if (!identical(v)) {
@@ -2049,12 +2000,11 @@ export function createFixtureBackend(
         } else if (state.unwritableTools.includes(v.tool)) {
           originals.push({ path: v.path, tool: v.tool, status: { status: "failed", error: PERMISSION_DENIED(v.path) } });
         } else {
-          state.foreign = state.foreign.filter((f) => foreignPath(f) !== v.path);
+          state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
           originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
         }
       }
     }
-    originals.push(...leftOriginals(selection, group, kept));
     // Finalised, then an original could not be settled: `import_failed`.
     const failedOriginal = originals.find((o) => o.status.status === "failed");
     if (failedOriginal && failedOriginal.status.status === "failed") {
@@ -3115,8 +3065,8 @@ export function createFixtureBackend(
           await step(total * 2);
           status =
             admitted.replace !== null
-              ? await replaceGroup(selection, admitted.group, keptPaths(plan, selections), admitted.replace)
-              : await importGroup(selection, admitted.group, keptPaths(plan, selections), policy);
+              ? await replaceGroup(admitted.group, admitted.replace)
+              : await importGroup(selection, admitted.group, policy);
         } else {
           status = admitted.status;
         }
