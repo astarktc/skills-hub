@@ -30,7 +30,9 @@ use crate::core::redeploy::{
     RedeployReport, RedeployRequest, RedeployStatus,
 };
 use crate::core::settings::{placement_settings, test_placement};
-use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope, EnableReport};
+use crate::core::skill_disable::{
+    disable_targets, enable_targets, enable_targets_with, DisableScope, EnableReport,
+};
 use crate::core::skill_store::{
     ProjectRecord, ProjectToolRecord, SkillRecord, SkillStore, SkillTargetRecord,
 };
@@ -374,6 +376,29 @@ fn a_deployment_whose_place_cannot_be_read_still_holds_a_deploy_back() {
     assert!(!f.present(AGENTS));
 }
 
+/// A Retry of an unmoved row that never deployed goes to the folder serving the
+/// harness. The old row, which owns nothing, is a record for the redeploy to settle:
+/// it is counted as one, and only the one copy is ever on disk.
+#[test]
+fn a_retry_of_a_failed_unmoved_row_leaves_a_record_for_the_redeploy() {
+    let f = unmoved(&["pi"], &["pi"]);
+    remove_entry(&f.at(PI));
+    let mut row = f.row("pi");
+    (row.status, row.synced_at) = (SyncStatus::Error, None);
+    f.store.upsert_skill_target(&row).unwrap();
+
+    assert_eq!(
+        told(&f.sync(&["pi"])),
+        [("agents_skills", "synced".to_string())]
+    );
+    let offer = f.preview();
+    assert_eq!((offer.global.moves, offer.global.records), (0, 1));
+    f.run();
+    let settled = f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Synced)]);
+    assert_eq!(f.rows(), settled);
+    assert!(f.present(AGENTS) && !f.present(PI));
+}
+
 /// Nor does a place that cannot be read prove the folder's own Deployment is in it:
 /// with Pi's waiting, that row waits too.
 #[cfg(unix)]
@@ -588,9 +613,451 @@ fn enabling_the_serving_folder_waits_for_the_move_and_keeps_its_row() {
     assert_eq!(f.rows(), moved);
 }
 
+/// A skill's two rows, both off: the one still in Pi's own folder is deployed where
+/// it is, and the serving folder's waits for the move, kept as it was. So at either
+/// grain and under either key: a pair names the folder and what belongs in it.
+#[test]
+fn enabling_both_rows_of_a_harness_deploys_the_unmoved_one() {
+    for scope in [whole_skill(), pair("pi"), pair("agents_skills")] {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        let ids = (f.row("agents_skills").id, f.row("pi").id);
+        match scope {
+            DisableScope::SkillTool { .. } => {
+                f.disable(pair("pi"));
+                f.disable(pair("agents_skills"));
+            }
+            _ => {
+                f.disable(whole_skill());
+            }
+        }
+        assert!(!f.present(AGENTS) && !f.present(PI));
+
+        let report = f.enable(scope.clone());
+
+        assert_eq!(
+            told(&report.global),
+            [
+                ("pi", "synced".to_string()),
+                ("agents_skills", pending_at(&f.at(PI))),
+            ],
+            "{scope:?}"
+        );
+        assert!(f.present(PI) && !f.present(AGENTS), "{scope:?}");
+        let rows = f.at_rows(&[
+            ("agents_skills", AGENTS, SyncStatus::Disabled),
+            ("pi", PI, SyncStatus::Synced),
+        ]);
+        assert_eq!(f.rows(), rows, "{scope:?}");
+        assert_eq!((f.row("agents_skills").id, f.row("pi").id), ids);
+    }
+}
+
+/// The other direction: the harness already has the skill in the folder serving it,
+/// so its own row is not deployed beside it. It is left as it was for the move to
+/// settle (Q24).
+#[test]
+fn enabling_an_unmoved_row_writes_nothing_beside_a_live_serving_folder() {
+    for scope in [whole_skill(), pair("pi"), pair("agents_skills")] {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        let id = f.row("pi").id;
+        f.disable(pair("pi"));
+
+        let report = f.enable(scope.clone());
+
+        assert_eq!(
+            told(&report.global),
+            [("pi", pending_at(&f.at(AGENTS)))],
+            "{scope:?}"
+        );
+        assert!(f.present(AGENTS) && !f.present(PI), "{scope:?}");
+        let rows = f.at_rows(&[
+            ("agents_skills", AGENTS, SyncStatus::Synced),
+            ("pi", PI, SyncStatus::Disabled),
+        ]);
+        assert_eq!(f.rows(), rows, "{scope:?}");
+        assert_eq!(f.row("pi").id, id, "{scope:?}");
+    }
+}
+
+/// Enabling a folder reaches every disabled row that belongs in it, where each is,
+/// so the key it was named by makes no difference; a harness's own key names that
+/// harness, never another one the folder serves.
+#[test]
+fn enabling_a_serving_folder_reaches_the_rows_that_belong_in_it() {
+    for key in ["pi", "agents_skills"] {
+        let f = unmoved(&["pi"], &["pi"]);
+        let id = f.row("pi").id;
+        f.disable(pair("pi"));
+
+        let report = f.enable(pair(key));
+
+        assert_eq!(
+            told(&report.global),
+            [("pi", "synced".to_string())],
+            "{key}"
+        );
+        assert!(f.present(PI) && !f.present(AGENTS), "{key}");
+        assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
+        assert_eq!(f.row("pi").id, id, "{key}");
+    }
+
+    for (key, codex) in [
+        ("agents_skills", SyncStatus::Synced),
+        ("pi", SyncStatus::Disabled),
+    ] {
+        let f = unmoved(&["codex", "pi"], &["codex", "pi"]);
+        f.disable(pair("codex"));
+        f.disable(pair("pi"));
+        f.enable(pair(key));
+        let rows = f.at_rows(&[("codex", CODEX, codex), ("pi", PI, SyncStatus::Synced)]);
+        assert_eq!(f.rows(), rows, "{key}");
+        assert!(!f.present(AGENTS), "{key}");
+    }
+
+    // A harness that is gone names nothing of the folder that would serve it.
+    let f = unmoved(&["agents_skills", "codex", "pi"], &["agents_skills", "pi"]);
+    f.disable(pair("pi"));
+    f.disable(pair("agents_skills"));
+    fs::remove_file(f.at(".pi/installed.marker")).unwrap();
+    f.enable(pair("pi"));
+    assert_eq!(f.row("agents_skills").status, SyncStatus::Disabled);
+    assert!(!f.present(AGENTS) && !f.present(PI));
+}
+
+/// A Disable that did not finish leaves the row `error` with its Deployment there:
+/// Enable settles it, though the harness's other row is the one that is disabled.
+#[test]
+fn enabling_settles_an_unfinished_disable_beside_a_disabled_row() {
+    for (failed, place, off) in [("pi", PI, "agents_skills"), ("agents_skills", AGENTS, "pi")] {
+        for key in ["pi", "agents_skills"] {
+            let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+            f.disable(pair(off));
+            let mut row = f.row(failed);
+            row.status = SyncStatus::Error;
+            f.store.upsert_skill_target(&row).unwrap();
+
+            let report = f.enable(pair(key));
+
+            let told: std::collections::BTreeSet<_> = told(&report.global).into_iter().collect();
+            let expected = [
+                (failed, "synced".to_string()),
+                (off, pending_at(&f.at(place))),
+            ];
+            assert_eq!(told, expected.into(), "{failed} failed, by {key}");
+            assert_eq!(f.row(failed).status, SyncStatus::Synced);
+            assert_eq!(f.row(off).status, SyncStatus::Disabled);
+        }
+    }
+}
+
+/// A folder in the way of the unmoved row is asked about before the serving folder
+/// gets anything: an Overwrite deploys it there, and only a Keep, which gives that
+/// place up, lets the serving folder have the skill.
+#[test]
+fn an_unanswered_question_about_the_unmoved_place_holds_the_serving_folder() {
+    for decision in [OverrideDecision::Overwrite, OverrideDecision::Keep] {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        f.disable(whole_skill());
+        foreign_folder(&f.at(PI));
+
+        let asked = f.enable(whole_skill());
+
+        assert!(
+            matches!(
+                &asked.global[0].status,
+                BatchTargetStatus::Failed {
+                    error: CommandError::TargetExists { .. }
+                }
+            ),
+            "{asked:?}"
+        );
+        assert_eq!(
+            told(&asked.global)[1],
+            ("agents_skills", pending_at(&f.at(PI)))
+        );
+        assert!(!f.present(AGENTS));
+        let off = f.at_rows(&[
+            ("agents_skills", AGENTS, SyncStatus::Disabled),
+            ("pi", PI, SyncStatus::Disabled),
+        ]);
+        assert_eq!(f.rows(), off);
+
+        let answer = BatchOverride {
+            skill_id: "alpha".into(),
+            tool_key: "pi".into(),
+            decision,
+            path: Some(f.at(PI)),
+        };
+        let (central, roots) = (&f.paths.central_dir, &f.paths.roots);
+        let scope = whole_skill();
+        let answered =
+            enable_targets_with(&f.store, central, roots, &scope, &[answer], NOW).unwrap();
+
+        let (expected, pi, agents) = match decision {
+            OverrideDecision::Overwrite => (
+                [
+                    ("pi", "overwritten".to_string()),
+                    ("agents_skills", pending_at(&f.at(PI))),
+                ],
+                SyncStatus::Synced,
+                SyncStatus::Disabled,
+            ),
+            OverrideDecision::Keep => (
+                [
+                    ("pi", "Declined".to_string()),
+                    ("agents_skills", "synced".to_string()),
+                ],
+                SyncStatus::Disabled,
+                SyncStatus::Synced,
+            ),
+        };
+        assert_eq!(told(&answered.global), expected);
+        assert_eq!(
+            (f.row("pi").status, f.row("agents_skills").status),
+            (pi, agents)
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Propagation
 // ---------------------------------------------------------------------------
+
+/// What an Update said of each row: written, left alone as a link that follows, or
+/// waiting for the move with the place it names.
+fn updated(f: &Fixture) -> Vec<(String, String)> {
+    let report = propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap();
+    report
+        .targets
+        .into_iter()
+        .map(|target| {
+            let told = match target.status {
+                PropagationStatus::Synced { .. } => "synced".to_string(),
+                PropagationStatus::Skipped {
+                    reason: PropagationSkip::LinkFollowsSource,
+                } => "follows".to_string(),
+                PropagationStatus::Skipped {
+                    reason: PropagationSkip::RedeployPending { path },
+                } => format!("pending at {path}"),
+                other => format!("{other:?}"),
+            };
+            (target.folder_key, told)
+        })
+        .collect()
+}
+
+/// An Update gives no harness a second place either: not by deploying a serving
+/// folder's row that never was while the unmoved Deployment stands, nor by writing
+/// again the unmoved one somebody removed while the serving folder has the skill. The
+/// row it withholds keeps its state. With both gone, the unmoved one is the one
+/// written, as Enable has it.
+#[cfg(unix)]
+#[test]
+fn propagation_never_gives_a_harness_a_second_place() {
+    let told = |rows: [(&str, String); 2]| rows.map(|(key, said)| (key.to_string(), said));
+    let both = || unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+
+    let f = both();
+    remove_entry(&f.at(AGENTS));
+    let mut row = f.row("agents_skills");
+    (row.status, row.synced_at) = (SyncStatus::Error, None);
+    row.last_error = Some("an earlier first sync failed".into());
+    f.store.upsert_skill_target(&row).unwrap();
+    let pi_first = [
+        ("pi", "follows".to_string()),
+        ("agents_skills", pending_at(&f.at(PI))),
+    ];
+    assert_eq!(updated(&f), told(pi_first));
+    assert!(!f.present(AGENTS));
+    let after = f.row("agents_skills");
+    assert_eq!(
+        (after.status, after.last_error),
+        (row.status, row.last_error)
+    );
+
+    let f = both();
+    remove_entry(&f.at(PI));
+    let agents_has_it = [
+        ("pi", pending_at(&f.at(AGENTS))),
+        ("agents_skills", "follows".to_string()),
+    ];
+    assert_eq!(updated(&f), told(agents_has_it));
+    assert!(!f.present(PI));
+    assert_eq!(f.row("pi").status, SyncStatus::Synced);
+
+    let f = both();
+    remove_entry(&f.at(PI));
+    remove_entry(&f.at(AGENTS));
+    let pi_written = [
+        ("pi", "synced".to_string()),
+        ("agents_skills", pending_at(&f.at(PI))),
+    ];
+    assert_eq!(updated(&f), told(pi_written));
+    assert!(f.present(PI) && !f.present(AGENTS));
+
+    // Asked about the unmoved place first: nothing is deployed beside an open question.
+    let f = both();
+    for (key, place) in [("pi", PI), ("agents_skills", AGENTS)] {
+        remove_entry(&f.at(place));
+        let mut row = f.row(key);
+        (row.status, row.synced_at) = (SyncStatus::Error, None);
+        f.store.upsert_skill_target(&row).unwrap();
+    }
+    foreign_folder(&f.at(PI));
+    let said = updated(&f);
+    assert!(said[0].1.contains("TargetExists"), "{said:?}");
+    assert_eq!(
+        said[1],
+        ("agents_skills".to_string(), pending_at(&f.at(PI)))
+    );
+    assert!(!f.present(AGENTS));
+}
+
+/// What a row can be when an operation finds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum State {
+    NoRow,
+    Live,
+    /// Live as recorded, its artifact removed by hand.
+    Gone,
+    Disabled,
+    /// A first deploy that failed: it owns nothing.
+    NeverDeployed,
+}
+
+/// The rule over every state of a harness's two rows and every operation that writes
+/// one: nothing makes a second place, no row is lost, and a disabled pair is enabled
+/// the same by either key.
+#[test]
+fn no_operation_gives_a_harness_a_second_place_or_loses_a_row() {
+    use State::*;
+    let states = [NoRow, Live, Gone, Disabled, NeverDeployed];
+    let arrange = |pi: State, agents: State| {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        for (key, place, state) in [("pi", PI, pi), ("agents_skills", AGENTS, agents)] {
+            if state != Live {
+                remove_entry(&f.at(place));
+            }
+            let mut row = f.row(key);
+            match state {
+                NoRow => f.store.delete_skill_target("alpha", key).unwrap(),
+                Live | Gone => {}
+                Disabled => (row.status, row.synced_at) = (SyncStatus::Disabled, None),
+                NeverDeployed => (row.status, row.synced_at) = (SyncStatus::Error, None),
+            }
+            if state != NoRow {
+                f.store.upsert_skill_target(&row).unwrap();
+            }
+        }
+        f
+    };
+    type Operation = (&'static str, fn(&Fixture));
+    let operations: [Operation; 6] = [
+        ("deploy pi", |f| drop(f.sync(&["pi"]))),
+        ("deploy agents", |f| drop(f.sync(&["agents_skills"]))),
+        ("update", |f| {
+            drop(propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap())
+        }),
+        ("enable skill", |f| drop(f.enable(whole_skill()))),
+        ("enable pi", |f| drop(f.enable(pair("pi")))),
+        ("enable agents", |f| drop(f.enable(pair("agents_skills")))),
+    ];
+    for pi in states {
+        for agents in states {
+            let both_before = pi == Live && agents == Live;
+            let mut enabled = Vec::new();
+            for (name, operation) in operations {
+                let case = format!("pi {pi:?}, agents {agents:?}, {name}");
+                let f = arrange(pi, agents);
+                let ids = |f: &Fixture| -> Vec<String> {
+                    let rows = f.store.list_skill_targets("alpha").unwrap();
+                    rows.into_iter().map(|row| row.id).collect()
+                };
+                let before = ids(&f);
+
+                operation(&f);
+
+                let after = ids(&f);
+                assert!(
+                    before.iter().all(|id| after.contains(id)),
+                    "{case}: a row lost"
+                );
+                let places = (f.present(PI), f.present(AGENTS));
+                assert!(places != (true, true) || both_before, "{case}: two places");
+                if matches!(name, "enable pi" | "enable agents") && [pi, agents].contains(&Disabled)
+                {
+                    let rows: Vec<_> = f.rows().into_iter().map(|(k, _, s)| (k, s)).collect();
+                    enabled.push((places, rows));
+                }
+            }
+            if let [by_harness, by_folder] = &enabled[..] {
+                assert_eq!(by_harness, by_folder, "pi {pi:?}, agents {agents:?}");
+            }
+        }
+    }
+}
+
+/// A row keyed by the serving folder holds nothing from another place: Codex's, whose
+/// own folder is corrected to `~/.agents/skills` here as ticket 12's next pull request
+/// has it, is still in `~/.codex/skills`, which Pi does not read.
+#[test]
+fn a_row_still_outside_the_serving_folder_does_not_hold_the_other_harness_back() {
+    use crate::core::tool_adapters::{test_overrides, RegistryPath, ToolAdapter};
+    const FORMER: &[RegistryPath] = &[RegistryPath::home(".codex/skills")];
+    let f = fixture(&["codex", "pi"]);
+    f.sync(&["codex", "pi"]);
+    f.disable(pair("pi"));
+    test_overrides::shadow(ToolAdapter {
+        skills_dir: RegistryPath::home(".agents/skills"),
+        former_skills_dirs: FORMER,
+        ..adapter_by_key("codex").unwrap().clone()
+    });
+    f.prefer_shared_folders();
+
+    let report = f.enable(pair("pi"));
+
+    assert_eq!(told(&report.global)[0], ("pi", "synced".to_string()));
+    assert!(f.present(PI) && f.present(CODEX) && !f.present(AGENTS));
+}
+
+/// Nor does an answer: with the skill live in the other folder, an Overwrite of what
+/// took a Deployment's place would make two again. So neither pass asks about it, and
+/// one that was asked before is told the same.
+#[test]
+fn an_overwrite_never_gives_a_harness_a_second_place() {
+    use crate::core::propagation::{resolve_target_collisions, TargetDecision};
+    for (taken, place, other) in [("pi", PI, AGENTS), ("agents_skills", AGENTS, PI)] {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        remove_entry(&f.at(place));
+        foreign_folder(&f.at(place));
+        let waits = pending_at(&f.at(other));
+
+        assert!(updated(&f).contains(&(taken.to_string(), waits.clone())));
+        let decision = TargetDecision {
+            skill_id: "alpha".into(),
+            tool: taken.into(),
+            path: f.at(place).to_string_lossy().into_owned(),
+            decision: OverrideDecision::Overwrite,
+        };
+        let answered = resolve_target_collisions(&f.store, &f.paths, &[decision], NOW).unwrap();
+        assert_eq!(told(&answered), [(taken, waits.clone())]);
+        if taken == "agents_skills" {
+            let answer = BatchOverride {
+                skill_id: "alpha".into(),
+                tool_key: taken.into(),
+                decision: OverrideDecision::Overwrite,
+                path: Some(f.at(place)),
+            };
+            let answered = f.sync_answering(&[taken], vec![answer]);
+            assert_eq!(told(&answered)[0], (taken, waits));
+        }
+        assert_eq!(
+            fs::read_to_string(f.at(place).join("SKILL.md")).unwrap(),
+            "someone else's",
+            "{taken}"
+        );
+    }
+}
 
 /// An Update reaches the row where it is: the folder serves nobody now, but it
 /// is an installed harness's own.

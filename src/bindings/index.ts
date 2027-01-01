@@ -280,9 +280,9 @@ export type AppSettings = {
 	auto_sync_enabled: boolean,
 	/**
 	 *  `None` = never configured (distinct from an empty selection). The
-	 *  selection is stored as Deployment folder keys; this is every harness a
-	 *  selected folder serves (`core::placement`) — folder by folder in the
-	 *  stored order, each folder's harnesses in registry order — so two
+	 *  selection is stored as Deployment folder keys; this is every harness
+	 *  whose own folder is selected, whichever one serves it — folder by folder in
+	 *  the stored order, each folder's harnesses in registry order — so two
 	 *  harnesses sharing one folder are on or off together. Keys the registry
 	 *  no longer knows are pruned on read (round 12 D2).
 	 */
@@ -682,8 +682,8 @@ export type DestinationRefusal =
 export type DisableScope =
 /**
  *  One (skill, folder) pair at global scope: `tool` names a harness (or a
- *  folder key), and the Deployment folder serving it is what turns off —
- *  one folder, one row (`core::placement`).
+ *  folder key), and the Deployment folder its row is in, else the one serving
+ *  it, is what turns off — one folder, one row (`core::placement`).
  */
 { kind: "skill_tool"; skill_id: string; tool: string } |
 /**  One skill, everywhere: global targets and project assignments. */
@@ -895,9 +895,10 @@ targets: BatchTargetOutcome[];
 forced_tools: string[];
 /**
  *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); only
- *  the divergent siblings (kept in place) when auto-sync is on — the
- *  identical ones are the `targets`.
+ *  auto-sync is off (removed, left in place or kept divergent); when
+ *  auto-sync is on, those no target took over: the divergent siblings
+ *  (kept in place), and an identical one in its Tool's own folder while
+ *  another serves that Tool (left in place).
  */
 originals: OriginalOutcome[] } |
 /**
@@ -910,7 +911,15 @@ originals: OriginalOutcome[] } |
  *  The Managed skill's central copy: the source a retry of one of its
  *  `TARGET_EXISTS` rows syncs from.
  */
-central_path: string; targets: BatchTargetOutcome[] } |
+central_path: string; targets: BatchTargetOutcome[];
+/**
+ *  The copies the Replace did not reach: each in its Tool's own folder
+ *  while another folder serves that Tool, which is where the skill was
+ *  deployed. Left in place (`LeftInPlace`, or `KeptDivergent` when it
+ *  differs from the skill); empty while every Tool is served by its own
+ *  folder.
+ */
+originals: OriginalOutcome[] } |
 /**  Not imported by design; nothing of this group was touched. */
 { status: "skipped"; reason: ImportSkipReason } |
 /**  Admission or finalize failed; nothing of this group was touched. */
@@ -1576,13 +1585,14 @@ export type OriginalStatus =
  */
 { status: "removed" } |
 /**
- *  Byte-identical to the central copy and left where it was because the
- *  operator chose not to remove originals (auto-sync off).
+ *  Byte-identical to the central copy and left where it was: the operator
+ *  chose not to remove originals (auto-sync off), or the skill was deployed to
+ *  another folder, the one serving that Tool.
  */
 { status: "left_in_place" } |
 /**
  *  Content differs from the central copy, so it was left in place
- *  (either policy).
+ *  (under either policy, and by a Replace that deploys elsewhere).
  */
 { status: "kept_divergent" } |
 /**
@@ -1852,7 +1862,13 @@ export type PropagationSkip =
  *  skills dir, or the whole skill (see **Disabled** in `CONTEXT.md`).
  *  Nothing but Enable re-materialises it.
  */
-{ reason: "disabled" };
+{ reason: "disabled" } |
+/**
+ *  Writing it would give one harness the skill in two folders: a Deployment
+ *  of it is recorded at `path`, in the other of the two, until the redeploy
+ *  moves it (as `REDEPLOY_PENDING` says of a deploy). The row is unchanged.
+ */
+{ reason: "redeploy_pending"; path: string };
 
 export type PropagationStatus = { status: "synced"; mode_used: SyncMode } | { status: "skipped"; reason: PropagationSkip } |
 /**

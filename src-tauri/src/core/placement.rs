@@ -255,17 +255,22 @@ impl Placement {
         }
     }
 
-    /// The harnesses whose reachable rows belong in `folder` while they are in
-    /// another one: served by it, with an own folder elsewhere. A Deployment
-    /// recorded under one of these keys is one the redeploy moves into `folder`.
-    /// Empty where every harness is served by its own folder.
-    pub fn arrivals(&self, folder: &str) -> Vec<&'static str> {
+    /// The folder the redeploy moves a row keyed `key` into, when that is not the one
+    /// it is in: its harness is served by another. `None` for a row that is where it
+    /// belongs, one nothing installed reaches (the redeploy leaves it as recorded) and
+    /// an unknown key.
+    pub fn moves_to(&self, key: &str) -> Option<&'static str> {
+        let serving = self.folder_of(key)?.key;
+        let moves = row_folder(self.scope, key) != serving && self.row_reachable(key);
+        moves.then_some(serving)
+    }
+
+    /// Whether any harness is served by another folder than its own: without one, no
+    /// row is ever in another folder than it belongs in.
+    pub fn any_harness_moves(&self) -> bool {
         self.harnesses
             .iter()
-            .filter(|harness| harness.folder_key == folder && harness.own_key != folder)
-            .filter(|harness| self.row_reachable(harness.key))
-            .map(|harness| harness.key)
-            .collect()
+            .any(|harness| harness.folder_key != harness.own_key)
     }
 }
 

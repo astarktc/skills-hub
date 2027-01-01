@@ -1,5 +1,6 @@
 import i18next from "i18next";
 import { describe, expect, it } from "vitest";
+import { describeCommandError } from "../commandError";
 import { resources } from "../i18n/resources";
 import type {
   BatchTargetOutcome,
@@ -9,10 +10,12 @@ import type {
   InstallResult,
   InvocationEditReport,
   LibraryMoveReport,
+  OriginalOutcome,
   ProjectSyncOutcome,
   RedeployLeftReason,
   RedeployReport,
   ProjectSyncReport,
+  PropagationOutcome,
   RefreshReport,
   RemovalReport,
   SkillKept,
@@ -425,6 +428,35 @@ describe("refreshOutcome: composite headline, tone precedence, completion policy
       t("propagationFirstDeploy.failedTitle", { name: "alpha", tool: "CLAUDE" }),
       t("errors.propagationFailedTitle", { name: "alpha", tool: "cursor" }),
     ]);
+  });
+
+  it("a target that waits for the redeploy is a warning naming where the Deployment is, never a collision or a Retry", () => {
+    const path = "/home/.pi/alpha";
+    const waiting: PropagationOutcome = {
+      scope: { scope: "global", tool: "agents_skills" },
+      folder_key: "agents_skills",
+      status: { status: "skipped", reason: { reason: "redeploy_pending", path } },
+    };
+    const entry = {
+      title: t("errors.updateWaitsTitle", { name: "git", tool: "agents_skills" }),
+      message: describeCommandError({ code: "REDEPLOY_PENDING", tool: "agents_skills", path }, t),
+      error: { code: "REDEPLOY_PENDING", tool: "agents_skills", path },
+      subject: { skillId: "git", skillName: "git", tool: "agents_skills" },
+    };
+    const success = refreshed();
+    if (success.status.status !== "refreshed") throw new Error("fixture");
+    success.skill_id = success.skill_name = "git";
+    success.status.targets = [waiting];
+    const update = refreshOutcome(refreshReport([success]), ctx);
+    const edit = invocationEditOutcome(
+      { skill_id: "git", skill_name: "git", propagation: { targets: [waiting] } } as InvocationEditReport,
+      ctx,
+    );
+    for (const out of [update, edit]) {
+      expect(out.warnings).toEqual([entry]);
+      expect(out.errors).toEqual([]);
+      expect(out.toast?.tone).toBe("success");
+    }
   });
 
   it("orders skill errors before target errors, skips before conflicts; silent propagation skips", () => {
@@ -1597,6 +1629,7 @@ describe("importOutcome", () => {
         skill_id: "s1",
         skill_name: "git",
         targets: [syncReport[0]],
+        originals: [] as OriginalOutcome[],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 0,
@@ -1613,6 +1646,7 @@ describe("importOutcome", () => {
             status: { status: "failed", error: { code: "TARGET_EXISTS", path: "/copy", modifiedAt: null, sameContent: false, owner: { kind: "foreign" as const } } },
           },
         ],
+        originals: [] as OriginalOutcome[],
       } as ImportGroupStatus,
       errors: 0,
       warnings: 1,
@@ -2478,12 +2512,13 @@ describe("importGroupKind / import headline by settled targets", () => {
     target(tool, { status: "failed", error: { code: "TARGET_EXISTS", path: `/t/${tool}`, modifiedAt: null, sameContent: false, owner: { kind: "foreign" } } });
   const disabled = (tool: string) => target(tool, { status: "skipped", error: { code: "TARGET_DISABLED", tool } });
   const notInstalled = (tool: string) => target(tool, { status: "skipped", error: { code: "TOOL_NOT_INSTALLED", tool } });
-  const replaced = (targets: BatchTargetOutcome[]): ImportGroupStatus => ({
+  const replaced = (targets: BatchTargetOutcome[], originals: OriginalOutcome[] = []): ImportGroupStatus => ({
     status: "replaced",
     skill_id: "tdd",
     skill_name: "tdd",
     central_path: "/central/tdd",
     targets,
+    originals,
   });
   const groups = (count: number, prefix = "s") =>
     Array.from({ length: count }, (_, i) => ({ group_name: `${prefix}${i}`, status: imported({ skill_id: `${prefix}${i}` }) }));
@@ -2499,6 +2534,28 @@ describe("importGroupKind / import headline by settled targets", () => {
     ["nothing replaced and a target failed", [target("cursor", { status: "failed", error: { code: "OTHER", message: "busy" } })], "failed"],
   ] as const)("a Replace: %s", (_name, targets, kind) => {
     expect(importGroupKind(replaced([...targets]))).toBe(kind);
+  });
+
+  it("a Replace that deployed elsewhere and left copies is deployed, not replaced: each copy is named by its path", () => {
+    const status = replaced(
+      [synced("agents_skills")],
+      [
+        { path: "/home/.pi/tdd", tool: "pi", status: { status: "kept_divergent" } },
+        { path: "/home/.codex/tdd", tool: "codex", status: { status: "left_in_place" } },
+      ],
+    );
+    expect(importGroupKind(status)).toBe("deployed");
+    const out = importOutcome({ groups: [{ group_name: "tdd", status }] }, ctx);
+    expect(out.toast?.message).toBe(line(["outcome.done.synced", 1], ["outcome.review.originals", 1]));
+    expect(out.warnings).toEqual([
+      expect.objectContaining({
+        title: t("errors.importKeptDivergentTitle", { name: "tdd", tool: "pi" }),
+        message: t("errors.importNotReplacedMessage", { path: "/home/.pi/tdd" }),
+      }),
+    ]);
+    expect(out.notes).toEqual([t("outcome.originalLeftLine", { name: "tdd", tool: "codex", path: "/home/.codex/tdd" })]);
+    // With nothing deployed, what stayed does not make it one.
+    expect(importGroupKind(replaced([disabled("agents_skills")], status.status === "replaced" ? status.originals : []))).toBe("skipped");
   });
 
   it("the group's own status decides an import, a skip and a failure", () => {

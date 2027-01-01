@@ -1022,6 +1022,11 @@ impl EntryId {
     }
 }
 
+/// Whether `a` and `b` name one present entry (an aliased folder on the way).
+pub(crate) fn same_entry(a: &Path, b: &Path) -> bool {
+    matches!((EntryId::of(a), EntryId::of(b)), (Ok(Some(x)), Ok(Some(y))) if x == y)
+}
+
 #[cfg(unix)]
 fn entry_identity(path: &Path) -> std::io::Result<(EntryId, u64)> {
     use std::os::unix::fs::MetadataExt;

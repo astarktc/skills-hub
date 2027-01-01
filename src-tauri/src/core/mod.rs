@@ -20,6 +20,7 @@ pub mod install_finalize;
 pub mod installer;
 pub mod legacy_reclassification;
 pub mod library_move;
+pub(crate) mod live_places;
 pub mod log_reveal;
 pub mod manifest;
 pub mod mutation_guard;

@@ -133,7 +133,7 @@ use super::placement::{
 use super::project_ops;
 use super::project_sync::{ProjectSkipReason, ProjectSkipped};
 use super::removal_fence::{
-    self, resolves_through, Claim, EntryId, Fence, Place, ProtectedLibrary,
+    self, resolves_through, same_entry, Claim, EntryId, Fence, Place, ProtectedLibrary,
 };
 use super::settings::{self, PlacementSettings};
 use super::shown_copies::{self, ShownCopy};
@@ -2888,11 +2888,6 @@ impl JournaledEntry {
         };
         Ok(Some(Self { id, link }))
     }
-}
-
-/// Whether `a` and `b` name one present entry (an aliased folder on the way).
-fn same_entry(a: &Path, b: &Path) -> bool {
-    matches!((EntryId::of(a), EntryId::of(b)), (Ok(Some(x)), Ok(Some(y))) if x == y)
 }
 
 // ---------------------------------------------------------------------------

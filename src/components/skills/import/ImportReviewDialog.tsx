@@ -641,6 +641,7 @@ function ResultStep({
 const RESULT_ICON = {
   imported: CircleCheck,
   replaced: CircleCheck,
+  deployed: CircleCheck,
   kept: CircleMinus,
   skipped: CircleMinus,
   failed: CircleX,

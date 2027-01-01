@@ -513,6 +513,136 @@ fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() 
     }
 }
 
+/// An alias is not another folder: with `~/.agents/skills` leading to Pi's own, the
+/// deploy lands on the original itself. An identical one is replaced, and not said to
+/// be left; a different one is the deploy's question, asked once.
+#[cfg(unix)]
+#[test]
+fn an_original_the_serving_folder_leads_to_is_the_deploys() {
+    use crate::core::errors::CommandError;
+    use crate::core::global_sync::BatchTargetStatus;
+    for managed in [false, true] {
+        for differs in [false, true] {
+            let f = fixture();
+            let case = format!("managed {managed}, differs {differs}");
+            if managed {
+                manage_alpha(&f, "v1");
+            }
+            crate::core::settings::test_placement::prefer_shared_folders(&f.store);
+            install_tool(&f, "pi");
+            install_tool(&f, "claude_code");
+            let body = if differs { "a fork" } else { "v1" };
+            let original = seed_skill_dir(&f, "pi", "alpha", body);
+            let agents = f.paths.roots.home.join(".agents");
+            fs::create_dir_all(&agents).unwrap();
+            std::os::unix::fs::symlink(original.parent().unwrap(), agents.join("skills")).unwrap();
+            let chosen = match (managed, differs) {
+                (false, true) => seed_skill_dir(&f, "claude_code", "alpha", "v1"),
+                _ => original.clone(),
+            };
+            let picked = if managed {
+                replace("alpha", &chosen)
+            } else {
+                selection("alpha", &chosen)
+            };
+
+            let report = run(
+                &f,
+                &[picked],
+                ImportPolicy {
+                    auto_sync: true,
+                    remove_originals: true,
+                    tools: Some(vec!["pi".to_string()]),
+                    scan_scope: OnboardingScanScope::Selected(vec![
+                        "pi".to_string(),
+                        "claude_code".to_string(),
+                    ]),
+                },
+            );
+
+            let (targets, originals) = match imported(&report, "alpha") {
+                ImportGroupStatus::Imported {
+                    targets, originals, ..
+                }
+                | ImportGroupStatus::Replaced {
+                    targets, originals, ..
+                } => (targets, originals),
+                other => panic!("{case}: {other:?}"),
+            };
+            assert!(originals.is_empty(), "{case}: {originals:?}");
+            let agents = targets.iter().find(|t| t.tool_key == "agents_skills");
+            let status = &agents.expect("deployed for Pi").status;
+            if differs {
+                assert!(
+                    matches!(
+                        status,
+                        BatchTargetStatus::Failed {
+                            error: CommandError::TargetExists { .. }
+                        }
+                    ),
+                    "{case}: {status:?}"
+                );
+                assert!(!original.symlink_metadata().unwrap().is_symlink());
+            } else {
+                assert!(
+                    matches!(status, BatchTargetStatus::Synced { .. }),
+                    "{case}: {status:?}"
+                );
+                assert_links_to_central(&f, &original, "alpha");
+            }
+        }
+    }
+}
+
+/// Replace reaches the folder it deploys to and nothing else. With the shared-folder
+/// preference on that is `~/.agents/skills` for Pi, so the copy in Pi's own folder
+/// stays, whatever it holds, and the report says so.
+#[test]
+fn replace_reports_the_copies_outside_the_folders_it_deploys_to() {
+    for (body, differs) in [("managed", false), ("someone's fork", true)] {
+        let f = fixture();
+        manage_alpha(&f, "managed");
+        crate::core::settings::test_placement::prefer_shared_folders(&f.store);
+        install_tool(&f, "pi");
+        let copy = seed_skill_dir(&f, "pi", "alpha", body);
+        let claude = seed_skill_dir(&f, "claude_code", "alpha", "managed");
+        let bytes = fs::read(copy.join("SKILL.md")).unwrap();
+
+        let report = run(&f, &[replace("alpha", &copy)], policy_off(true));
+
+        let ImportGroupStatus::Replaced {
+            targets, originals, ..
+        } = imported(&report, "alpha")
+        else {
+            panic!("alpha should be replaced: {report:?}");
+        };
+        let synced: Vec<_> = targets
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.status,
+                    crate::core::global_sync::BatchTargetStatus::Synced { .. }
+                )
+            })
+            .map(|t| t.tool_key.as_str())
+            .collect();
+        assert_eq!(synced.len(), 2, "{targets:?}");
+        assert!(synced.contains(&"agents_skills") && synced.contains(&"claude_code"));
+        assert_links_to_central(&f, &claude, "alpha");
+        assert_eq!(originals.len(), 1, "{originals:?}");
+        assert_eq!(
+            (originals[0].path.as_path(), originals[0].tool.as_str()),
+            (copy.as_path(), "pi")
+        );
+        assert_eq!(
+            matches!(originals[0].status, OriginalStatus::KeptDivergent),
+            differs,
+            "{originals:?}"
+        );
+        assert_eq!(fs::read(copy.join("SKILL.md")).unwrap(), bytes);
+    }
+}
+
 #[test]
 fn auto_sync_on_leaves_a_divergent_sibling_in_place_and_reports_it() {
     // pi (real dir) and claude_code (link to it) are identical; cursor holds

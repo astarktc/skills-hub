@@ -144,9 +144,9 @@ pub struct AppSettings {
     pub github_token_set: Option<bool>,
     pub auto_sync_enabled: bool,
     /// `None` = never configured (distinct from an empty selection). The
-    /// selection is stored as Deployment folder keys; this is every harness a
-    /// selected folder serves (`core::placement`) — folder by folder in the
-    /// stored order, each folder's harnesses in registry order — so two
+    /// selection is stored as Deployment folder keys; this is every harness
+    /// whose own folder is selected, whichever one serves it — folder by folder in
+    /// the stored order, each folder's harnesses in registry order — so two
     /// harnesses sharing one folder are on or off together. Keys the registry
     /// no longer knows are pruned on read (round 12 D2).
     pub global_selected_tools: Option<Vec<String>>,

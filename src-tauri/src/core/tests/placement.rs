@@ -150,7 +150,7 @@ fn every_harness_is_served_by_its_own_folder() {
             );
             if scope == ScopeKind::Global {
                 assert!(layout.folder_of(adapter.key()).is_some());
-                assert!(layout.arrivals(adapter.key()).is_empty());
+                assert!(layout.moves_to(adapter.key()).is_none());
             }
         }
     }
@@ -302,8 +302,10 @@ fn the_operators_machine_is_served_by_two_folders_with_the_preference_on() {
     );
     assert_eq!(agents.path, roots.home.join(".agents").join("skills"));
     assert!(layout.folder("pi").is_none(), "its own serves nobody");
-    assert_eq!(layout.arrivals("agents_skills"), ["codex", "pi"]);
-    assert!(layout.arrivals("claude_code").is_empty());
+    for key in ["codex", "pi"] {
+        assert_eq!(layout.moves_to(key), Some("agents_skills"), "{key}");
+    }
+    assert_eq!(layout.moves_to("claude_code"), None);
 }
 
 /// Served **or** owned: a folder that serves nobody is still reached through the
@@ -320,7 +322,8 @@ fn a_folder_is_reached_through_the_harnesses_it_serves_and_those_it_belongs_to()
         assert_eq!(with_pi.folder_reachable(key), reachable, "{key}");
         assert_eq!(with_pi.row_reachable(key), reachable, "{key}");
     }
-    assert_eq!(with_pi.arrivals("agents_skills"), ["pi"]);
+    assert_eq!(with_pi.moves_to("pi"), Some("agents_skills"));
+    assert_eq!(with_pi.moves_to("codex"), None, "nothing reaches its row");
 }
 
 /// Who reads a folder follows from a harness's own dir and read facts, whatever

@@ -409,7 +409,6 @@ fn planned(adapter: &'static ToolAdapter, root: &Path, installed: bool) -> Plann
         detected: crate::core::placement::InstalledSet::from_keys(
             installed.then_some(adapter.key()),
         ),
-        arrivals: Vec::new(),
     }
 }
 

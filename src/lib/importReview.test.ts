@@ -6,6 +6,7 @@ import type {
   OnboardingGroup,
   OnboardingPlan,
   OnboardingVariant,
+  OriginalOutcome,
 } from "../components/skills/types";
 import {
   defaultChoices,
@@ -301,7 +302,7 @@ describe("importResultRows", () => {
           ],
         },
       },
-      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")] } },
+      { group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [synced("cursor")], originals: [] } },
       { group_name: "pdf", status: { status: "skipped", reason: { reason: "name_managed", skill_id: "p" } } },
       { group_name: "mcp", status: { status: "failed", error: { code: "RATE_LIMITED", resetMinutes: 3 } } },
     ],
@@ -335,7 +336,7 @@ describe("importResultRows", () => {
   it("a Replace whose every copy was kept in the ask reads Kept, not Replaced", () => {
     const declined = { ...synced("cursor"), status: { status: "declined" as const } };
     const rows = importResultRows(
-      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined] } }] },
+      { groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets: [declined], originals: [] } }] },
       { t, toolLabelById: labels },
     );
     expect(rows.map((row) => [row.status, row.lines])).toEqual([
@@ -362,8 +363,8 @@ describe("importResultRows", () => {
 });
 
 describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
-  const replaced = (targets: BatchTargetOutcome[]): ImportReport => ({
-    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets } }],
+  const replaced = (targets: BatchTargetOutcome[], originals: OriginalOutcome[] = []): ImportReport => ({
+    groups: [{ group_name: "tdd", status: { status: "replaced", skill_id: "t", skill_name: "tdd", central_path: "/c/tdd", targets, originals } }],
   });
   const skip = (tool: string, code: "TARGET_DISABLED" | "TOOL_NOT_INSTALLED"): BatchTargetOutcome => ({
     ...synced(tool),
@@ -394,6 +395,17 @@ describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
     expect(row.lines).toEqual([
       t("importReview.result.linked", { harnesses: "Cursor" }),
       t("importReview.result.skippedTarget", { harness: "Pi", reason: disabledReason("pi") }),
+    ]);
+  });
+
+  it("a Replace that left a copy where it was says where, and needs a look", () => {
+    const [row] = rows(
+      replaced([synced("cursor")], [{ path: "/home/.pi/tdd", tool: "pi", status: { status: "kept_divergent" } }]),
+    );
+    expect([row.status, row.attention]).toEqual(["deployed", true]);
+    expect(row.lines).toEqual([
+      t("importReview.result.deployed", { harnesses: "Cursor" }),
+      t("importReview.result.leftAt", { harness: "Pi", path: "/home/.pi/tdd" }),
     ]);
   });
 

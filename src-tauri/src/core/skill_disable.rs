@@ -74,9 +74,8 @@ use super::artifact_removal::{self, RemovalPlan, RemovalReport, RemovalScope, Ro
 use super::environment::HostRoots;
 use super::errors::{CommandError, SignalError};
 use super::global_sync::{
-    first_sync_rows_unlocked, sync_skills_to_folder_unlocked, BatchOverride, BatchPolicy,
-    BatchSkill, BatchTargetOutcome, BatchTargetStatus, FirstSyncGrain, FirstSyncRow,
-    GlobalSyncError,
+    first_sync_rows_unlocked, BatchOverride, BatchPolicy, BatchSkill, BatchTargetOutcome,
+    BatchTargetStatus, FirstSyncGrain, FirstSyncRow, GlobalSyncError,
 };
 use super::mutation_guard;
 use super::placement::{self, row_folder, Placement, ScopeKind};
@@ -93,8 +92,8 @@ use super::tool_adapters::{adapter_by_key, skills_dir_in};
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DisableScope {
     /// One (skill, folder) pair at global scope: `tool` names a harness (or a
-    /// folder key), and the Deployment folder serving it is what turns off —
-    /// one folder, one row (`core::placement`).
+    /// folder key), and the Deployment folder its row is in, else the one serving
+    /// it, is what turns off — one folder, one row (`core::placement`).
     SkillTool { skill_id: String, tool: String },
     /// One skill, everywhere: global targets and project assignments.
     Skill { skill_id: String },
@@ -406,10 +405,17 @@ fn enable_unlocked(
 
 /// One pair. A skill disabled at skill grain stays off: only a skill-grain
 /// Enable lifts that, so the pair is reported skipped and nothing changes.
-/// Otherwise every `disabled` row of the folder `tool` names ([`folder_named`])
-/// is taken out of the store and planned for a first sync under its own key
-/// ([`take_disabled`]), as Enable always cleared and re-synced them; a folder
-/// with no disabled row is synced as an ordinary first sync.
+///
+/// Otherwise it reaches the folder `tool` names ([`folder_named`]) and what belongs
+/// in the same one: for a folder, the rows its harnesses still have in their own; for
+/// a harness with such a row, the row of the folder serving it. So the key a folder is
+/// named by makes no difference, and a harness's own key never names another one the
+/// folder serves. In each of those folders every `disabled` row is taken out of the
+/// store and planned for a first sync under its own key ([`take_disabled`]), as Enable
+/// always cleared and re-synced them, and one with none but a failed row (a Disable
+/// that did not finish) is synced as it is. With neither anywhere, the named folder is
+/// synced as an ordinary first sync. Of two rows that would give a harness the skill
+/// twice only one is deployed (`core::live_places`).
 fn enable_pair(
     store: &SkillStore,
     central_dir: &Path,
@@ -436,19 +442,42 @@ fn enable_pair(
             projects: ProjectSyncReport::default(),
         });
     }
-    let taken = take_disabled(store, &skill.id, |row_folder| row_folder == folder)?;
-    let plan = first_sync_plan(&taken);
+    // The serving folder, when `tool` names a harness whose row is still to move.
+    let moves_to = layout.moves_to(tool).filter(|serving| *serving != folder);
+    let reached = |key: &str| {
+        let row_is_in = row_folder(ScopeKind::Global, key);
+        row_is_in == folder
+            || moves_to == Some(row_is_in.as_str())
+            || layout.moves_to(key) == Some(folder.as_str())
+    };
+    // Read before any row is taken out: a failed read must not lose one.
+    let rows = store.list_skill_targets(&skill.id)?;
+    let of_status = |status: SyncStatus| {
+        rows.iter()
+            .filter(move |row| row.status == status)
+            .map(|row| row.tool.as_str())
+            .filter(|key| reached(key))
+    };
+    let turned_off: BTreeSet<String> = of_status(SyncStatus::Disabled)
+        .map(|key| row_folder(ScopeKind::Global, key))
+        .collect();
+    let mut also: Vec<String> = of_status(SyncStatus::Error)
+        .filter(|key| !turned_off.contains(&row_folder(ScopeKind::Global, key)))
+        .map(str::to_string)
+        .collect();
+    let taken = take_disabled(store, &skill.id, reached)?;
+    if taken.is_empty() && also.is_empty() {
+        also.push(folder);
+    }
     Ok(EnableReport {
         global: first_sync_global(
             store,
             central_dir,
             layout,
             skill,
-            FirstSync::Pair {
-                folder: &folder,
-                plan: &plan,
-            },
             &taken,
+            &also,
+            FirstSyncGrain::Pair,
             overrides,
             now,
         ),
@@ -456,7 +485,7 @@ fn enable_pair(
     })
 }
 
-/// Take every `disabled` global row of the skill whose folder `wanted`
+/// Take every `disabled` global row of the skill whose key `wanted`
 /// selects out of the store — a successful Disable removed its artifact, and
 /// the batch records it afresh, as Enable always did — answering the rows as
 /// they were (what [`first_sync_global`] restores when the batch records
@@ -468,8 +497,7 @@ fn take_disabled(
 ) -> Result<Vec<SkillTargetRecord>> {
     let mut taken = Vec::new();
     for row in store.list_skill_targets(skill_id)? {
-        if row.status != SyncStatus::Disabled || !wanted(&row_folder(ScopeKind::Global, &row.tool))
-        {
+        if row.status != SyncStatus::Disabled || !wanted(&row.tool) {
             continue;
         }
         store.delete_skill_target(skill_id, &row.tool)?;
@@ -509,7 +537,6 @@ fn enable_skill(
     store.set_skill_disabled_at(&skill.id, None)?;
 
     let taken = take_disabled(store, &skill.id, |_| true)?;
-    let plan = first_sync_plan(&taken);
     let assignments: Vec<_> = store
         .list_project_skill_assignments_by_skill(&skill.id)?
         .into_iter()
@@ -517,7 +544,7 @@ fn enable_skill(
         .collect();
 
     Ok(EnableReport {
-        global: if plan.is_empty() {
+        global: if taken.is_empty() {
             Vec::new()
         } else {
             first_sync_global(
@@ -525,8 +552,9 @@ fn enable_skill(
                 central_dir,
                 &settings::global_layout(placing, roots),
                 skill,
-                FirstSync::Rows(&plan),
                 &taken,
+                &[],
+                FirstSyncGrain::Skill,
                 overrides,
                 now,
             )
@@ -535,32 +563,21 @@ fn enable_skill(
     })
 }
 
-/// What Enable's global first sync acts on.
-enum FirstSync<'a> {
-    /// The rows [`take_disabled`] took, each under its own key.
-    Rows(&'a [FirstSyncRow]),
-    /// A pair: its taken rows ([`FirstSyncGrain::Pair`]: the folder turns
-    /// back on), or — none were disabled — the folder as an ordinary first
-    /// sync.
-    Pair {
-        folder: &'a str,
-        plan: &'a [FirstSyncRow],
-    },
-}
-
 /// The global sync batch as a first sync: overwrite off, identical content
 /// replaced silently (the same policy as every operator-initiated sync),
 /// plus the operator's per-row answers to an earlier ask for this skill —
 /// each bound to the path its ask showed (`BatchOverride::path`). `taken`
-/// are the rows [`take_disabled`] took out of the store for this sync.
+/// are the rows [`take_disabled`] took out of the store for this sync, each
+/// synced under its own key; `also`, the folders with none to sync as they are.
 #[allow(clippy::too_many_arguments)]
 fn first_sync_global(
     store: &SkillStore,
     central_dir: &Path,
     layout: &Placement,
     skill: &SkillRecord,
-    what: FirstSync<'_>,
     taken: &[SkillTargetRecord],
+    also: &[String],
+    grain: FirstSyncGrain,
     overrides: &[BatchOverride],
     now: i64,
 ) -> Vec<BatchTargetOutcome> {
@@ -578,38 +595,17 @@ fn first_sync_global(
             .cloned()
             .collect(),
     };
-    let outcomes = match what {
-        FirstSync::Rows(plan) if !plan.is_empty() => first_sync_rows_unlocked(
-            layout,
-            store,
-            central_dir,
-            &skills,
-            plan,
-            FirstSyncGrain::Skill,
-            &policy,
-            now,
-        ),
-        FirstSync::Pair { plan, .. } if !plan.is_empty() => first_sync_rows_unlocked(
-            layout,
-            store,
-            central_dir,
-            &skills,
-            plan,
-            FirstSyncGrain::Pair,
-            &policy,
-            now,
-        ),
-        FirstSync::Rows(_) => Vec::new(),
-        FirstSync::Pair { folder, .. } => sync_skills_to_folder_unlocked(
-            layout,
-            store,
-            central_dir,
-            &skills,
-            folder,
-            &policy,
-            now,
-        ),
-    };
+    let outcomes = first_sync_rows_unlocked(
+        layout,
+        store,
+        central_dir,
+        &skills,
+        &first_sync_plan(taken),
+        also,
+        grain,
+        &policy,
+        now,
+    );
     // A folder in the way is asked about, never recorded as a failure (D9);
     // until the operator answers, the row keeps the state it was enabled from:
     // `disabled`, re-recorded as a marker owning nothing at that path (the
@@ -618,9 +614,9 @@ fn first_sync_global(
     // answer (its asked path is no longer the row's destination) or a name
     // that is not one folder name, both refused before anything was touched —
     // is restored exactly as it was taken: still `disabled`, same id, same
-    // path. So is one that waits: a Deployment the redeploy moves into the
-    // folder would have been its second copy. Any other failure is the batch's
-    // own `error` row.
+    // path. So is one that waits: its harness has the skill in the other of its
+    // two folders until the redeploy moves it (`core::live_places`). Any other
+    // failure is the batch's own `error` row.
     for outcome in &outcomes {
         let error = match &outcome.status {
             BatchTargetStatus::Failed { error }
