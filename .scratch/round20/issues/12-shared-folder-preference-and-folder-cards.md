@@ -190,4 +190,13 @@ previews "would move N" and runs as one redeploy action with a report.
   3. **The folder catalog on the wire, the Harnesses pane (C), the fixture, DESIGN.md.** Astra reviews.
   - **Scope reading:** global scope only. Project placement stays on a harness's own folder until ticket 15 ("Finishes
     #109 (project half)").
+- 2027-01-01 (orchestrator): **pull request 1 merged as `8e094883`** (PR #35, head `eed0e7a1`): the serving rule in
+  placement, production unchanged. Record: `.scratch/reviews/round20-t12-serving-rule-review.md`. Astra: round 1
+  fix-then-ship (a bulk Enable sampled installedness once for all skills: reachable in production, fixed, and found
+  in install and import too), round 2 SHIP. CI green on the merged head.
+  - **The plan is now four pull requests.** Inserted before the switch-on: **pull request 2, still with production
+    off**, closes what the reviews found reachable only with the preference on (the record's list, items 1–7 and 11):
+    the two Enable cases, Import's Replace and identical-original rules, Retry, Propagation. Then 3 (the preference
+    switched on, with the registry moves, the selection translation, Q30 and the offer) and 4 (the wire, the Harnesses
+    pane, the fixture).
 
