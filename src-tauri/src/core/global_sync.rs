@@ -11,6 +11,7 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::core::{
+    artifact_removal::is_present,
     content_identity::{self, Source},
     environment::HostRoots,
     errors::{CommandError, SignalError},
@@ -924,7 +925,8 @@ fn is_new(stored: &[SkillTargetRecord], row: &BatchRow) -> bool {
 /// new place here would re-record the row and orphan that artifact. That
 /// move is the redeploy's (`core::redeploy`, ADR-0007 rule 2); the batch
 /// skips the row. A recorded path with nothing there orphans nothing: the
-/// row is written at its place now, as before.
+/// row is written at its place now, as before. Only "not found" is nothing
+/// ([`is_present`]): a path that cannot be read may hold the artifact.
 fn moved_elsewhere(
     stored: &[SkillTargetRecord],
     target: &PlannedToolTarget,
@@ -936,7 +938,7 @@ fn moved_elsewhere(
         .iter()
         .find(|stored| stored.tool == row.key && stored.owns_artifact())
         .map(|stored| PathBuf::from(&stored.target_path))
-        .filter(|recorded| *recorded != destination && recorded.symlink_metadata().is_ok())
+        .filter(|recorded| *recorded != destination && is_present(recorded))
 }
 
 /// What the stored row keyed `row.key` recorded **at the skill's place in

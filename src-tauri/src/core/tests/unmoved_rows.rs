@@ -376,6 +376,37 @@ fn a_deployment_whose_place_cannot_be_read_still_holds_a_deploy_back() {
     assert!(!f.present(AGENTS));
 }
 
+/// The same of a row a registry correction moved, with the preference off: its old
+/// place cannot be read, so the row is not recorded again at the new one and its
+/// Deployment orphaned.
+#[test]
+fn a_corrected_row_whose_old_place_cannot_be_read_waits() {
+    let f = fixture(&["kilo_code"]);
+    let old = format!("{}\0", f.at(".kilocode/skills/alpha").display());
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "kilo".into(),
+            skill_id: "alpha".into(),
+            tool: "kilo_code".into(),
+            target_path: old.clone(),
+            mode: SyncMode::Symlink,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: None,
+        })
+        .unwrap();
+
+    let outcomes = f.sync(&["kilo_code"]);
+
+    assert_eq!(
+        told(&outcomes),
+        [("kilo_code", pending_at(Path::new(&old)))]
+    );
+    assert_eq!(f.row("kilo_code").target_path, old);
+    assert!(!f.present(".kilo/skills/alpha"));
+}
+
 /// A Retry of an unmoved row that never deployed goes to the folder serving the
 /// harness. The old row, which owns nothing, is a record for the redeploy to settle:
 /// it is counted as one, and only the one copy is ever on disk.
