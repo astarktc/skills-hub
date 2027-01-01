@@ -227,6 +227,39 @@ export function mergeGlobalRetry(
   return report.map((result) => retried.get(pairKey(result.skill_id, result.tool_key)) ?? result);
 }
 
+/**
+ * An Enable's `report` with its retry settled: the asked rows as any global retry
+ * (`mergeGlobalRetry`), and the rows that waited **behind** one — skipped
+ * `REDEPLOY_PENDING` for the very path an ask of the same skill was about, so that
+ * its answer decides them too. Each takes what the retry of the same scope
+ * (`retry`) says of it. One that now meets a folder of its own is that question,
+ * unanswered: the answer named another path. Every other row stays as it settled.
+ */
+export function mergeEnableRetry(
+  report: readonly BatchTargetOutcome[],
+  asked: readonly OverwriteRow[],
+  retry: readonly BatchTargetOutcome[],
+): BatchTargetOutcome[] {
+  const askedPaths = new Set(
+    asked.filter((row) => row.scope.kind === "global").map((row) => pairKey(row.skillId, row.path)),
+  );
+  const behind = new Set(
+    report
+      .filter(
+        ({ skill_id, status }) =>
+          status.status === "skipped" &&
+          status.error.code === "REDEPLOY_PENDING" &&
+          askedPaths.has(pairKey(skill_id, status.error.path)),
+      )
+      .map((row) => pairKey(row.skill_id, row.tool_key)),
+  );
+  const retried = new Map(retry.map((row) => [pairKey(row.skill_id, row.tool_key), row]));
+  return mergeGlobalRetry(report, asked, retry).map((row) => {
+    const key = pairKey(row.skill_id, row.tool_key);
+    return (behind.has(key) && retried.get(key)) || row;
+  });
+}
+
 /** The install report with its target rows merged the same way. */
 export function mergeInstallRetry(
   report: InstallBatchReport,
@@ -293,10 +326,13 @@ export function mergeProjectRetry(
  * What an answered ask's retries settled, for the asked rows only: global
  * pairs as the sync batch (or Enable) reported them, project assignments as
  * `resolveProjectCollisions` did. `rows` are the asked rows in ask order.
+ * `enabled` is every row an Enable's retry reported, for an Enable's own merge
+ * (`mergeEnableRetry`), which also settles what waited behind an asked row.
  */
 export type CollisionRetry = {
   rows: readonly OverwriteRow[];
   global: readonly BatchTargetOutcome[];
+  enabled?: readonly BatchTargetOutcome[];
   projects: ProjectSyncReport | null;
 };
 
@@ -367,7 +403,10 @@ const rowKeyOf = (skillId: string, scope: PropagationOutcome["scope"]) =>
  * the report only when its retry failed (with the retry's error); a kept one
  * ("Keep existing") leaves it for `declined`; one that synced or was skipped
  * leaves it too — the Propagation folds count only failures, and a project
- * resolution carries no sync mode to report. Rows nobody asked about, and
+ * resolution carries no sync mode to report. The exception is an answer that has to
+ * wait for the redeploy (`REDEPLOY_PENDING`): the folder in the way still stands,
+ * so the row stays as Propagation itself skips it, naming where the Deployment is.
+ * Rows nobody asked about, and
  * asked rows the retry did not answer, are unchanged.
  */
 export function mergePropagationRetry(
@@ -414,6 +453,8 @@ export function mergePropagationRetry(
       // The retry wrote the same row: still a first deploy if the asked one was.
       const firstDeploy = target.status.status === "failed" && target.status.first_deploy;
       out.push({ ...target, status: { status: "failed", error: settled.error, first_deploy: firstDeploy } });
+    } else if (settled.status === "skipped" && "error" in settled && settled.error.code === "REDEPLOY_PENDING") {
+      out.push({ ...target, status: { status: "skipped", reason: { reason: "redeploy_pending", path: settled.error.path } } });
     }
   }
   return { targets: out, declined, overwritten };

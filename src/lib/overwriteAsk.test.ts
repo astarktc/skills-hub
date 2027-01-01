@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type {
   BatchTargetOutcome,
+  CommandError,
   InstallBatchReport,
   ProjectSyncReport,
   PropagationOutcome,
@@ -11,10 +12,12 @@ import {
   globalCollisionRows,
   globalOverrides,
   installTargets,
+  mergeGlobalRetry,
   mergeInstallRetry,
   mergeProjectRetry,
   overwriteRowKey,
   projectCollisionRows,
+  mergeEnableRetry,
   mergePropagationRetry,
   mergeRefreshRetry,
   propagationCollisionRows,
@@ -118,6 +121,56 @@ describe("overwriteAsk", () => {
     expect(merged.candidates[1]).toEqual(report.candidates[1]);
   });
 
+  it("an Enable's retry also settles the rows that waited behind an asked one, and no other", () => {
+    const at = (tool: string) => `/g/${tool}/a`;
+    const row = (tool_key: string, status: BatchTargetOutcome["status"], skill_id = "a"): BatchTargetOutcome => ({
+      skill_id,
+      skill_name: skill_id,
+      tool_key,
+      folder_key: tool_key,
+      status,
+    });
+    const exists = (path: string): BatchTargetOutcome["status"] => ({
+      status: "failed",
+      error: { code: "TARGET_EXISTS", path, modifiedAt: null, sameContent: false, owner: { kind: "foreign" } },
+    });
+    const waits = (tool: string, path: string): BatchTargetOutcome["status"] => ({
+      status: "skipped",
+      error: { code: "REDEPLOY_PENDING", tool, path },
+    });
+    const synced = (tool: string): BatchTargetOutcome["status"] => ({
+      status: "synced",
+      outcome: { mode_used: "symlink", target_path: at(tool), replaced: false },
+    });
+    const report = [
+      row("pi", exists(at("pi"))),
+      row("agents_skills", waits("agents_skills", at("pi"))),
+      // Waits for a Deployment nobody was asked about, and another skill's row.
+      row("cursor", waits("cursor", at("codex"))),
+      row("agents_skills", waits("agents_skills", at("pi")), "b"),
+      row("claude", synced("claude")),
+    ];
+    const asked = globalCollisionRows(report, {});
+    const settled = (agents: BatchTargetOutcome["status"]) => [
+      row("pi", { status: "declined" }),
+      row("agents_skills", agents),
+      row("cursor", synced("cursor")),
+      row("agents_skills", synced("agents_skills"), "b"),
+      row("claude", { status: "declined" }),
+    ];
+    // Deployed once the kept folder gave its place up; or met by a folder of its own,
+    // which that answer says nothing of: it stays a question nobody answered.
+    for (const agents of [synced("agents_skills"), exists(at("agents_skills"))]) {
+      expect(mergeEnableRetry(report, asked, settled(agents))).toEqual([
+        row("pi", { status: "declined" }),
+        row("agents_skills", agents),
+        ...report.slice(2),
+      ]);
+      // Any other batch's retry speaks for the asked pairs alone.
+      expect(mergeGlobalRetry(report, asked, settled(agents))).toEqual([row("pi", { status: "declined" }), ...report.slice(1)]);
+    }
+  });
+
   it("a project retry replaces its assignments' rows only", () => {
     const item = (tool: string, status: ProjectSyncReport["items"][number]["status"]) => ({
       assignment_id: tool,
@@ -210,6 +263,30 @@ describe("Propagation rows (ticket 09 B2)", () => {
       targets[3],
       targets[4],
     ]);
+  });
+
+  it("an answer that has to wait for the redeploy stays, naming where the Deployment is; any other skip leaves", () => {
+    const rows = propagationCollisionRows(skill, targets, {});
+    const answered = (tool_key: string, error: CommandError): BatchTargetOutcome => ({
+      skill_id: "a",
+      skill_name: "alpha",
+      tool_key,
+      folder_key: tool_key,
+      status: { status: "skipped", error },
+    });
+    const merged = mergePropagationRetry(skill, targets, {
+      rows,
+      global: [
+        answered("claude", { code: "REDEPLOY_PENDING", tool: "claude", path: "/g/agents/a" }),
+        answered("cursor", { code: "TARGET_DISABLED", tool: "cursor" }),
+      ],
+      projects: null,
+    });
+    expect(merged.targets).toEqual([
+      { ...targets[0], status: { status: "skipped", reason: { reason: "redeploy_pending", path: "/g/agents/a" } } },
+      ...targets.slice(2),
+    ]);
+    expect([merged.declined, merged.overwritten]).toEqual([[], []]);
   });
 
   it("an answered Overwrite leaves the report as an overwritten pair, with the path it replaced (#70)", () => {

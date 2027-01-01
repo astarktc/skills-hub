@@ -1176,6 +1176,44 @@ describe("the one overwrite ask across producers (ticket 04)", () => {
     expect(settled.resolved).toBe(false);
   });
 
+  it.each([
+    ["is deployed once Keep gives the asked place up", "synced"],
+    ["meets a folder of its own, which stays unanswered", "failed"],
+  ] as const)("Enable: the row that waited behind the asked one %s", async (_name, settled) => {
+    const scope = { kind: "skill" as const, skill_id: "s1" };
+    const claude = globalRow("s1", "claude", true);
+    const agents = (status: BatchTargetOutcome["status"]): BatchTargetOutcome => ({ ...globalRow("s1", "agents_skills", false), status });
+    const retried = globalRow("s1", "agents_skills", settled === "failed");
+    backend({
+      enableSkillTargets: [
+        {
+          global: [claude, agents({ status: "skipped", error: { code: "REDEPLOY_PENDING", tool: "agents_skills", path: "/g/claude/s1" } })],
+          projects: { items: [], skipped_projects: [] },
+        },
+        { global: [{ ...claude, status: { status: "declined" } }, retried], projects: { items: [], skipped_projects: [] } },
+      ],
+    });
+    const { result } = renderSync();
+    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    let done!: ReturnType<typeof result.current.enableSkillTargets>;
+    act(() => {
+      done = result.current.enableSkillTargets(scope);
+    });
+    await waitFor(() => expect(result.current.overwritePending?.rows).toHaveLength(1));
+    let report!: Awaited<typeof done>;
+    await act(async () => {
+      result.current.overwritePending!.answer({ choices: ["keep"] });
+      report = await done;
+    });
+    // The answer names the asked row and path, and nothing the retry met since.
+    expect(calls("enableSkillTargets").map((call) => call[2])).toEqual([
+      [],
+      [{ skill_id: "s1", tool: "claude", path: "/g/claude/s1", decision: "keep" }],
+    ]);
+    expect(report.global).toEqual([{ ...claude, status: { status: "declined" } }, retried]);
+    expect(result.current.overwritePending).toBeNull();
+  });
+
   it("Enable: global and project collisions are one ask; the retry is the same scope with the decisions", async () => {
     const scope = { kind: "skill", skill_id: "s1" } as const;
     backend({

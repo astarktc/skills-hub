@@ -18,6 +18,7 @@ import {
   globalCollisionRows,
   mergeGlobalRetry,
   mergeProjectRetry,
+  mergeEnableRetry,
   mergePropagationRetry,
   mergeRefreshRetry,
   overwriteRowKey,
@@ -203,7 +204,7 @@ function settlePart(part: CollisionPart, retry: CollisionRetry | null): SettledP
       return {
         ...part,
         report: {
-          global: mergeGlobalRetry(part.report.global, retry.rows, retry.global),
+          global: mergeEnableRetry(part.report.global, retry.rows, [...retry.global, ...(retry.enabled ?? [])]),
           projects: projects(part.report.projects),
         },
         ...none,
@@ -608,19 +609,23 @@ export function useSyncOrchestration({
           })),
         );
       }
+      const enabled: BatchTargetOutcome[] = [];
       for (const entry of byScope.values()) {
-        global.push(...(await invokeTauri("enableSkillTargets", entry.scope, entry.overrides)).global);
+        enabled.push(...(await invokeTauri("enableSkillTargets", entry.scope, entry.overrides)).global);
       }
+      global.push(...enabled);
       if (atRows.length > 0) global.push(...(await invokeTauri("resolveTargetCollisions", atRows)));
       const projects = await resolveAssignments(rows, answer);
       // Only the asked pairs' rows: a retry reporting other pairs does not
-      // speak for the operator's action.
+      // speak for the operator's action — but for an Enable, whose retry is the
+      // same scope again (`enabled`, `mergeEnableRetry`).
       const askedPairs = new Set(
         rows.filter((row) => row.scope.kind === "global").map((row) => `${row.skillId}\n${row.toolKey}`),
       );
       return {
         rows,
         global: global.filter((row) => askedPairs.has(`${row.skill_id}\n${row.tool_key}`)),
+        enabled,
         projects,
       };
     },
