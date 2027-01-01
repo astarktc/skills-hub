@@ -1894,8 +1894,6 @@ export function createFixtureBackend(
       skill_name: skill.dto.name,
       central_path: skill.dto.central_path,
       targets,
-      // Every harness is served by its own folder here: no copy is out of reach.
-      originals: [],
     };
   };
 

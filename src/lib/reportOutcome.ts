@@ -587,11 +587,9 @@ function projectSyncCounts(report: ProjectSyncReport) {
  * deployed; `failed` when none was and a target failed; `kept` when the
  * operator answered Keep for every collision (and nothing was deployed);
  * otherwise `skipped` — every target skipped (disabled, not installed), no
- * target at all, or a collision nobody answered. A Replace that deployed the
- * skill but left a copy it was asked to replace (its `originals`: that harness is
- * served by another folder) is `deployed`, never `replaced`.
+ * target at all, or a collision nobody answered.
  */
-export type ImportGroupKind = "imported" | "replaced" | "deployed" | "kept" | "skipped" | "failed";
+export type ImportGroupKind = "imported" | "replaced" | "kept" | "skipped" | "failed";
 
 /** A target row that failed outright (a collision is not one; an unwritable harness is). */
 export const isImportTargetFailure = (row: BatchTargetOutcome) =>
@@ -601,8 +599,7 @@ export const isImportTargetFailure = (row: BatchTargetOutcome) =>
 export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
   if (status.status !== "replaced") return status.status;
   const rows = status.targets;
-  if (rows.some((row) => row.status.status === "synced" || row.status.status === "overwritten"))
-    return status.originals.length > 0 ? "deployed" : "replaced";
+  if (rows.some((row) => row.status.status === "synced" || row.status.status === "overwritten")) return "replaced";
   if (rows.some(isImportTargetFailure)) return "failed";
   const declined = rows.some((row) => row.status.status === "declined");
   const unanswered = rows.some(
@@ -612,7 +609,7 @@ export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
 }
 
 function importCounts(report: ImportReport) {
-  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, deployed: 0, kept: 0, skipped: 0, failed: 0 };
+  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, kept: 0, skipped: 0, failed: 0 };
   for (const group of report.groups) counts[importGroupKind(group.status)]++;
   return counts;
 }
@@ -1392,7 +1389,7 @@ export function enableOutcome(
 
 /**
  * Import's headline counts groups, each by what it settled as
- * (`importGroupKind`): imported · replaced · deployed · kept · failed · skipped — the
+ * (`importGroupKind`): imported · replaced · kept · failed · skipped — the
  * group counts reconcile to the sent selections. Target-level kinds are
  * additional dimensions, never summed as groups: deployments failed (a target
  * sync or an original's cleanup under a group that imported or replaced) ·
@@ -1441,11 +1438,12 @@ export function importOutcome(
     const kind = importGroupKind(group.status);
     // Target-level counts belong to a group that went ahead; a Replace that
     // replaced nothing is counted once, as its own kind.
-    const wentAhead = kind === "imported" || kind === "replaced" || kind === "deployed";
+    const wentAhead = kind === "imported" || kind === "replaced";
     const skill: EntrySubject = { skillId: group.status.skill_id, skillName: group.status.skill_name };
     const forcedTools =
       group.status.status === "imported" ? group.status.forced_tools : [];
-    const { originals } = group.status;
+    const originals =
+      group.status.status === "imported" ? group.status.originals : [];
     for (const tool of forcedTools)
       forcedLines.push(
         t("status.importSourceToolForced", { name, tool: label(ctx, tool) }),
@@ -1507,16 +1505,11 @@ export function importOutcome(
         divergent++;
         out.warnings.push({
           title: t("errors.importKeptDivergentTitle", { name, tool }),
-          message: t(
-            group.status.status === "replaced" ? "errors.importNotReplacedMessage" : "errors.importKeptDivergentMessage",
-            { path: original.path },
-          ),
+          message: t("errors.importKeptDivergentMessage", {
+            path: original.path,
+          }),
           subject: { ...skill, tool: original.tool },
         });
-      } else if (original.status.status === "left_in_place" && group.status.targets.length > 0) {
-        // Deployed, yet left: another folder serves that harness. (Without a
-        // deploy, leaving the originals was the operator's choice: silent.)
-        out.notes.push(t("outcome.originalLeftLine", { name, tool, path: original.path }));
       } else if (original.status.status === "failed") {
         targetsFailed++;
         out.errors.push({
@@ -1547,7 +1540,6 @@ export function importOutcome(
     done: [
       { verb: "imported", count: counts.imported },
       { verb: "replaced", count: counts.replaced },
-      { verb: "synced", count: counts.deployed },
       { verb: "kept", count: counts.kept },
     ],
     counts: {

@@ -895,10 +895,9 @@ targets: BatchTargetOutcome[];
 forced_tools: string[];
 /**
  *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); when
- *  auto-sync is on, those no target took over: the divergent siblings
- *  (kept in place), and an identical one in its Tool's own folder while
- *  another serves that Tool (left in place).
+ *  auto-sync is off (removed, left in place or kept divergent); only
+ *  the divergent siblings (kept in place) when auto-sync is on — the
+ *  identical ones are the `targets`.
  */
 originals: OriginalOutcome[] } |
 /**
@@ -911,15 +910,7 @@ originals: OriginalOutcome[] } |
  *  The Managed skill's central copy: the source a retry of one of its
  *  `TARGET_EXISTS` rows syncs from.
  */
-central_path: string; targets: BatchTargetOutcome[];
-/**
- *  The copies the Replace did not reach: each in its Tool's own folder
- *  while another folder serves that Tool, which is where the skill was
- *  deployed. Left in place (`LeftInPlace`, or `KeptDivergent` when it
- *  differs from the skill); empty while every Tool is served by its own
- *  folder.
- */
-originals: OriginalOutcome[] } |
+central_path: string; targets: BatchTargetOutcome[] } |
 /**  Not imported by design; nothing of this group was touched. */
 { status: "skipped"; reason: ImportSkipReason } |
 /**  Admission or finalize failed; nothing of this group was touched. */
@@ -1585,14 +1576,13 @@ export type OriginalStatus =
  */
 { status: "removed" } |
 /**
- *  Byte-identical to the central copy and left where it was: the operator
- *  chose not to remove originals (auto-sync off), or the skill was deployed to
- *  another folder, the one serving that Tool.
+ *  Byte-identical to the central copy and left where it was because the
+ *  operator chose not to remove originals (auto-sync off).
  */
 { status: "left_in_place" } |
 /**
  *  Content differs from the central copy, so it was left in place
- *  (under either policy, and by a Replace that deploys elsewhere).
+ *  (either policy).
  */
 { status: "kept_divergent" } |
 /**

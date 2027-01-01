@@ -363,9 +363,6 @@ export const resources = {
         importKeptDivergentMessage:
           "The copy at {{path}} differs from the skill that was imported, so it was left in place.\n" +
           "Review it and remove it yourself if you no longer need it.",
-        importNotReplacedMessage:
-          "The skill was deployed to another folder this harness reads, so the different copy at {{path}} was left in place.\n" +
-          "Review it and remove it yourself if you no longer need it.",
         updateWaitsTitle: "{{name}} was not updated in {{tool}}: its deployment has to move first",
         importCleanupFailedTitle:
           "Could not remove the original: {{name}} -> {{tool}}",
@@ -635,7 +632,6 @@ export const resources = {
         declinedLine: "{{name}}: kept your existing {{tool}} folder",
         overwrittenLine: "{{name}}: overwrote the folder at {{path}} ({{tool}})",
         leftInPlaceLine: "Left {{path}} in place: it isn't what Skills Hub put there",
-        originalLeftLine: "{{name}}: left the copy in {{tool}} at {{path}}",
         keptInUseLine: "Kept {{path}}: still used by {{harnesses}}",
         keptDifferentLine_one: "{{name}}: {{count}} different copy kept in {{harnesses}}",
         keptDifferentLine_other: "{{name}}: {{count}} different copies kept in {{harnesses}}",
@@ -1783,7 +1779,6 @@ export const resources = {
           status: {
             imported: "Imported",
             replaced: "Replaced",
-            deployed: "Deployed",
             kept: "Kept",
             skipped: "Skipped",
             failed: "Failed",
@@ -1797,7 +1792,6 @@ export const resources = {
           notDeployed: "Not deployed to {{harness}}: {{reason}}",
           removed: "Copies removed from {{harnesses}}",
           leftInPlace: "Copies left in place in {{harnesses}}",
-          leftAt: "Left your copy in {{harness}} in place: {{path}}",
           keptDifferent: "Your different copy kept in {{harnesses}}",
           removeFailed: "Couldn't remove the copy in {{harness}}: {{reason}}",
           identityUnknown:

@@ -424,8 +424,7 @@ const isCollision = (row: BatchTargetOutcome) =>
 /**
  * The Result step's rows, one per group in the report's order: imported
  * (where it was deployed, and what happened to each original per harness),
- * replaced / deployed / kept / skipped as its settled targets say (`deployed`: a
- * Replace that left a copy where it was, named by its path) — a skipped target is
+ * replaced / kept / skipped as its settled targets say — a skipped target is
  * a neutral line with its reason (disabled, not installed), never folded into
  * a success — or failed (the typed error in words, Retry). A different copy
  * kept in a group the operator chose to keep (`keptByChoice`) needs no
@@ -456,11 +455,11 @@ export function importResultRows(
     const collisions = targets.filter(isCollision).map((row) => row.tool_key);
     const failed = targets.filter(isImportTargetFailure);
     const skipped = targets.filter((row) => row.status.status === "skipped" && !isImportTargetFailure(row));
-    if (kind === "replaced") {
+    if (status.status === "replaced") {
       if (synced.length > 0) lines.push(t("importReview.result.linked", { harnesses: list(synced) }));
     } else if (synced.length > 0) {
       lines.push(t("importReview.result.deployed", { harnesses: list(synced) }));
-    } else if (status.status === "imported" && targets.length === 0) {
+    } else if (targets.length === 0) {
       lines.push(t("importReview.result.libraryOnly"));
     }
     if (declined.length > 0) lines.push(t("importReview.result.declined", { harnesses: list(declined) }));
@@ -479,13 +478,7 @@ export function importResultRows(
       const error = row.status.status === "failed" || row.status.status === "skipped" ? row.status.error : null;
       lines.push(t("importReview.result.notDeployed", { harness: labelOf(labels, row.tool_key), reason: describeCommandError(error, t) ?? "" }));
     }
-    if (status.status === "replaced") {
-      // A copy it was asked to replace, in a folder it does not deploy to.
-      for (const original of status.originals) {
-        attention = true;
-        lines.push(t("importReview.result.leftAt", { harness: labelOf(labels, original.tool), path: original.path }));
-      }
-    } else {
+    if (status.status === "imported") {
       const by = (kindOf: OriginalOutcome["status"]["status"]) =>
         status.originals.filter((original) => original.status.status === kindOf).map((original) => original.tool);
       const removed = by("removed");

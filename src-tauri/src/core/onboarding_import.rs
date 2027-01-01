@@ -55,9 +55,6 @@
 //!   divergent one answers the pair's `TARGET_EXISTS` row — the askable row
 //!   the frontend's one overwrite ask retries with an Overwrite override. A
 //!   plan is never an authorization to force-overwrite.
-//! * **Only where it deploys.** A Tool another folder serves has its copy out of the
-//!   deploy's reach, in its own folder: nothing replaces or removes it, and the
-//!   report names it ([`lands_on`]).
 //!
 //! Continue-and-report: a group that fails admission or finalize is a
 //! per-group `Failed` outcome and the rest of the batch proceeds; per-target
@@ -81,7 +78,7 @@ use super::onboarding::{
     ProjectDeployments,
 };
 use super::placement::{deployment_path, row_folder, Placement, ScopeKind};
-use super::removal_fence::{same_entry, Claim, Fence, ProtectedLibrary};
+use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::settings;
 use super::skill_discovery::require_skill_md;
 use super::skill_store::SkillStore;
@@ -154,12 +151,11 @@ pub enum OriginalStatus {
     /// when the operator chose to remove the group's other copies
     /// (`remove_divergent`).
     Removed,
-    /// Byte-identical to the central copy and left where it was: the operator
-    /// chose not to remove originals (auto-sync off), or the skill was deployed to
-    /// another folder, the one serving that Tool.
+    /// Byte-identical to the central copy and left where it was because the
+    /// operator chose not to remove originals (auto-sync off).
     LeftInPlace,
     /// Content differs from the central copy, so it was left in place
-    /// (under either policy, and by a Replace that deploys elsewhere).
+    /// (either policy).
     KeptDivergent,
     /// The path was refused or could not be removed, or (`IDENTITY_UNKNOWN`)
     /// its content could not be compared so it was retained. Report data.
@@ -190,10 +186,14 @@ pub enum ImportGroupStatus {
         /// policy already named every one of them or auto-sync is off.
         forced_tools: Vec<String>,
         /// Originals settled, per Tool: every variant still present when
-        /// auto-sync is off (removed, left in place or kept divergent); when
-        /// auto-sync is on, those no target took over: the divergent siblings
-        /// (kept in place), and an identical one in its Tool's own folder while
-        /// another serves that Tool (left in place).
+        /// auto-sync is off (removed, left in place or kept divergent); only
+        /// the divergent siblings (kept in place) when auto-sync is on — the
+        /// identical ones are the `targets`.
+        // With auto-sync on it also holds an identical original (`LeftInPlace`)
+        // whose folder is not the one serving its Tool: no target took it over
+        // (`sync_imported_unlocked`). Not in the exported comment above, which the
+        // bindings carry: nothing reachable produces it until the shared-folder
+        // preference can be on.
         originals: Vec<OriginalOutcome>,
     },
     /// A managed-name group the operator chose to replace: the Managed
@@ -206,12 +206,6 @@ pub enum ImportGroupStatus {
         /// `TARGET_EXISTS` rows syncs from.
         central_path: PathBuf,
         targets: Vec<BatchTargetOutcome>,
-        /// The copies the Replace did not reach: each in its Tool's own folder
-        /// while another folder serves that Tool, which is where the skill was
-        /// deployed. Left in place (`LeftInPlace`, or `KeptDivergent` when it
-        /// differs from the skill); empty while every Tool is served by its own
-        /// folder.
-        originals: Vec<OriginalOutcome>,
     },
     /// Not imported by design; nothing of this group was touched.
     Skipped { reason: ImportSkipReason },
@@ -362,9 +356,8 @@ fn admit<'a>(
 /// global sync batch over the group's Tools, same-content policy, no
 /// override. An identical copy is replaced in place; a divergent one is the
 /// pair's `TARGET_EXISTS` row (the frontend's overwrite ask retries it with
-/// an Overwrite override through `sync_skills_to_tools`). A copy the batch does
-/// not write over ([`lands_on`]) stays, and is reported. The caller holds the
-/// mutation guard.
+/// an Overwrite override through `sync_skills_to_tools`). The caller holds
+/// the mutation guard.
 fn replace_with_managed_unlocked(
     paths: &InstallerPaths,
     store: &SkillStore,
@@ -404,13 +397,6 @@ fn replace_with_managed_unlocked(
     };
     let spared =
         spare_project_deployments(paths, &layout, store, &record.id, &record.name, &mut tools);
-    // Judged before the deploy: one it lands on is the deploy's own business.
-    let originals = group
-        .variants
-        .iter()
-        .filter(|variant| !lands_on(&layout, variant, &record.name))
-        .filter_map(|variant| leave_original(store, &record.id, &variant.path, &variant.tool))
-        .collect();
     let skills = [BatchSkill {
         skill_id: record.id.clone(),
         skill_name: record.name.clone(),
@@ -437,7 +423,6 @@ fn replace_with_managed_unlocked(
         skill_name: record.name,
         central_path: PathBuf::from(record.central_path),
         targets,
-        originals,
     }
 }
 
@@ -570,8 +555,8 @@ fn apply_one_unlocked(
 /// and is not "forced".
 ///
 /// An identical original in a folder that does not serve its Tool (the scan
-/// looks in each Tool's own) is not where the batch writes ([`lands_on`]), so
-/// nothing takes it over: it stays, and is reported `LeftInPlace`.
+/// looks in each Tool's own) is not where the batch writes, so nothing takes it
+/// over: it stays, and is reported `LeftInPlace`.
 #[allow(clippy::too_many_arguments)]
 fn sync_imported_unlocked(
     paths: &InstallerPaths,
@@ -609,7 +594,8 @@ fn sync_imported_unlocked(
             if !identical_tools.contains(&variant.tool) {
                 identical_tools.push(variant.tool.clone());
             }
-            if !lands_on(layout, variant, &installed.name) {
+            let own = row_folder(ScopeKind::Global, &variant.tool);
+            if serving(&variant.tool).is_some_and(|folder| folder != own) {
                 originals.push(OriginalOutcome {
                     path: variant.path.clone(),
                     tool: variant.tool.clone(),
@@ -677,25 +663,8 @@ fn sync_imported_unlocked(
             _ => None,
         })
         .collect();
-    let asked_about = |path: &Path| {
-        collided
-            .iter()
-            .any(|asked| *asked == path || same_entry(asked, path))
-    };
-    originals.retain(|original| !asked_about(&original.path));
+    originals.retain(|original| !collided.contains(&original.path.as_path()));
     (targets, forced_tools, originals)
-}
-
-/// Whether deploying `name` for the Tool holding `variant` writes in that Tool's own
-/// folder, where the copy is: it is served by that folder, or by one that is the same
-/// folder physically (an alias), judged by the entry itself. Any other copy is out of
-/// the deploy's reach.
-fn lands_on(layout: &Placement, variant: &OnboardingVariant, name: &str) -> bool {
-    let Some(serving) = layout.folder_of(&variant.tool) else {
-        return true;
-    };
-    serving.key == row_folder(ScopeKind::Global, &variant.tool)
-        || deployment_path(&serving.path, name).is_ok_and(|place| same_entry(&place, &variant.path))
 }
 
 /// Take out of `tools` every harness whose place for `name` holds what a live
