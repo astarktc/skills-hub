@@ -435,6 +435,11 @@ pub enum DestinationRefusal {
     /// change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
     /// said to be in the way. Raised by the redeploy.
     UseUnknown,
+    /// A project's live assignment records the place, or its entry: a folder that
+    /// is a global one as well (the home folder registered as a project). What is
+    /// there is the project's, so Import neither deploys over it nor removes it.
+    /// Raised by Onboarding import.
+    ProjectDeployment,
 }
 
 /// Why Move Library folder refused a destination (the backend classifies;

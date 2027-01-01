@@ -1721,3 +1721,215 @@ fn an_import_renamed_to_a_name_that_is_not_one_folder_name_is_refused() {
     assert!(!f.paths.central_dir.join("../alpha").exists());
     assert!(f.store.list_skills().unwrap().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// What a project assignment records in a global folder (round 20 t11, T2)
+// ---------------------------------------------------------------------------
+
+/// The home folder registered as the project `home`, by `root`, and `skill_id`'s
+/// live assignment there, recorded at `place`.
+fn home_assignment(f: &Fixture, root: &Path, skill_id: &str, tool: &str, place: &Path, copy: bool) {
+    use crate::core::skill_store::{ProjectRecord, ProjectSkillAssignmentRecord};
+    f.store
+        .register_project(&ProjectRecord {
+            id: "home".into(),
+            path: root.to_string_lossy().into_owned(),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+    f.store
+        .add_project_skill_assignment(&ProjectSkillAssignmentRecord {
+            id: "assignment".into(),
+            project_id: "home".into(),
+            skill_id: skill_id.into(),
+            skill_name: place.file_name().unwrap().to_string_lossy().into_owned(),
+            tool: tool.into(),
+            mode: if copy {
+                SyncMode::Copy
+            } else {
+                SyncMode::Symlink
+            },
+            status: crate::core::sync_status::SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: crate::core::content_identity::read(
+                crate::core::content_identity::Source::Directory(place),
+            ),
+            created_at: 1,
+            target_path: Some(place.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+}
+
+/// What the store says of the assignment and of global targets.
+fn recorded(f: &Fixture, skill_id: &str) -> (String, usize) {
+    let rows = f.store.list_project_skill_assignments("home").unwrap();
+    let targets = f.store.list_skill_targets(skill_id).unwrap();
+    (format!("{rows:?}"), targets.len())
+}
+
+/// The home folder is a project, so a harness's project folder there is its
+/// global one: Kilo's and Xum's since their correction, Claude Code's always. What
+/// the assignment deployed is the project's, a copy or a link, reached by the same
+/// path or by another: never an original, and a Replace of the managed name does
+/// not take it.
+#[test]
+fn a_project_deployment_in_a_global_folder_is_no_original() {
+    for (tool, copy, aliased) in [
+        ("kilo_code", true, false),
+        ("mux", true, false),
+        ("claude_code", true, false),
+        ("kilo_code", false, false),
+        #[cfg(unix)]
+        ("kilo_code", true, true),
+    ] {
+        let case = format!("{tool}, a copy {copy}, aliased {aliased}");
+        let f = fixture();
+        let skill_id = manage_alpha(&f, "managed");
+        install_tool(&f, tool);
+        let place = if copy {
+            seed_skill_dir(&f, tool, "alpha", "managed")
+        } else {
+            seed_skill_link(&f, tool, "alpha", &f.paths.central_dir.join("alpha"))
+        };
+        let home = f.paths.roots.home.clone();
+        let root = home.with_file_name("home-by-another-way");
+        #[cfg(unix)]
+        if aliased {
+            std::os::unix::fs::symlink(&home, &root).unwrap();
+        }
+        let root = if aliased { root } else { home.clone() };
+        let at = root.join(place.strip_prefix(&home).unwrap());
+        home_assignment(&f, &root, &skill_id, tool, &at, copy);
+        let before = recorded(&f, &skill_id);
+
+        let report = run(&f, &[replace("alpha", &place)], policy_off(false));
+
+        assert_eq!(place.is_symlink(), !copy, "{case}: as it was deployed");
+        assert!(place.join("SKILL.md").is_file(), "{case}");
+        assert_eq!(recorded(&f, &skill_id), before, "{case}: {report:?}");
+        assert_eq!(before.1, 0, "no global target");
+    }
+}
+
+/// Not listed is not enough: another original can send the deploy to the place the
+/// assignment records. A Replace of a skill renamed since its folder was named, and
+/// an import of a skill of the assigned one's old name, leave it, and say why that
+/// harness was not deployed to.
+#[test]
+fn an_import_never_deploys_over_a_project_deployment() {
+    for replacing in [true, false] {
+        let f = fixture();
+        let skill_id = manage_alpha(&f, "managed");
+        install_tool(&f, "kilo_code");
+        let mut record = f.store.get_skill_by_id(&skill_id).unwrap().unwrap();
+        record.name = "renamed".into();
+        let (place, chosen, policy) = if replacing {
+            // Its Library folder is still `alpha`, which the group is found by.
+            let original = seed_skill_dir(&f, "kilo_code", "alpha", "an original");
+            let place = seed_skill_dir(&f, "kilo_code", "renamed", "managed");
+            fs::copy(
+                f.paths.central_dir.join("alpha/SKILL.md"),
+                place.join("SKILL.md"),
+            )
+            .unwrap();
+            (place, replace("alpha", &original), policy_off(false))
+        } else {
+            let renamed = f.paths.central_dir.join("renamed");
+            fs::rename(f.paths.central_dir.join("alpha"), &renamed).unwrap();
+            record.central_path = renamed.to_string_lossy().into_owned();
+            let original = seed_skill_dir(&f, "claude_code", "alpha", "managed");
+            let mut policy = policy_off(false);
+            policy.auto_sync = true;
+            policy.tools = Some(vec!["kilo_code".into(), "claude_code".into()]);
+            let place = seed_skill_dir(&f, "kilo_code", "alpha", "managed");
+            (place, selection("alpha", &original), policy)
+        };
+        f.store.upsert_skill(&record).unwrap();
+        let home = f.paths.roots.home.clone();
+        home_assignment(&f, &home, &skill_id, "kilo_code", &place, true);
+        let before = recorded(&f, &skill_id).0;
+
+        let report = run(&f, &[chosen], policy);
+
+        let case = format!("replacing {replacing}: {report:?}");
+        assert!(!place.is_symlink(), "{case}");
+        assert!(place.join("SKILL.md").is_file(), "{case}");
+        assert_eq!(recorded(&f, &skill_id).0, before, "{case}");
+        let (ImportGroupStatus::Imported {
+            skill_id, targets, ..
+        }
+        | ImportGroupStatus::Replaced {
+            skill_id, targets, ..
+        }) = imported(&report, "alpha")
+        else {
+            panic!("{case}")
+        };
+        assert!(f
+            .store
+            .get_skill_target(skill_id, "kilo_code")
+            .unwrap()
+            .is_none());
+        let kilo = targets
+            .iter()
+            .find(|target| target.tool_key == "kilo_code")
+            .unwrap_or_else(|| panic!("{case}"));
+        assert!(
+            matches!(
+                &kilo.status,
+                crate::core::global_sync::BatchTargetStatus::Skipped {
+                    error: crate::core::errors::CommandError::DestinationRefused {
+                        reason: crate::core::errors::DestinationRefusal::ProjectDeployment,
+                        ..
+                    }
+                }
+            ),
+            "{case}"
+        );
+        assert_eq!(targets.len(), if replacing { 1 } else { 2 }, "{case}");
+    }
+}
+
+/// An assignment made while the import ran, after its plan was read: what it
+/// records is no longer the import's to remove, as an identical original or as a
+/// copy that differs.
+#[test]
+fn an_import_never_removes_what_was_assigned_since_its_plan() {
+    for differs in [false, true] {
+        let f = fixture();
+        install_tool(&f, "claude_code");
+        install_tool(&f, "kilo_code");
+        let other = manage_alpha(&f, "assigned");
+        let chosen = seed_skill_dir(&f, "claude_code", "beta", "mine");
+        let place = seed_skill_dir(
+            &f,
+            "kilo_code",
+            "beta",
+            if differs { "assigned" } else { "mine" },
+        );
+        let home = f.paths.roots.home.clone();
+        let mut picked = selection("beta", &chosen);
+        picked.remove_divergent = true;
+
+        let report = import_onboarding_selection(
+            &f.paths,
+            &f.store,
+            &[picked],
+            &policy_off(true),
+            5000,
+            |progress| {
+                if progress.phase == ImportPhase::Applying {
+                    home_assignment(&f, &home, &other, "kilo_code", &place, true);
+                }
+            },
+        )
+        .unwrap();
+
+        assert!(
+            place.join("SKILL.md").is_file(),
+            "differs {differs}: {report:?}"
+        );
+        assert!(!chosen.exists(), "its own original goes, as asked");
+    }
+}

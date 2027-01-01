@@ -2375,16 +2375,18 @@ enum Touch {
 /// An entry **is** the source when resolving the recorded source passes through
 /// it ([`resolves_through`]: the folder itself, or a link its path goes by, even
 /// one that leads nowhere now). It **holds** it when the folder there, or the one
-/// a link there leads to, contains it. It **lies in** it when the folder the entry is in does, wherever the entry
-/// itself leads, or when a link there leads into it — except a link to `skill`'s
-/// own Library copy, which is no folder of the operator's even in a source that
+/// a link there leads to, contains it. It **lies in** it when the folder the entry
+/// is in does, wherever the entry itself leads, or when a link there leads into it
+/// — except a link to `skill`'s own Library copy, which is no folder of the operator's even in a source that
 /// holds the Library. Lying in a larger source forbids only [`Touch::New`]: a
 /// Deployment recorded there before the run stays ours.
 ///
 /// Every comparison is physical: aliases and, on a volume that ignores it, case
-/// make no difference. A source that is gone matches only through the folders still
-/// around it (BACKLOG #133). One that cannot be placed is [`Blocking::Unread`],
-/// unless another is known to forbid it.
+/// make no difference, and everything is placed from one observation in which a
+/// failed read is never absence ([`Place::observed`]). A source that is gone
+/// matches only through the folders still around it (BACKLOG #133). One that
+/// cannot be placed, or an entry that cannot, is [`Blocking::Unread`], unless
+/// another source is known to forbid it.
 fn touches_local_source(
     ctx: &Ctx<'_>,
     skill: &SkillRecord,
@@ -2397,15 +2399,26 @@ fn touches_local_source(
     }
     let placed = (|| -> Result<_> {
         let there = JournaledEntry::of(entry)?;
-        let folder = entry.parent().map(Place::of).transpose()?;
+        // Where the entry is, and where a link there leads, matter to a claim
+        // alone.
+        let claiming = touch == Touch::New;
+        let folder = entry
+            .parent()
+            .filter(|_| claiming)
+            .map(Place::observed)
+            .transpose()?;
         let leads_to = match there {
-            None => None,
             Some(there) if there.link => {
-                let to = Place::of(entry)?;
-                let library = Place::of(Path::new(&skill.central_path))?;
-                (touch == Touch::New && !to.same(&library)).then_some(to)
+                if claiming {
+                    let to = Place::observed(entry)?;
+                    let library = Place::observed(Path::new(&skill.central_path))?;
+                    (!to.same(&library)).then_some(to)
+                } else {
+                    None
+                }
             }
-            Some(_) => Some(Place::of(entry)?),
+            Some(_) => Some(Place::observed(entry)?),
+            None => None,
         };
         Ok((there, folder, leads_to))
     })();
@@ -2415,25 +2428,20 @@ fn touches_local_source(
     let mut unread = None;
     for source in sources {
         let forbids = (|| -> Result<bool> {
-            let source = source.placed()?;
+            let place = source.placed()?;
             let is = match there {
-                Some(there) => resolves_through(source.path, there.id)?,
+                Some(there) => resolves_through(&source.path, there.id)?,
                 None => false,
             };
-            let holds = leads_to
-                .as_ref()
-                .is_some_and(|entry| source.place.within(entry));
-            let lies_in = touch == Touch::New
-                && folder
-                    .iter()
-                    .chain(&leads_to)
-                    .any(|at| at.within(&source.place));
+            let holds = leads_to.as_ref().is_some_and(|entry| place.within(entry));
+            let lies_in =
+                touch == Touch::New && folder.iter().chain(&leads_to).any(|at| at.within(&place));
             Ok(is || holds || lies_in)
         })();
         match forbids {
             Ok(false) => {}
-            Ok(true) => return Ok(Some(Blocking::Known(source.0))),
-            Err(_) => unread = unread.or(Some(Blocking::Unread(source.0))),
+            Ok(true) => return Ok(Some(Blocking::Known(source.path))),
+            Err(_) => unread = unread.or(Some(Blocking::Unread(source.path))),
         }
     }
     Ok(unread)
@@ -2450,62 +2458,86 @@ fn refuse_writing_in_a_source(ctx: &Ctx<'_>, planned: &Planned) -> Result<()> {
     }
 }
 
-/// A folder a `local` skill was added from, by its recorded path.
-struct LocalSource(PathBuf);
-
-struct PlacedSource<'a> {
-    path: &'a Path,
-    place: Place,
+/// A folder a `local` skill was added from.
+struct LocalSource {
+    path: PathBuf,
+    /// Whether the record itself says where the folder is. One recorded by a
+    /// relative path does not: read from another folder, it names another one.
+    anchored: bool,
 }
 
 impl LocalSource {
-    /// Where it is now; for one that is gone, where the folders still around it
-    /// are. An error when that cannot be told: a path the OS refuses to follow,
-    /// or one recorded after bytes of it that are no Unicode were replaced
-    /// (`to_string_lossy`), which names no path any more.
-    fn placed(&self) -> Result<PlacedSource<'_>> {
-        use std::io::ErrorKind::{NotADirectory, NotFound};
-        let gone = match self.0.canonicalize() {
-            Ok(_) => false,
-            Err(err) if matches!(err.kind(), NotFound | NotADirectory) => true,
-            Err(err) => return Err(err.into()),
+    /// Every way the folder recorded as `recorded` is read.
+    ///
+    /// Byte for byte, as Update reads it (`skill_update`: the stored text is the
+    /// path it opens, a space at either end part of a name): an absolute path is
+    /// that path, and a relative one leads from `here`, the folder the app runs
+    /// in. `~` leading one is the home folder as well, as everywhere a path is
+    /// typed; Update would open a folder of that name.
+    fn read(recorded: &str, home: &Path, here: Option<&Path>) -> Vec<Self> {
+        let path = Path::new(recorded);
+        if path.is_absolute() {
+            return vec![Self {
+                path: path.to_path_buf(),
+                anchored: true,
+            }];
+        }
+        if recorded.is_empty() {
+            // Names nothing, and opens nothing.
+            return Vec::new();
+        }
+        let from_here = here.map_or_else(|| path.to_path_buf(), |here| here.join(path));
+        let Ok(under_home) = path.strip_prefix("~") else {
+            return vec![Self {
+                path: from_here,
+                anchored: false,
+            }];
         };
+        [home.join(under_home), from_here]
+            .into_iter()
+            .map(|path| Self {
+                path,
+                anchored: true,
+            })
+            .collect()
+    }
+
+    /// Where it is now; for one that is gone, where the folders still around it
+    /// are. An error when that cannot be told: a path the OS cannot follow now, one
+    /// recorded after bytes of it that are no Unicode were replaced
+    /// (`to_string_lossy`), which names no path any more, or a relative one that
+    /// leads nowhere from here, which names a folder somewhere else.
+    fn placed(&self) -> Result<Place> {
+        if !self.path.is_absolute() {
+            anyhow::bail!("{:?} leads from a folder that cannot be read", self.path);
+        }
+        let place = Place::observed(&self.path)?;
         let lossy = self
-            .0
+            .path
             .to_string_lossy()
             .contains(char::REPLACEMENT_CHARACTER);
-        if gone && lossy {
-            anyhow::bail!("{:?} was recorded with bytes lost", self.0);
+        if !place.exists() && (lossy || !self.anchored) {
+            anyhow::bail!("{:?} does not say where the source is", self.path);
         }
-        Ok(PlacedSource {
-            path: &self.0,
-            place: Place::of(&self.0)?,
-        })
+        Ok(place)
     }
 }
 
-/// Every folder a `local` skill (any, not only the moving one) was added from. An
-/// absolute path is used byte for byte, as Update reads it: a space at either end
-/// is part of a name. Only `~` leading a path that is not absolute is expanded.
-/// Any other relative path names no folder: nothing recorded what it was relative
-/// to.
+/// Every folder a `local` skill (any, not only the moving one) was added from, as
+/// [`LocalSource::read`] reads the record: none is left out for how it is spelled.
 fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<LocalSource>> {
-    let placed = |recorded: String| {
-        let path = PathBuf::from(recorded);
-        if path.is_absolute() {
-            return Some(path);
-        }
-        let under_home = path.strip_prefix("~").ok()?;
-        Some(ctx.roots.home.join(under_home))
-    };
+    // Where a relative path leads from is where the OS resolves one for Update's
+    // read: the folder the process runs in, which core neither chooses nor asks the
+    // environment for. Resolved as a path, so that each step from it is a real
+    // folder's.
+    let here = Path::new(".").canonicalize().ok();
     Ok(ctx
         .store
         .list_skills()?
         .into_iter()
         .filter(|skill| skill.source_type == "local")
         .filter_map(|skill| skill.source_ref)
-        .filter_map(placed)
-        .map(LocalSource)
+        .flat_map(|recorded| LocalSource::read(&recorded, &ctx.roots.home, here.as_deref()))
         .collect())
 }
 

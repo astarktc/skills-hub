@@ -812,6 +812,15 @@ struct Lineage {
     ids: Vec<Id>,
 }
 
+/// `path` resolved through every alias.
+fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(failure) = test_seams::resolution_failure(path) {
+        return Err(failure);
+    }
+    path.canonicalize()
+}
+
 impl Lineage {
     /// `path` resolved through every alias, as far as it resolves. A level
     /// that cannot be resolved for any reason (absent, or unreadable) is
@@ -821,7 +830,7 @@ impl Lineage {
         let mut existing = path;
         let mut complete = true;
         loop {
-            if let Ok(resolved) = existing.canonicalize() {
+            if let Ok(resolved) = resolve(existing) {
                 let mut lineage = Self::of_existing(&resolved)?;
                 lineage.complete = complete;
                 return Ok(lineage);
@@ -836,6 +845,29 @@ impl Lineage {
                     })
                 }
             }
+        }
+    }
+
+    /// [`Self::of`] for a decision that an unread level must not pass for an
+    /// absent one: only a level established not to be there gives way to the one
+    /// above it, and any other failure is an error. One resolution decides both
+    /// whether the path exists and where it is.
+    fn observed(path: &Path) -> Result<Self> {
+        let mut existing = path;
+        let mut complete = true;
+        loop {
+            match resolve(existing) {
+                Ok(resolved) => {
+                    let mut lineage = Self::of_existing(&resolved)?;
+                    lineage.complete = complete;
+                    return Ok(lineage);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => complete = false,
+                Err(err) => return Err(err).with_context(|| format!("resolve {existing:?}")),
+            }
+            existing = existing
+                .parent()
+                .with_context(|| format!("nothing above {path:?} exists"))?;
         }
     }
 
@@ -867,6 +899,17 @@ impl Place {
     /// Place `path`, following every link on the way and at its leaf.
     pub(crate) fn of(path: &Path) -> Result<Self> {
         Lineage::of(path).map(Self)
+    }
+
+    /// Place `path` from one observation in which a failed read is never absence
+    /// ([`Lineage::observed`]): an error when where it is cannot be told.
+    pub(crate) fn observed(path: &Path) -> Result<Self> {
+        Lineage::observed(path).map(Self)
+    }
+
+    /// Whether the path was there.
+    pub(crate) fn exists(&self) -> bool {
+        self.0.complete
     }
 
     /// Whether this is `other` or lies inside it (for a path that does not
@@ -1041,6 +1084,32 @@ pub(crate) mod test_seams {
 
     thread_local! {
         static PRETENDED: RefCell<Vec<(PathBuf, Id)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    thread_local! {
+        static UNRESOLVABLE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Undoes one [`fail_resolution`] when dropped.
+    pub(crate) struct ResolutionGuard(PathBuf);
+
+    impl Drop for ResolutionGuard {
+        fn drop(&mut self) {
+            UNRESOLVABLE.with(|cell| cell.borrow_mut().retain(|path| path != &self.0));
+        }
+    }
+
+    /// Resolving `path`, spelled so, fails here as a transient I/O error does:
+    /// not "nothing is there". Whoever asked the OS itself before is not touched.
+    pub(crate) fn fail_resolution(path: &Path) -> ResolutionGuard {
+        UNRESOLVABLE.with(|cell| cell.borrow_mut().push(path.to_path_buf()));
+        ResolutionGuard(path.to_path_buf())
+    }
+
+    pub(super) fn resolution_failure(path: &Path) -> Option<std::io::Error> {
+        UNRESOLVABLE
+            .with(|cell| cell.borrow().iter().any(|failing| failing == path))
+            .then(|| std::io::Error::other("pretended: the path could not be resolved"))
     }
 
     /// Undoes one pretended mount when dropped.

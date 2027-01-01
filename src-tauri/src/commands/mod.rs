@@ -22,7 +22,7 @@ use crate::core::featured_skills::{fetch_featured_skills, FeaturedSkill};
 use crate::core::global_sync::{
     BatchOverride, BatchPolicy, BatchSkill, BatchTargetOutcome, OverrideDecision,
 };
-use crate::core::install_batch::{InstallBatchReport, InstallRequest};
+use crate::core::install_batch::{InstallBatchReport, InstallRequest, InstallSource};
 use crate::core::installer::{
     clone_for_explore_preview, list_git_skills, list_local_skills, GitSkillListing, InstallerPaths,
     LocalSkillCandidate,
@@ -120,6 +120,20 @@ fn installer_paths(
             .app_cache_dir()
             .context("failed to resolve app cache dir")?,
     })
+}
+
+/// A local folder the operator typed, as it is stored from now on: a relative
+/// path leads from where the app runs at this moment, so it is made absolute here
+/// and names the same folder later. Any other spelling is core's to read.
+fn stored_folder(typed: &str) -> String {
+    let path = std::path::Path::new(typed);
+    if typed.is_empty() || path.is_absolute() || path.starts_with("~") {
+        return typed.to_string();
+    }
+    std::path::absolute(path).map_or_else(
+        |_| typed.to_string(),
+        |absolute| absolute.to_string_lossy().into_owned(),
+    )
 }
 
 #[derive(Debug, Serialize, Type)]
@@ -680,7 +694,7 @@ pub async fn install_selection(
     app: tauri::AppHandle,
     store: State<'_, SkillStore>,
     cancel: State<'_, Arc<CancelToken>>,
-    request: InstallRequest,
+    mut request: InstallRequest,
     on_progress: Channel<InstallProgressDto>,
 ) -> Result<InstallBatchReport, CommandError> {
     let store = store.inner().clone();
@@ -688,6 +702,9 @@ pub async fn install_selection(
     tauri::async_runtime::spawn_blocking(move || {
         cancel.reset();
         let paths = installer_paths(&app, &store)?;
+        if let InstallSource::Local { root } = &mut request.source {
+            *root = stored_folder(root);
+        }
         Ok::<_, anyhow::Error>(crate::core::install_batch::install_selection(
             &paths,
             &store,
@@ -1026,6 +1043,12 @@ pub async fn repoint_skill_source(
     tauri::async_runtime::spawn_blocking(move || {
         cancel.reset();
         let paths = installer_paths(&app, &store)?;
+        let target = match target {
+            RepointTarget::Local { path } => RepointTarget::Local {
+                path: stored_folder(path.trim()),
+            },
+            git => git,
+        };
         let report = crate::core::repoint::repoint_skill_source(
             &paths,
             &store,

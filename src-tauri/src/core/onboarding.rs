@@ -7,8 +7,10 @@ use super::environment::HostRoots;
 use serde::Serialize;
 use specta::Type;
 
+use super::artifact_removal::{recorded_artifacts, RowRef};
 use super::content_identity::{self, Source};
 use super::manifest::{find_skill_md, parse_skill_md};
+use super::removal_fence::EntryId;
 use super::skill_discovery::InvalidManifestReason;
 use super::skill_files::is_ignored;
 use super::skill_store::SkillStore;
@@ -97,9 +99,47 @@ impl OnboardingScanScope {
     }
 }
 
+/// Every place a live project assignment records: a project's folder can be a
+/// global one too (the home folder registered as a project), and what is deployed
+/// there is the project's, never an original. By the recorded path, and by the
+/// entry there, each read once: an alias spells it another way.
+#[derive(Debug, Default)]
+pub(crate) struct ProjectDeployments {
+    paths: std::collections::HashSet<PathBuf>,
+    ids: std::collections::HashSet<EntryId>,
+}
+
+impl ProjectDeployments {
+    pub(crate) fn read(store: &SkillStore, roots: &HostRoots) -> Result<Self> {
+        let paths: std::collections::HashSet<PathBuf> = recorded_artifacts(store, roots)?
+            .into_iter()
+            .filter(|artifact| {
+                let mut rows = artifact.rows.iter();
+                rows.any(|row| matches!(row, RowRef::Assignment { .. }))
+            })
+            .map(|artifact| artifact.path)
+            .collect();
+        // One that cannot be read is still known by its path.
+        let ids = paths
+            .iter()
+            .filter_map(|path| EntryId::of(path).ok().flatten())
+            .collect();
+        Ok(Self { paths, ids })
+    }
+
+    /// Whether one of them is at `path`. An entry that cannot be read may be.
+    pub(crate) fn hold(&self, path: &Path) -> bool {
+        self.paths.contains(path)
+            || match EntryId::of(path) {
+                Ok(id) => id.is_some_and(|id| self.ids.contains(&id)),
+                Err(_) => !self.paths.is_empty(),
+            }
+    }
+}
+
 /// Scan the Tools in `scope` under `roots` for unmanaged skills, excluding
-/// anything already living in (or linked into) `central_dir` and every
-/// target the store already manages.
+/// anything already living in (or linked into) `central_dir`, every target the
+/// store already manages and what a project assignment records.
 pub fn build_onboarding_plan(
     roots: &HostRoots,
     central_dir: &Path,
@@ -118,6 +158,7 @@ pub fn build_onboarding_plan(
         scope,
         Some(central_dir),
         Some(&managed_targets),
+        &ProjectDeployments::read(store, roots)?,
         &managed_names,
     )?;
     compare_with_managed(store, &mut plan.groups);
@@ -183,6 +224,7 @@ fn build_onboarding_plan_in_home(
     scope: &OnboardingScanScope,
     exclude_root: Option<&Path>,
     exclude_managed_targets: Option<&std::collections::HashSet<String>>,
+    projects: &ProjectDeployments,
     managed_names: &HashMap<String, String>,
 ) -> Result<OnboardingPlan> {
     // The registry rows (shadow-aware in tests, like every catalog).
@@ -196,7 +238,9 @@ fn build_onboarding_plan_in_home(
             continue;
         }
         scanned += 1;
-        let scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
+        let mut scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
+        scan.skills.retain(|skill| !projects.hold(&skill.path));
+        scan.invalid.retain(|dir| !projects.hold(&dir.entry.path));
         all_detected.extend(filter_detected(
             scan.skills,
             exclude_root,

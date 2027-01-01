@@ -2115,6 +2115,143 @@ fn a_source_that_cannot_be_placed_is_never_taken_for_absent() {
     }
 }
 
+/// A read that fails is not "nothing is there" (T5): the source is there, and so
+/// is the operator's link in it, when placing the source, or the folder the link
+/// is in, fails. Adopted for it, the link would be ours to delete. Nothing is
+/// touched, and the refusal says that it was not checked.
+#[cfg(unix)]
+#[test]
+fn a_failed_read_of_a_source_or_its_folder_is_never_absence() {
+    for unread in ["repo", "skills"] {
+        let f = fixture(&["openclaw"]);
+        let root = project(&f, "p1");
+        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+        let theirs = under(&root, "skills/alpha");
+        link(&f.central, &theirs);
+        // Recorded by another way in, so each read fails on its own.
+        link(&root.join("skills"), &root.join("repo"));
+        set_local_source(&f, &root.join("repo"));
+        let before = rows(&f, "p1");
+        let failing = crate::core::removal_fence::test_seams::fail_resolution(&root.join(unread));
+
+        let report = f.run(&[]);
+
+        assert_eq!(
+            refusal_of(only_move(&report)),
+            Some(DestinationRefusal::UseUnknown),
+            "{unread}: {report:#?}"
+        );
+        drop(failing);
+        assert_eq!(fs::read_link(&theirs).unwrap(), f.central, "{unread}");
+        assert!(present(&old), "{unread}");
+        assert_eq!(rows(&f, "p1"), before, "{unread}: nothing recorded");
+
+        // Read, the source is known to forbid it.
+        assert_eq!(
+            refusal_of(only_move(&f.run(&[]))),
+            Some(DestinationRefusal::LocalSource)
+        );
+    }
+}
+
+/// An absent source still refuses what stands around it: the folder at the new
+/// place is where it was, and would be again.
+#[test]
+fn a_folder_around_a_source_that_is_gone_is_still_the_operator_s() {
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let theirs = under(&root, "skills/alpha");
+    copy_of(&f.central, &theirs);
+    set_local_source(&f, &theirs.join("nested/gone"));
+
+    assert_eq!(
+        refusal_of(only_move(&f.run(&[]))),
+        Some(DestinationRefusal::LocalSource)
+    );
+}
+
+/// `path` as typed from the folder the test process runs in: up to the root,
+/// then down. Temp folders are on another drive on Windows CI, where no relative
+/// path leads to them.
+#[cfg(unix)]
+fn relative_to_here(path: &Path) -> PathBuf {
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let up = here.components().count() - 1;
+    let down = path.canonicalize().unwrap();
+    let mut relative: PathBuf = std::iter::repeat_n("..", up).collect();
+    relative.push(down.strip_prefix("/").unwrap());
+    relative
+}
+
+/// T1: Re-point stores a folder as typed, and Update opens it from where the app
+/// runs. Recorded so, the source is as much the operator's as by its full path:
+/// its folder is not adopted, and taking the skill out of the project leaves it.
+/// A relative path that leads nowhere from here names a folder nobody can place,
+/// so the move is refused as not checked, whatever stands at the new place.
+#[cfg(unix)]
+#[test]
+fn a_source_recorded_by_a_relative_path_is_read_as_update_reads_it() {
+    use crate::core::{installer::InstallerPaths, repoint};
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let theirs = under(&root, "skills/alpha");
+    copy_of(&f.central, &theirs);
+    let typed = relative_to_here(&theirs);
+    repoint::repoint_skill_source(
+        &InstallerPaths {
+            roots: f.roots.clone(),
+            central_dir: f.central_dir(),
+            cache_dir: f.at("cache"),
+        },
+        &f.store,
+        &crate::core::credentials::MemoryStore::new(),
+        "alpha",
+        repoint::RepointTarget::Local {
+            path: typed.to_string_lossy().into_owned(),
+        },
+        None,
+        |_| {},
+    )
+    .unwrap();
+    let skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+    assert_eq!(skill.source_ref.as_deref(), typed.to_str(), "as typed");
+
+    let report = f.run(&[]);
+
+    assert_eq!(
+        refusal_of(only_move(&report)),
+        Some(DestinationRefusal::LocalSource),
+        "{report:#?}"
+    );
+    crate::core::project_sync::unassign_skill_from_project(
+        &f.store,
+        &f.central_dir(),
+        "p1",
+        "alpha",
+    )
+    .unwrap();
+    assert!(!present(&old), "ours");
+    assert!(theirs.join("SKILL.md").is_file(), "the operator's");
+
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let theirs = under(&root, "skills/alpha");
+    copy_of(&f.central, &theirs);
+    set_local_source(&f, Path::new("skills/alpha"));
+
+    let report = f.run(&[]);
+
+    assert_eq!(
+        refusal_of(only_move(&report)),
+        Some(DestinationRefusal::UseUnknown),
+        "{report:#?}"
+    );
+    assert!(present(&old) && theirs.join("SKILL.md").is_file());
+}
+
 /// The declared limit (BACKLOG #133): a source that is not there any more
 /// cannot be told from any other path, so nothing is refused for it. What
 /// exists around its path is still judged as it is.
