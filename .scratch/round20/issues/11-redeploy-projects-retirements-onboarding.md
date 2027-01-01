@@ -30,14 +30,13 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
     existing row by the Q24 rule.
   - A stored unknown key stays tolerated (the existing tolerance tests stay).
   - The README table and the registry tests are updated. Their i18n labels may stay for the readable-name fallback.
-- [ ] **Onboarding (Q10).** The scan includes each harness's former dirs as that harness's, excluding our own links by
-      physical identity. The plan and the import re-derive under the same scope. Import's reader roster for a shared
-      dir comes from placement.
+- **Onboarding (Q10): moved to ticket 22** (operator, 2027-01-01). Import behaves in this ticket as it did before
+  it: former dirs are not scanned.
 - [ ] **Tests:**
   - project moves with `folder_missing`;
   - group re-key of `project_tools`;
   - retired-key re-key and merge, global and project;
-  - an onboarding scan of `~/.codex/skills` finding a foreign skill and ignoring our link;
+  - (the onboarding scan test moved to ticket 22);
   - prior art: `project_sync` `folder_missing` tests and `onboarding_import` tests.
 - BACKLOG #87 left the queue when this ticket opened.
 - [ ] `npm run version:check && npm run check` is green.
@@ -103,4 +102,12 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
     remove or replace a copy it showed as staying; three surfaces that say the opposite of what happens. The list,
     with each named fix, is in the record.
   - The status stays `claimed`. The branch and worktree are kept.
+- 2027-01-01 (orchestrator): **the operator approved a reduced scope and one more targeted re-review**
+  (Quartermaster thread, 2027-01-01, answering "Approve the reduced PR scope and one additional targeted review").
+  The review cap itself is unchanged.
+  - The former-folder Import scan leaves this ticket and PR #34: Import is restored to its behaviour at `cfac7623`.
+    The criterion is ticket 22, which also absorbs BACKLOG #134 (a review snapshot the backend holds).
+  - Still to close here: the two local-source findings (a link at the destination inside a source; a trimmed source
+    path) and the surfaces that say the opposite of what happens, with their siblings.
+  - Then exactly one re-review of the smaller change, and a merge only if it is clear.
 

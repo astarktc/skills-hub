@@ -29,7 +29,8 @@ Harness research behind #92 and #108–#110: `docs/design-inputs/2026-11-05-harn
 
 ## Now — evidence of unfinished work is strong
 
-(Round 20 Wave B is the queue.)
+(Round 20 Wave B is the queue.) #134 (Import's review is not bound to what it showed) was absorbed by
+`round20/issues/22` on 2027-01-01.
 
 - **#50 is the next removal-safety item, before ticket 14** (see Later). #129 closed 2026-12-31 (`4e5b4e53`).
 
@@ -58,12 +59,6 @@ code before scheduling.)
   recorded local sources. Also: a recorded local source that no longer exists cannot be matched by identity, so a
   write can land at exactly its path. Read at `cfac7623`, not run. Source: ticket 11 fix round 1 report;
   `reviews/round20-t11-redeploy-projects-review.md`.
-- **#134 Import's review is not bound to what it showed.** `import_onboarding_selection` re-derives the plan and
-  checks only that the chosen path is still in its group (`onboarding_import.rs` ~:242, ~:304, ~:320 at `cfac7623`);
-  "remove the other copies" and the identical-original rule then act on whatever the group holds at that moment
-  (~:656, ~:665), including a copy that appeared after the review. A backend-held review snapshot (entries with their
-  physical identities, and what removing a folder would take with it) is the fix; ticket 11's reviews list what it
-  must cover. Read, not run. Source: `reviews/round20-t11-redeploy-projects-review.md`.
 - **#135 Two small upgrade and housekeeping gaps found by ticket 11.** (1) Nothing refreshes a project's managed
   ignore block after a redeploy moves its Deployments: the old folder's pattern stays and the new folder shows as
   untracked until the next ignore write (`gitignore.rs` ~:252). (2) By reading, a database at schema version 1–3

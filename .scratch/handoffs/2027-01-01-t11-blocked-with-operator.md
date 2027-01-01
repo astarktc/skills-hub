@@ -21,8 +21,9 @@ Start with `.scratch/BACKLOG.md` (next free number **#136**). The 1.4.0 plan and
 
 ## The exact next step
 
-The operator chooses how ticket 11 continues (the options are in the thread "Overwrite ask audit fixes", 2027-01-01).
-Do not start a fourth review round, and do not start ticket 12, before that answer.
+The operator chose (2027-01-01): the former-folder Import scan leaves ticket 11 and is ticket 22; the remaining
+local-source and presentation findings are fixed in PR #34; then exactly one more re-review, and a merge only if it
+is clear. If that re-review leaves a blocker, stop for the operator again. Ticket 12 starts after ticket 11 merges.
 
 ## Learned
 
