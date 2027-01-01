@@ -6,7 +6,8 @@ Start with `.scratch/BACKLOG.md` (next free number **#136**). The 1.4.0 plan and
 ## Where things stand
 
 - **Merged since 1.3.6, unreleased:** ticket 16, ticket 21 (`99103ffe`), BACKLOG #129's fix (`4e5b4e53`).
-- **Ticket 11 is `claimed`, PR #34 open at `cce7c08d`, not merged.** One full review and two re-reviews are spent
+- **Ticket 11 is `claimed`, PR #34 open at `a6303098`, not merged.** One full review, two re-reviews and one approved
+  extra re-review are spent
   (Astra and Sol each round) and removal-safety blockers are open. The repo rule sends it to the operator. Everything
   is in `reviews/round20-t11-redeploy-projects-review.md`: each round, each open finding with its named fix, and the
   pattern (two rules produced every remaining blocker).
@@ -21,9 +22,10 @@ Start with `.scratch/BACKLOG.md` (next free number **#136**). The 1.4.0 plan and
 
 ## The exact next step
 
-The operator chose (2027-01-01): the former-folder Import scan leaves ticket 11 and is ticket 22; the remaining
-local-source and presentation findings are fixed in PR #34; then exactly one more re-review, and a merge only if it
-is clear. If that re-review leaves a blocker, stop for the operator again. Ticket 12 starts after ticket 11 merges.
+The reduced scope was built and the one extra re-review the operator approved returned BLOCK (T1–T5,
+`reviews/round20-t11-redeploy-projects-review.md` § Round 4). PR #34 is open at `a6303098`, CI green, not merged.
+The operator decides how it continues (the thread "Overwrite ask audit fixes", 2027-01-01 evening). Do not start
+another fix pass or review, and do not start ticket 12, before that answer. Ticket 22 holds the Import scan.
 
 ## Learned
 

@@ -110,4 +110,11 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
   - Still to close here: the two local-source findings (a link at the destination inside a source; a trimmed source
     path) and the surfaces that say the opposite of what happens, with their siblings.
   - Then exactly one re-review of the smaller change, and a merge only if it is clear.
+- 2027-01-01 (orchestrator, evening): **the approved extra re-review returned BLOCK (T1–T5); not merged; with the
+  operator again.** PR #34, head `a6303098`, CI green. The reduced scope is built: Import is byte-identical to the
+  base, the local-source rule is one check, the presentation claims are tied to core facts. Open: a relative local
+  source path is not protected (T1); Import can replace a project Deployment when the home folder is a project (T2);
+  the offer's button does not bound the run to the work shown (T3); a retry's report can say a project both moved and
+  was unchanged (T4); a second resolution of a source path can fail open (T5). Details and named fixes:
+  `.scratch/reviews/round20-t11-redeploy-projects-review.md` § Round 4. Status stays `claimed`.
 
