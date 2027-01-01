@@ -1,6 +1,6 @@
 # 12: Shared-folder preference and the Harnesses pane's folder cards
 
-Status: ready-for-agent
+Status: claimed
 
 **Blocked by:** 10.
 
@@ -175,3 +175,19 @@ previews "would move N" and runs as one redeploy action with a report.
   - **Fixture:** still does not model, at project scope, adopted, in use, use unknown and unfinished, nor the
     refusals `localSource`, `usedByDeployment`, `useUnknown`, `projectDeployment` and the relative-source message
     (with Sol 106).
+- 2027-01-01 (orchestrator): claimed. Verified first: tickets 10, 11, 16 and 21 are done; no other thread, branch or
+  open PR holds this ticket. No release. Built as **three pull requests**, each reviewed on its own (ticket 11 showed
+  that one large removal change does not converge in review):
+  1. **Placement rule, production unchanged.** The serving rule (Q15/Q16) in placement with its table tests;
+     "which folder is this row in" separated from "which folder should serve this harness"; `Default` removed from
+     `PlacementSettings` and the settings loaded once per operation, per scope; every caller handling a row that has
+     not moved yet (Enable, Disable, the batch, the selection, reachability, readers of a folder). Production still
+     builds the settings with the preference off, so nothing a user can reach changes. Opus 5.6 (high); Astra reviews.
+  2. **The preference switched on.** The two typed settings and their previewing commands bound to the preview's
+     fingerprint, the held-back global moves (Codex, Goose, OpenHands, Zencoder into `~/.agents/skills`), the
+     selection translation (Q26), turning the preference off (Q30), the launch offer (Q17). Astra and Sol review
+     (a redeploy and removal lane, Q28).
+  3. **The folder catalog on the wire, the Harnesses pane (C), the fixture, DESIGN.md.** Astra reviews.
+  - **Scope reading:** global scope only. Project placement stays on a harness's own folder until ticket 15 ("Finishes
+    #109 (project half)").
+
