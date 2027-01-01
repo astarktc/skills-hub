@@ -26,8 +26,8 @@ use crate::core::installer::InstallerPaths;
 use crate::core::project_sync::{assign_skill_to_project_tools, ProjectSyncOutcomeStatus};
 use crate::core::propagation::{propagate_unlocked, PropagationSkip, PropagationStatus};
 use crate::core::redeploy::{
-    pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployLeftReason,
-    RedeployPreview, RedeployReport, RedeployRequest, RedeployStatus,
+    pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployPreview,
+    RedeployReport, RedeployRequest, RedeployStatus,
 };
 use crate::core::settings::{placement_settings, test_placement};
 use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope, EnableReport};
@@ -721,6 +721,7 @@ fn the_move_to_the_serving_folder_never_takes_a_local_source() {
 #[cfg(unix)]
 #[test]
 fn the_move_keeps_an_old_link_the_new_place_leads_through() {
+    use crate::core::redeploy::RedeployLeftReason;
     let f = unmoved(&["pi"], &["pi"]);
     let hop = f._dir.path().join("hop");
     std::os::unix::fs::symlink(f.at(".pi/agent/skills"), &hop).unwrap();
