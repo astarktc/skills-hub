@@ -635,10 +635,10 @@ export type DestinationRefusal =
  */
 "cannotReplaceSafely" |
 /**
- *  The folder at the new place is, contains or lies inside the folder a
- *  skill was added from (`resolved`, a `local` skill's source): the
- *  operator's own, so it is neither taken over as a Deployment nor
- *  replaced, whatever it holds. Raised by the redeploy.
+ *  The new place is, holds, leads to or lies in the folder a skill was added
+ *  from (`resolved`, a `local` skill's source): the operator's own, so nothing
+ *  is written there, taken over as a Deployment, or replaced. Raised by the
+ *  redeploy.
  */
 "localSource" |
 /**
@@ -648,9 +648,9 @@ export type DestinationRefusal =
  */
 "usedByDeployment" |
 /**
- *  What is at `resolved` (a recorded Deployment, or the new place itself)
- *  could not be read, so whether writing at the new place would change or
- *  take a Deployment is not known: refused rather than guessed, and never
+ *  What is at `resolved` (a recorded Deployment, a local source, or the new
+ *  place itself) could not be read, so whether writing at the new place would
+ *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
  *  said to be in the way. Raised by the redeploy.
  */
 "useUnknown";
@@ -1933,14 +1933,19 @@ export type RedeployLeftReason =
  */
 "holds_deployment" |
 /**
+ *  It is, or holds, a folder the operator added a skill from, or the link
+ *  that folder was recorded through: theirs, whatever was deployed there.
+ */
+"local_source" |
+/**
  *  Another live row records it (`in_use_by`): it stays as that row's
  *  Deployment, whatever its content — the removal's in-use rule.
  */
 "in_use" |
 /**
- *  A recorded Deployment could not be read, so whether it is this
- *  folder, or lies inside it, is unknown: kept, and no longer journaled.
- *  Nobody is named.
+ *  A recorded Deployment, or a local source, could not be read, so whether it
+ *  is this folder, or lies inside it, is unknown: kept, and no longer
+ *  journaled. Nobody is named.
  */
 "use_unknown";
 

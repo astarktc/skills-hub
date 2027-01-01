@@ -29,9 +29,9 @@
 //! Two entry points, plus the journal finish:
 //!
 //! * [`preview`] — read-only: per scope, what moves, what only changes a record
-//!   and what a Disable holds, and the journal entries a run can settle. Feeds the launch offer, the Harnesses pane's
-//!   "Move N Deployments" line and (tickets 12, 14) every confirmation's
-//!   "would move N".
+//!   and what a Disable holds, and the journal entries a run can settle. Feeds
+//!   the launch offer, the Harnesses pane's line and (tickets 12, 14) every
+//!   confirmation's "would move N".
 //! * [`redeploy`] — the mutation, under `mutation_guard::serialized`, with
 //!   progress and no cancel; [`redeploy_unlocked`] is the seam a composite
 //!   (a setting change that redeploys) calls inside its own guarded section.
@@ -40,6 +40,9 @@
 //!
 //! **Per move, in order (spec Q4):**
 //!
+//! 0. **Never the operator's own.** A place in, at or around a folder a skill was
+//!    added from is refused first (`DESTINATION_REFUSED`, `localSource`), for any
+//!    row and whatever would be done there ([`touches_local_source`]).
 //! 1. **Deploy** at the new place through `sync_engine`'s capability-aware
 //!    path, admitted inside the folder the destination was derived in. A new
 //!    place that would nest with a live Deployment (an aliased folder puts
@@ -113,7 +116,7 @@ use super::artifact_removal::{
     RecordedArtifact, RowRef, Superseded, SupersededAuthority,
 };
 use super::content_identity::{self, Source};
-use super::environment::{expand_home_path_in, HostRoots};
+use super::environment::HostRoots;
 use super::errors::{CommandError, DestinationRefusal, SignalError};
 use super::global_sync::OverrideDecision;
 use super::mutation_guard;
@@ -435,12 +438,15 @@ pub enum RedeployLeftReason {
     /// inside it, or is reached through it (an aliased folder, a link to this
     /// one): removing it would take that Deployment too.
     HoldsDeployment,
+    /// It is, or holds, a folder the operator added a skill from, or the link
+    /// that folder was recorded through: theirs, whatever was deployed there.
+    LocalSource,
     /// Another live row records it (`in_use_by`): it stays as that row's
     /// Deployment, whatever its content — the removal's in-use rule.
     InUse,
-    /// A recorded Deployment could not be read, so whether it is this
-    /// folder, or lies inside it, is unknown: kept, and no longer journaled.
-    /// Nobody is named.
+    /// A recorded Deployment, or a local source, could not be read, so whether it
+    /// is this folder, or lies inside it, is unknown: kept, and no longer
+    /// journaled. Nobody is named.
     UseUnknown,
 }
 
@@ -1369,6 +1375,29 @@ impl Planned {
         (at == self.dest || same_entry(at, &self.dest)) && mode_holds(self.mode, row)
     }
 
+    /// How this move claims its new place: as what it recorded there before (by
+    /// this path, or the same entry under another), or anew. Where something is
+    /// deployed, only a row that deployed it there vouches for it: one that owns
+    /// nothing says nothing of what stands at its path. With nothing deployed
+    /// nothing will be written or adopted, and a record already naming the place
+    /// stays as it is.
+    fn claims(&self) -> Touch {
+        let nothing_deployed = self.live().next().is_none();
+        let recorded = self
+            .rows
+            .iter()
+            .filter(|row| nothing_deployed || self.live().any(|live| live.id == row.id))
+            .any(|row| {
+                let at = Path::new(&row.target_path);
+                at == self.dest || same_entry(at, &self.dest)
+            });
+        if recorded {
+            Touch::Recorded
+        } else {
+            Touch::New
+        }
+    }
+
     /// Whether carrying it out moves a Deployment, or only changes records.
     fn moves_on_disk(&self) -> bool {
         self.live().any(|row| !self.holds(row))
@@ -1464,6 +1493,22 @@ fn execute(
     if planned.blocked {
         moved.status = RedeployStatus::Skipped {
             reason: RedeploySkip::DisableUnfinished,
+        };
+        return Ok(moved);
+    }
+    // The place this move is about to claim for a row, whatever it goes on to do
+    // there (write, adopt, re-record): never one of the operator's sources.
+    if let Some(source) = touches_local_source(ctx, skill, &planned.dest, planned.claims())? {
+        settle_missing_old(
+            ctx,
+            &planned.scope,
+            &live,
+            "the redeploy could not deploy it at its new place",
+        )?;
+        moved.status = RedeployStatus::Failed {
+            error: CommandError::from(
+                source.refusal(&planned.dest, DestinationRefusal::LocalSource),
+            ),
         };
         return Ok(moved);
     }
@@ -1836,9 +1881,11 @@ enum Judged {
 /// staged ([`staged_replace`]). Anything else is the typed `TARGET_EXISTS` for
 /// the ask.
 ///
-/// Two things are never taken, whatever they hold and whatever was answered: a
-/// folder a skill was added from ([`local_source_at`]), neither written into,
-/// adopted nor replaced, and a live Deployment another row records ([`recorded_by_other`]),
+/// Two things are never taken, whatever they hold and whatever was answered: an
+/// entry of a folder a skill was added from ([`touches_local_source`]: the place
+/// was refused before this when it is new; before any write, the first as much as
+/// a staged one, it is asked again as a new entry, which is what a write makes),
+/// and a live Deployment another row records ([`recorded_by_other`]),
 /// not replaced (adopting writes nothing there). Refused before the ask, so no
 /// answer is raised that could not be carried out.
 fn deploy(
@@ -1866,15 +1913,7 @@ fn deploy(
             .flatten()
     };
     let Some(occupant) = JournaledEntry::of(&planned.dest)? else {
-        // Nothing is there, and nothing of ours is recorded there either: a
-        // first write into a source is refused before any folder is made.
-        if let Some(source) = local_source_at(ctx, &planned.dest, false)? {
-            anyhow::bail!(refuse_place(
-                &planned.dest,
-                &source,
-                DestinationRefusal::LocalSource
-            ));
-        }
+        refuse_writing_in_a_source(ctx, planned)?;
         let outcome = planned.scope.sync(
             capability,
             Path::new(&skill.central_path),
@@ -1902,19 +1941,8 @@ fn deploy(
         })
         .collect();
     let judged = judge_occupant(ctx, planned, &at_dest, occupant)?;
-    // A link of ours leads to the Library: it is never the operator's folder.
-    let foreign = matches!(judged, Judged::Foreign);
-    if foreign || !occupant.link {
-        if let Some(source) = local_source_at(ctx, &planned.dest, !foreign && !at_dest.is_empty())?
-        {
-            anyhow::bail!(refuse_place(
-                &planned.dest,
-                &source,
-                DestinationRefusal::LocalSource
-            ));
-        }
-    }
     if !matches!(judged, Judged::Acceptable { .. }) {
+        refuse_writing_in_a_source(ctx, planned)?;
         if let Some(other) = recorded_by_other(ctx, planned, occupant)? {
             anyhow::bail!(other.refusal(&planned.dest, DestinationRefusal::UsedByDeployment));
         }
@@ -2168,13 +2196,7 @@ fn staged_replace(
     )?;
     // 2. Stage the new artifact.
     let discard_stage = || {
-        if let Err(err) = remove_superseded_artifact_unlocked(
-            store,
-            ctx.central_dir,
-            &stage,
-            managed,
-            SupersededAuthority::Answered,
-        ) {
+        if let Err(err) = remove_ours(ctx, skill, &stage, managed, SupersededAuthority::Answered) {
             log::warn!("[redeploy] could not discard {:?}: {err:#}", stage);
         }
     };
@@ -2320,34 +2342,211 @@ fn refuse_place(dest: &Path, resolved: &Path, reason: DestinationRefusal) -> Sig
     }
 }
 
-/// The folder a `local` skill (any) was added from that `dest` physically is
-/// or contains, or lies inside (that only while `recorded` is false: a copy of
-/// ours a row records inside a repository the operator added a skill from is no
-/// source). Taking such a folder over would make the operator's own files the
-/// app's to delete.
-fn local_source_at(ctx: &Ctx<'_>, dest: &Path, recorded: bool) -> Result<Option<PathBuf>> {
-    let at = Place::of(dest)?;
-    for source in local_sources(ctx)? {
-        let place = Place::of(&source)?;
-        if place.within(&at) || (!recorded && at.within(&place)) {
-            return Ok(Some(source));
-        }
-    }
-    Ok(None)
+/// What a redeploy is about to do with an entry, for [`touches_local_source`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Touch {
+    /// Claim it, write it or stage beside it: an entry no row of the move has
+    /// recorded.
+    New,
+    /// Claim again, or remove, what a row recorded before this run.
+    Recorded,
 }
 
-/// Every folder a `local` skill was added from, a recorded `~` expanded. One
-/// recorded relative to nothing known names no folder.
-fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<PathBuf>> {
+/// The local source (any skill's) the entry at `entry` belongs to, or is, when
+/// that forbids `touch`: no entry a redeploy claims, writes, stages or removes
+/// may be, hold, or lie in, a folder the operator added a skill from. The one
+/// check of that rule, asked at one place per kind of action:
+///
+/// - claiming a place for a row, before anything else is done with it: a first
+///   write, an adoption, a replacement, a row re-recorded or collapsed
+///   ([`execute`]);
+/// - writing, at the moment of it, the stage beside an occupant included: always
+///   as [`Touch::New`] ([`refuse_writing_in_a_source`]);
+/// - removing, whatever asks for it ([`remove_ours`]), and asking ahead about
+///   what could then not be removed ([`edited_ahead`]), both through
+///   [`source_keeps`].
+///
+/// An entry **is** the source when resolving the recorded source passes through
+/// it ([`resolves_through`]: the folder itself, or a link its path goes by, even
+/// one that leads nowhere now). It **holds** it when the folder there, or the one
+/// a link there leads to, contains it. It **lies in** it when the folder the entry is in does, wherever the entry
+/// itself leads, or when a link there leads into it — except a link to `skill`'s
+/// own Library copy, which is no folder of the operator's even in a source that
+/// holds the Library. Lying in a larger source forbids only [`Touch::New`]: a
+/// Deployment recorded there before the run stays ours.
+///
+/// Every comparison is physical: aliases and, on a volume that ignores it, case
+/// make no difference. A source that is gone matches only through the folders still
+/// around it (BACKLOG #133). One that cannot be placed is [`Blocking::Unread`],
+/// unless another is known to forbid it.
+fn touches_local_source(
+    ctx: &Ctx<'_>,
+    skill: &SkillRecord,
+    entry: &Path,
+    touch: Touch,
+) -> Result<Option<Blocking>> {
+    let sources = local_sources(ctx)?;
+    if sources.is_empty() {
+        return Ok(None);
+    }
+    let placed = (|| -> Result<_> {
+        let there = JournaledEntry::of(entry)?;
+        let folder = entry.parent().map(Place::of).transpose()?;
+        let leads_to = match there {
+            None => None,
+            Some(there) if there.link => {
+                let to = Place::of(entry)?;
+                let library = Place::of(Path::new(&skill.central_path))?;
+                (touch == Touch::New && !to.same(&library)).then_some(to)
+            }
+            Some(_) => Some(Place::of(entry)?),
+        };
+        Ok((there, folder, leads_to))
+    })();
+    let Ok((there, folder, leads_to)) = placed else {
+        return Ok(Some(Blocking::Unread(entry.to_path_buf())));
+    };
+    let mut unread = None;
+    for source in sources {
+        let forbids = (|| -> Result<bool> {
+            let source = source.placed()?;
+            let is = match there {
+                Some(there) => resolves_through(source.path, there.id)?,
+                None => false,
+            };
+            let holds = leads_to
+                .as_ref()
+                .is_some_and(|entry| source.place.within(entry));
+            let lies_in = touch == Touch::New
+                && folder
+                    .iter()
+                    .chain(&leads_to)
+                    .any(|at| at.within(&source.place));
+            Ok(is || holds || lies_in)
+        })();
+        match forbids {
+            Ok(false) => {}
+            Ok(true) => return Ok(Some(Blocking::Known(source.0))),
+            Err(_) => unread = unread.or(Some(Blocking::Unread(source.0))),
+        }
+    }
+    Ok(unread)
+}
+
+/// Refuse the write `planned` is about to make at its new place, or beside it,
+/// when a local source forbids it ([`touches_local_source`]).
+fn refuse_writing_in_a_source(ctx: &Ctx<'_>, planned: &Planned) -> Result<()> {
+    match touches_local_source(ctx, &planned.skill, &planned.dest, Touch::New)? {
+        Some(source) => Err(source
+            .refusal(&planned.dest, DestinationRefusal::LocalSource)
+            .into()),
+        None => Ok(()),
+    }
+}
+
+/// A folder a `local` skill was added from, by its recorded path.
+struct LocalSource(PathBuf);
+
+struct PlacedSource<'a> {
+    path: &'a Path,
+    place: Place,
+}
+
+impl LocalSource {
+    /// Where it is now; for one that is gone, where the folders still around it
+    /// are. An error when that cannot be told: a path the OS refuses to follow,
+    /// or one recorded after bytes of it that are no Unicode were replaced
+    /// (`to_string_lossy`), which names no path any more.
+    fn placed(&self) -> Result<PlacedSource<'_>> {
+        use std::io::ErrorKind::{NotADirectory, NotFound};
+        let gone = match self.0.canonicalize() {
+            Ok(_) => false,
+            Err(err) if matches!(err.kind(), NotFound | NotADirectory) => true,
+            Err(err) => return Err(err.into()),
+        };
+        let lossy = self
+            .0
+            .to_string_lossy()
+            .contains(char::REPLACEMENT_CHARACTER);
+        if gone && lossy {
+            anyhow::bail!("{:?} was recorded with bytes lost", self.0);
+        }
+        Ok(PlacedSource {
+            path: &self.0,
+            place: Place::of(&self.0)?,
+        })
+    }
+}
+
+/// Every folder a `local` skill (any, not only the moving one) was added from. An
+/// absolute path is used byte for byte, as Update reads it: a space at either end
+/// is part of a name. Only `~` leading a path that is not absolute is expanded.
+/// Any other relative path names no folder: nothing recorded what it was relative
+/// to.
+fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<LocalSource>> {
+    let placed = |recorded: String| {
+        let path = PathBuf::from(recorded);
+        if path.is_absolute() {
+            return Some(path);
+        }
+        let under_home = path.strip_prefix("~").ok()?;
+        Some(ctx.roots.home.join(under_home))
+    };
     Ok(ctx
         .store
         .list_skills()?
         .into_iter()
         .filter(|skill| skill.source_type == "local")
         .filter_map(|skill| skill.source_ref)
-        .filter_map(|source| expand_home_path_in(&ctx.roots.home, &source).ok())
-        .filter(|source| source.is_absolute())
+        .filter_map(placed)
+        .map(LocalSource)
         .collect())
+}
+
+/// What [`remove_ours`] did.
+enum Removal {
+    /// Nothing is there: removed now, or it was gone.
+    Gone,
+    /// Something is there that no evidence proves ours: untouched.
+    NotOurs,
+    /// A local source forbids it ([`source_keeps`]), whatever the evidence or the
+    /// answer says: untouched.
+    Kept(RedeployLeftReason),
+}
+
+/// Why a local source keeps a redeploy from removing, or asking about, `path`,
+/// which a row recorded before ([`touches_local_source`]).
+fn source_keeps(
+    ctx: &Ctx<'_>,
+    skill: &SkillRecord,
+    path: &Path,
+) -> Result<Option<RedeployLeftReason>> {
+    Ok(
+        touches_local_source(ctx, skill, path, Touch::Recorded)?.map(|source| match source {
+            Blocking::Known(_) => RedeployLeftReason::LocalSource,
+            Blocking::Unread(_) => RedeployLeftReason::UseUnknown,
+        }),
+    )
+}
+
+/// Remove `path`, an artifact of `skill` a redeploy superseded or staged, under
+/// `authority`: every removal a redeploy makes.
+fn remove_ours(
+    ctx: &Ctx<'_>,
+    skill: &SkillRecord,
+    path: &Path,
+    managed: &[PathBuf],
+    authority: SupersededAuthority<'_>,
+) -> Result<Removal> {
+    if let Some(reason) = source_keeps(ctx, skill, path)? {
+        return Ok(Removal::Kept(reason));
+    }
+    let removed =
+        remove_superseded_artifact_unlocked(ctx.store, ctx.central_dir, path, managed, authority)?;
+    Ok(match removed {
+        Superseded::Removed | Superseded::Absent => Removal::Gone,
+        Superseded::NotOurs => Removal::NotOurs,
+    })
 }
 
 /// The recorded place of a live Deployment **outside this move** (either table,
@@ -2827,18 +3026,12 @@ fn remove_old(
         Deployed::recorded(true, Some(central), library_hash.as_deref()),
     ];
     let managed = scope.managed_dirs(ctx.roots, &entry.tool);
-    let removal = |authority| {
-        remove_superseded_artifact_unlocked(store, ctx.central_dir, old, &managed, authority)
-    };
+    let removal = |authority| remove_ours(ctx, skill, old, &managed, authority);
     let failed = |err: anyhow::Error| Settled::Left {
         reason: RedeployLeftReason::RemovalFailed,
         error: Some(CommandError::from_anyhow(err)),
         at: Some(old.to_path_buf()),
     };
-    // A folder the operator added a skill from is theirs, whatever a row says.
-    if real_dir(old) && local_source_at(ctx, old, true)?.is_some() {
-        return Ok(left_at(RedeployLeftReason::NotOurs, old));
-    }
     if entry.state == STATE_OVERWRITTEN {
         // The operator answered Overwrite for exactly what was shown: it is
         // removed only while it still holds that. An entry that recorded no
@@ -2849,13 +3042,17 @@ fn remove_old(
             None => return Ok(left_at(RedeployLeftReason::NotOurs, old)),
         }
         return Ok(match removal(SupersededAuthority::Answered) {
-            Ok(_) => Settled::Finished,
+            Ok(Removal::Gone) => Settled::Finished,
+            Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, old),
+            Ok(Removal::Kept(reason)) => left_at(reason, old),
             Err(err) => failed(err),
         });
     }
     match removal(SupersededAuthority::Evidence(&evidence)) {
-        Ok(Superseded::Removed | Superseded::Absent) => return Ok(Settled::Finished),
-        Ok(Superseded::NotOurs) => {}
+        Ok(Removal::Gone) => return Ok(Settled::Finished),
+        // Theirs, not an edited copy of ours: never asked about.
+        Ok(Removal::Kept(reason)) => return Ok(left_at(reason, old)),
+        Ok(Removal::NotOurs) => {}
         Err(err) => return Ok(failed(err)),
     }
     if !real_dir(old) {
@@ -2863,7 +3060,9 @@ fn remove_old(
     }
     match answer {
         Some(EditedCopyDecision::Delete) => match removal(SupersededAuthority::Answered) {
-            Ok(_) => Ok(Settled::Finished),
+            Ok(Removal::Gone) => Ok(Settled::Finished),
+            Ok(Removal::NotOurs) => Ok(left_at(RedeployLeftReason::NotOurs, old)),
+            Ok(Removal::Kept(reason)) => Ok(left_at(reason, old)),
             Err(err) => Ok(failed(err)),
         },
         Some(EditedCopyDecision::Leave) => Ok(left_at(RedeployLeftReason::Edited, old)),
@@ -2916,15 +3115,7 @@ fn settle_replacing(
         return Ok(Settled::Unfinished);
     };
     let managed = scope.managed_dirs(ctx.roots, &entry.tool);
-    let discard_staged = || {
-        remove_superseded_artifact_unlocked(
-            ctx.store,
-            ctx.central_dir,
-            stage,
-            &managed,
-            SupersededAuthority::Answered,
-        )
-    };
+    let discard_staged = || remove_ours(ctx, skill, stage, &managed, SupersededAuthority::Answered);
     if in_place == Some(occupant) {
         // The moved row was never switched: it records the old place.
         let old_serves =
@@ -2933,7 +3124,9 @@ fn settle_replacing(
             None => Settled::Finished,
             Some(now) if now == staged && !old_serves() => Settled::Unfinished,
             Some(now) if now == staged => match discard_staged() {
-                Ok(_) => Settled::Finished,
+                Ok(Removal::Gone) => Settled::Finished,
+                Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, stage),
+                Ok(Removal::Kept(reason)) => left_at(reason, stage),
                 Err(err) => {
                     log::warn!("[redeploy] could not discard {:?}: {err:#}", stage);
                     Settled::Unfinished
@@ -2949,7 +3142,9 @@ fn settle_replacing(
         None => Ok(Settled::Finished),
         // Never swapped in, and the new place serves without it.
         Some(now) if now == staged => Ok(match discard_staged() {
-            Ok(_) => Settled::Finished,
+            Ok(Removal::Gone) => Settled::Finished,
+            Ok(Removal::NotOurs) => left_at(RedeployLeftReason::NotOurs, stage),
+            Ok(Removal::Kept(reason)) => left_at(reason, stage),
             Err(err) => Settled::Left {
                 reason: RedeployLeftReason::RemovalFailed,
                 error: Some(CommandError::from_anyhow(err)),
@@ -3196,7 +3391,7 @@ fn edited_ahead(ctx: &Ctx<'_>, planned: &Planned, row: &Row) -> Result<bool> {
     if old == planned.dest || same_entry(old, &planned.dest) || !real_dir(old) {
         return Ok(false);
     }
-    if local_source_at(ctx, old, true)?.is_some() {
+    if source_keeps(ctx, &planned.skill, old)?.is_some() {
         return Ok(false);
     }
     let Ok(Some(entry)) = JournaledEntry::of(old) else {

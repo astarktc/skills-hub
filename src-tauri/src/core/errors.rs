@@ -421,18 +421,18 @@ pub enum DestinationRefusal {
     /// pending until the operator moves that folder aside. `resolved` is the
     /// new place. Raised by the redeploy (`core::redeploy`).
     CannotReplaceSafely,
-    /// The folder at the new place is, contains or lies inside the folder a
-    /// skill was added from (`resolved`, a `local` skill's source): the
-    /// operator's own, so it is neither taken over as a Deployment nor
-    /// replaced, whatever it holds. Raised by the redeploy.
+    /// The new place is, holds, leads to or lies in the folder a skill was added
+    /// from (`resolved`, a `local` skill's source): the operator's own, so nothing
+    /// is written there, taken over as a Deployment, or replaced. Raised by the
+    /// redeploy.
     LocalSource,
     /// Another live Deployment is recorded at the new place (`resolved`), and
     /// what is there is not what this move would deploy: replacing it would
     /// take that Deployment. Raised by the redeploy.
     UsedByDeployment,
-    /// What is at `resolved` (a recorded Deployment, or the new place itself)
-    /// could not be read, so whether writing at the new place would change or
-    /// take a Deployment is not known: refused rather than guessed, and never
+    /// What is at `resolved` (a recorded Deployment, a local source, or the new
+    /// place itself) could not be read, so whether writing at the new place would
+    /// change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
     /// said to be in the way. Raised by the redeploy.
     UseUnknown,
 }

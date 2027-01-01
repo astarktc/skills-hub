@@ -1725,63 +1725,204 @@ fn a_move_refused_for_an_unread_deployment_says_it_was_not_checked() {
     }
 }
 
-/// A2: the project is a skills repository and `skills/alpha` in it is the
-/// folder the skill was added from. It is byte-identical to the Library copy,
-/// and it is the operator's: adopted, it would be ours to delete. The move is
-/// refused with the old Deployment in place, and a later Delete leaves the
-/// source alone. So is a folder at the new place that contains a source, or
-/// lies inside one.
+/// What stands at the new place in [`a_local_source_at_the_new_place_is_never_adopted`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AtNewPlace {
+    /// A folder byte-identical to the Library copy.
+    Copy,
+    /// A hand-made link to the skill's Library copy.
+    #[cfg(unix)]
+    OurLink,
+    /// A hand-made link to a folder of the operator's outside the source.
+    #[cfg(unix)]
+    LinkOut,
+    /// A link whose target is gone.
+    #[cfg(unix)]
+    Dangling,
+}
+
+fn listing(dir: &Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+fn refusal_of(moved: &crate::core::redeploy::RedeployMove) -> Option<DestinationRefusal> {
+    match &moved.status {
+        RedeployStatus::Failed {
+            error: CommandError::DestinationRefused { reason, .. },
+        } => Some(*reason),
+        _ => None,
+    }
+}
+
+/// A2: the project is a skills repository the operator added the skill from.
+/// What is at the new place is theirs when it is that source, holds it or lies
+/// in it, and so is an entry in it that leads elsewhere: a link they put there,
+/// to the Library or out of the source. None is adopted (it would be ours to
+/// delete), asked about or replaced, and nothing is staged beside it. The move
+/// is refused with the old Deployment in place, and a later Delete takes only
+/// that.
 #[test]
 fn a_local_source_at_the_new_place_is_never_adopted() {
-    for source in ["skills/alpha", "skills/alpha/nested", "skills"] {
+    use AtNewPlace::*;
+    for (source, at_new) in [
+        ("skills/alpha", Copy),
+        ("skills/alpha/nested", Copy),
+        ("skills", Copy),
+        // The entry is in the source, wherever it leads.
+        #[cfg(unix)]
+        ("skills", OurLink),
+        #[cfg(unix)]
+        ("", OurLink),
+        #[cfg(unix)]
+        ("skills", LinkOut),
+        // It leads to a folder that holds the source.
+        #[cfg(unix)]
+        ("../elsewhere/nested", LinkOut),
+        // The source is recorded through this very link.
+        #[cfg(unix)]
+        ("skills/alpha", LinkOut),
+        #[cfg(unix)]
+        ("skills/alpha", OurLink),
+        #[cfg(unix)]
+        ("skills/alpha", Dangling),
+        // A trailing space is part of a name, never trimmed off. (Windows drops
+        // one from every name.)
+        #[cfg(unix)]
+        ("skills/alpha ", Copy),
+    ] {
+        let case = format!("{source:?}, {at_new:?}");
         let f = fixture(&["openclaw"]);
         let root = project(&f, "p1");
-        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
-        let new = under(&root, "skills/alpha");
-        copy_of(&f.central, &new);
-        fs::create_dir_all(under(&root, source)).unwrap();
-        set_local_source(&f, &under(&root, source));
+        let name = source
+            .rsplit('/')
+            .find(|name| name.starts_with("alpha"))
+            .unwrap_or("alpha");
+        let old = deployed(&f, "p1", "clawdbot", &format!(".clawdbot/skills/{name}"));
+        let new = under(&root, "skills").join(name);
+        fs::create_dir_all(new.parent().unwrap()).unwrap();
+        let elsewhere = root.with_file_name("elsewhere");
+        foreign_at(&elsewhere);
+        match at_new {
+            Copy => copy_of(&f.central, &new),
+            #[cfg(unix)]
+            OurLink => link(&f.central, &new),
+            #[cfg(unix)]
+            LinkOut => link(&elsewhere, &new),
+            #[cfg(unix)]
+            Dangling => link(&root.join("gone"), &new),
+        }
+        let recorded = under(&root, source);
+        if at_new == Copy || source.starts_with("..") {
+            fs::create_dir_all(&recorded).unwrap();
+        }
+        set_local_source(&f, &recorded);
         let before = rows(&f, "p1");
+        let entry = crate::core::removal_fence::EntryId::of(&new).unwrap();
+        let (at_root, beside) = (listing(&root), listing(new.parent().unwrap()));
 
         let report = f.run(&[]);
 
-        assert!(
-            matches!(
-                &only_move(&report).status,
-                RedeployStatus::Failed {
-                    error: CommandError::DestinationRefused {
-                        reason: DestinationRefusal::LocalSource,
-                        ..
-                    }
-                }
-            ),
-            "{source}: {report:#?}"
+        assert_eq!(
+            refusal_of(only_move(&report)),
+            Some(DestinationRefusal::LocalSource),
+            "{case}: {report:#?}"
         );
-        assert!(present(&old), "{source}");
-        assert_eq!(rows(&f, "p1"), before, "{source}: nothing recorded");
-        assert_eq!(f.preview().projects.moves, 1, "{source}: pending");
+        let untouched = |when: &str| {
+            assert_eq!(
+                crate::core::removal_fence::EntryId::of(&new).unwrap(),
+                entry,
+                "{case}, {when}: the operator's own entry"
+            );
+            assert_eq!(listing(new.parent().unwrap()), beside, "{case}, {when}");
+            assert!(is_foreign(&elsewhere), "{case}, {when}");
+        };
+        untouched("after the run");
+        assert_eq!(listing(&root), at_root, "{case}");
+        assert!(present(&old), "{case}");
+        assert_eq!(rows(&f, "p1"), before, "{case}: nothing recorded");
+        assert_eq!(f.preview().projects.moves, 1, "{case}: pending");
 
         crate::core::artifact_removal::remove_skill(&f.store, &f.central_dir(), &f.roots, "alpha")
             .unwrap();
-        assert!(new.join("SKILL.md").is_file(), "{source}: the operator's");
-        assert!(!present(&old), "{source}: ours");
+        untouched("after Delete");
+        assert!(!present(&old), "{case}: ours");
     }
+}
+
+/// An Overwrite answered before the folder became a source (added while the ask
+/// was open) is not carried out either: nothing is staged in it, and the link the
+/// ask showed stays.
+#[cfg(unix)]
+#[test]
+fn an_answered_overwrite_stages_nothing_in_a_local_source() {
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let elsewhere = root.with_file_name("elsewhere");
+    foreign_at(&elsewhere);
+    let new = under(&root, "skills/alpha");
+    link(&elsewhere, &new);
+    let answer = occupied_answer(&f.run(&[]), OverrideDecision::Overwrite);
+    set_local_source(&f, &under(&root, "skills"));
+    // A stage would be caught here, before its swap and its clean-up.
+    test_seams::crash_before_swap();
+
+    let report = f.run(&[answer]);
+
+    assert_eq!(
+        refusal_of(only_move(&report)),
+        Some(DestinationRefusal::LocalSource)
+    );
+    assert_eq!(listing(new.parent().unwrap()), vec!["alpha"]);
+    assert_eq!(fs::read_link(&new).unwrap(), elsewhere);
+}
+
+/// The exception is the Deployment recorded there, not what replacing it would
+/// stage beside it: a link of ours where Deep Agents takes only copies stays as it
+/// is while its folder lies in a source.
+#[cfg(unix)]
+#[test]
+fn ours_in_the_wrong_mode_is_not_replaced_in_a_local_source() {
+    let f = fixture(&["deep_agents_code"]);
+    let place = f.link_row("deep_agents_code", ".deepagents/agent/skills/alpha");
+    set_local_source(&f, &f.at(".deepagents/agent"));
+    test_seams::crash_before_swap();
+
+    let report = f.run(&[]);
+
+    assert_eq!(
+        refusal_of(only_move(&report)),
+        Some(DestinationRefusal::LocalSource)
+    );
+    assert_eq!(fs::read_link(&place).unwrap(), f.central);
+    assert_eq!(listing(place.parent().unwrap()), vec!["alpha"]);
 }
 
 /// The same with nothing at the new place yet: a first write into the
 /// operator's source is a write into it all the same. Refused before any folder
-/// is made, whichever way the source is reached or its path was recorded.
+/// is made, whichever way the source is reached or its path was recorded, and in
+/// both scopes. So for a row with nothing deployed: pointed at a place in the
+/// source, its next Enable would write there.
 #[test]
 fn nothing_is_written_into_a_local_source() {
-    // (the source, its path as recorded, the alias the new folder is)
-    for (source, from_home, aliased) in [
-        ("skills", false, false),
-        ("", false, false),
-        ("skills", true, false),
+    // (the source, its path as recorded, the alias the new folder is, the row)
+    for (source, from_home, aliased, status) in [
+        ("skills", false, false, SyncStatus::Synced),
+        ("", false, false, SyncStatus::Synced),
+        ("skills", true, false, SyncStatus::Synced),
+        ("skills", false, false, SyncStatus::Disabled),
+        ("skills", false, false, SyncStatus::Error),
         #[cfg(unix)]
-        ("repo", false, true),
+        ("repo", false, true, SyncStatus::Synced),
+        #[cfg(unix)]
+        ("repo", false, true, SyncStatus::Disabled),
     ] {
-        let case = format!("{source:?}, from home {from_home}, aliased {aliased}");
+        let case = format!("{source:?}, from home {from_home}, aliased {aliased}, {status:?}");
         let f = fixture(&["openclaw"]);
         let root = project(&f, "p1");
         let source = under(&root, source);
@@ -1797,54 +1938,206 @@ fn nothing_is_written_into_a_local_source() {
             skill.source_ref = Some("~/../p1/skills".into());
             f.store.upsert_skill(&skill).unwrap();
         }
-        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
-        let before = rows(&f, "p1");
-        let listing = |dir: &Path| {
-            let mut names: Vec<_> = fs::read_dir(dir)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            names.sort();
-            names
+        let live = status == SyncStatus::Synced;
+        let old = if live {
+            deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha")
+        } else {
+            seed(
+                &f,
+                "p1",
+                "clawdbot",
+                ".clawdbot/skills/alpha",
+                status,
+                false,
+            )
         };
+        let before = rows(&f, "p1");
         let (at_root, at_source) = (listing(&root), listing(&source));
 
         let report = f.run(&[]);
 
-        assert!(
-            matches!(
-                &only_move(&report).status,
-                RedeployStatus::Failed {
-                    error: CommandError::DestinationRefused {
-                        reason: DestinationRefusal::LocalSource,
-                        ..
-                    }
-                }
-            ),
+        assert_eq!(
+            refusal_of(only_move(&report)),
+            Some(DestinationRefusal::LocalSource),
             "{case}: {report:#?}"
         );
         assert_eq!(listing(&root), at_root, "{case}: no folder made");
         assert_eq!(listing(&source), at_source, "{case}: nothing written");
-        assert!(present(&old), "{case}");
+        assert_eq!(present(&old), live, "{case}");
         assert_eq!(rows(&f, "p1"), before, "{case}: nothing recorded");
-        assert_eq!(f.preview().projects.moves, 1, "{case}: pending");
+        let pending = f.preview().projects;
+        assert_eq!(
+            (pending.moves, pending.records),
+            (live.into(), (!live).into())
+        );
     }
 }
 
-/// The removal half: an old place recorded as ours that is the folder the
-/// skill was added from is left, whatever the evidence says.
+/// A global destination in a local source is the same: Kilo's folder is inside
+/// a repository in the operator's home that another skill was added from.
 #[test]
-fn an_old_place_that_is_a_local_source_is_never_removed() {
+fn a_global_move_takes_nothing_in_another_skill_s_source() {
+    for occupied in [false, true] {
+        let f = fixture(&["kilo_code"]);
+        let old = f.copy_row("kilo_code", ".kilocode/skills/alpha");
+        let source = f.at(".kilo");
+        copy_of(&f.central, &source);
+        let new = f.at(".kilo/skills/alpha");
+        if occupied {
+            #[cfg(unix)]
+            link(&f.central, &new);
+            #[cfg(not(unix))]
+            copy_of(&f.central, &new);
+        }
+        let mut other = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+        other.id = "beta".into();
+        other.name = "beta".into();
+        other.central_path = f.central_dir().join("beta").to_string_lossy().into_owned();
+        other.source_type = "local".into();
+        other.source_ref = Some(source.to_string_lossy().into_owned());
+        f.store.upsert_skill(&other).unwrap();
+
+        let report = f.run(&[]);
+
+        assert_eq!(
+            refusal_of(only_move(&report)),
+            Some(DestinationRefusal::LocalSource),
+            "occupied {occupied}: {report:#?}"
+        );
+        assert_eq!(present(&new), occupied);
+        assert_eq!(
+            f.row("kilo_code").unwrap().target_path,
+            old.to_string_lossy()
+        );
+        assert!(present(&old));
+    }
+}
+
+/// The exception: what a row recorded before the run stays its Deployment
+/// though a source holds it. Its record converts where it is, and it is removed
+/// from there once it moved.
+#[test]
+fn a_deployment_already_recorded_in_a_larger_source_is_still_ours() {
     let f = fixture(&[]);
     let root = project(&f, "p1");
-    let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
-    set_local_source(&f, &old);
+    copy_of(&f.central, &root);
+    set_local_source(&f, &root);
+    let in_place = deployed(&f, "p1", "trae_cn", ".trae/skills/alpha");
 
     let report = f.run(&[]);
 
-    assert!(old.join("SKILL.md").is_file(), "{report:#?}");
-    assert!(under(&root, ".kilo/skills/alpha/SKILL.md").is_file());
-    assert_eq!(report.left_behind[0].reason, RedeployLeftReason::NotOurs);
+    assert!(matches!(
+        only_move(&report).status,
+        RedeployStatus::Unchanged
+    ));
+    assert_eq!(rows(&f, "p1")[0].1, "trae");
+    assert!(present(&in_place));
+
+    // A switched-off row naming the place owns nothing there: what stands at it
+    // in the source is the operator's, identical or not.
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    let marker = "skills/alpha";
+    seed(&f, "p1", "openclaw", marker, SyncStatus::Disabled, false);
+    deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    copy_of(&f.central, &under(&root, marker));
+    set_local_source(&f, &root.join("skills"));
+    let report = f.run(&[]);
+    assert_eq!(
+        refusal_of(only_move(&report)),
+        Some(DestinationRefusal::LocalSource),
+        "{report:#?}"
+    );
+
+    // Only the old folder is in the source: the move goes through.
+    let f = fixture(&[]);
+    let root = project(&f, "p1");
+    let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+    fs::write(root.join(".kilocode/SKILL.md"), "---\nname: kilo\n---\n").unwrap();
+    set_local_source(&f, &root.join(".kilocode"));
+    let report = f.run(&[]);
+    assert!(matches!(only_move(&report).status, RedeployStatus::Moved));
+    assert!(!present(&old), "a recorded Deployment is ours to remove");
+}
+
+/// A recorded source that cannot be placed refuses the move, saying that it
+/// was not checked: one whose path the app cannot follow, and one recorded with
+/// bytes lost (a name that is not Unicode), which names no path any more.
+#[test]
+fn a_source_that_cannot_be_placed_is_never_taken_for_absent() {
+    // A link to itself: only where links can be made unprivileged.
+    let cases: &[bool] = if cfg!(unix) { &[true, false] } else { &[true] };
+    for &lossy in cases {
+        let f = fixture(&["kilo_code"]);
+        let old = f.copy_row("kilo_code", ".kilocode/skills/alpha");
+        let source = if lossy {
+            f.at("repo-\u{FFFD}/alpha")
+        } else {
+            f.at("loop")
+        };
+        #[cfg(unix)]
+        if !lossy {
+            std::os::unix::fs::symlink(&source, &source).unwrap();
+        }
+        set_local_source(&f, &source);
+
+        let report = f.run(&[]);
+
+        assert_eq!(
+            refusal_of(only_move(&report)),
+            Some(DestinationRefusal::UseUnknown),
+            "lossy {lossy}: {report:#?}"
+        );
+        assert!(present(&old));
+        assert!(!present(&f.at(".kilo/skills/alpha")));
+    }
+}
+
+/// The declared limit (BACKLOG #133): a source that is not there any more
+/// cannot be told from any other path, so nothing is refused for it. What
+/// exists around its path is still judged as it is.
+#[test]
+fn a_source_that_is_gone_refuses_nothing_and_loses_nothing() {
+    let f = fixture(&["openclaw"]);
+    let root = project(&f, "p1");
+    deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    foreign_at(&under(&root, "skills/other"));
+    set_local_source(&f, &under(&root, "skills/alpha"));
+
+    let report = f.run(&[]);
+
+    assert!(matches!(only_move(&report).status, RedeployStatus::Moved));
+    assert!(is_foreign(&under(&root, "skills/other")));
+}
+
+/// The removal half: an old place recorded as ours that is the folder the
+/// skill was added from, or the link its source was recorded through, is left,
+/// whatever the evidence says.
+#[test]
+fn an_old_place_that_is_a_local_source_is_never_removed() {
+    // Links: only where they can be made unprivileged.
+    let cases: &[bool] = if cfg!(unix) { &[false, true] } else { &[false] };
+    for &linked_source in cases {
+        let f = fixture(&[]);
+        let root = project(&f, "p1");
+        let old = if linked_source {
+            #[cfg(unix)]
+            linked(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+            under(&root, ".kilocode/skills/alpha")
+        } else {
+            deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha")
+        };
+        set_local_source(&f, &old);
+
+        let report = f.run(&[]);
+
+        assert!(present(&old), "{report:#?}");
+        assert!(under(&root, ".kilo/skills/alpha/SKILL.md").is_file());
+        assert_eq!(
+            report.left_behind[0].reason,
+            RedeployLeftReason::LocalSource
+        );
+    }
 }
 
 /// A3: project `a`'s `.agents` is a link to project `b`'s, where `b`'s own
