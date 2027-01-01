@@ -545,8 +545,10 @@ pub fn preview(
     settings: &PlacementSettings,
 ) -> Result<RedeployPreview> {
     let installed = installed_set_in(roots);
-    let mut preview = RedeployPreview::default();
-    preview.journal = workable_journal(store, &installed)?.entries.len() as u32;
+    let mut preview = RedeployPreview {
+        journal: workable_journal(store, &installed)?.entries.len() as u32,
+        ..RedeployPreview::default()
+    };
     let name = |key: &str, harnesses: &mut Vec<String>| {
         if !harnesses.iter().any(|named| named == key) {
             harnesses.push(key.to_string());

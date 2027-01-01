@@ -664,6 +664,7 @@ fn apply_one_unlocked(
 /// The identical Tools are appended *after* the policy's Tools; a Tool whose
 /// Deployment folder a policy Tool already names is covered by it (one folder,
 /// one row — the batch dedupes by folder key) and is not "forced".
+#[allow(clippy::too_many_arguments)]
 fn sync_imported_unlocked(
     paths: &InstallerPaths,
     store: &SkillStore,
