@@ -1442,8 +1442,9 @@ export const resources = {
         // What is wrong where a Deployment that waits to move is: deploying it
         // there again is not the repair, the move is.
         fault: {
-          stale: "its copy differs from the skill",
-          missing: "its copy is gone",
+          // (What was recorded at the last deploy against the skill now: `sync_status::next_status`.)
+          stale: "what was deployed there differs from the skill now",
+          missing: "its copy there, or the skill\u2019s own in your Library, was not found",
           failed: "the last attempt did not complete",
           failedWith: "{{error}}",
         },
