@@ -685,6 +685,37 @@ fn an_edited_copy_answer_that_does_not_name_its_question_is_refused() {
     assert!(!present(&old));
 }
 
+/// A journal entry that cannot be read vouches for nothing, so what it is about
+/// is left and reported, and only when something is there: nothing is said to
+/// stay that is gone.
+#[test]
+fn an_unreadable_journal_entry_reports_only_what_is_there() {
+    for gone in [false, true] {
+        let f = fixture(&["kilo_code"]);
+        let old = f.copy_row("kilo_code", ".kilocode/skills/alpha");
+        crash(&f, test_seams::crash_after_switch);
+        rusqlite::Connection::open(f.store.db_path())
+            .unwrap()
+            .execute("UPDATE redeploy_journal SET old_entry = 'not json'", [])
+            .unwrap();
+        if gone {
+            fs::remove_dir_all(&old).unwrap();
+        }
+
+        let report = f.run(&[]);
+
+        let left: Vec<_> = report.left_behind.iter().map(|left| left.reason).collect();
+        let expected = if gone {
+            vec![]
+        } else {
+            vec![RedeployLeftReason::Stale]
+        };
+        assert_eq!(left, expected, "gone {gone}");
+        assert_eq!(present(&old), !gone);
+        assert!(f.store.list_redeploy_journal().unwrap().is_empty());
+    }
+}
+
 /// A copy that cannot be read when it is asked about has nothing its answer
 /// could be checked against: the answer is refused, even once it is readable.
 #[cfg(unix)]

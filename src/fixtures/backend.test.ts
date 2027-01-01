@@ -2678,6 +2678,13 @@ describe("fixture redeploy", () => {
       ["kilo_code", true],
       ["agents_skills", true],
     ]);
+    // An assignment is told the same of the same Deployment.
+    const [first] = waiting;
+    const { report } = await handlers.bulkAssignSkill("prj-skills-hub", first.skill_id);
+    expect(report.items.find((item) => item.folder_key === first.tool)?.status).toEqual({
+      status: "skipped",
+      reason: { reason: "redeploy_pending", path: first.pending_move_from },
+    });
     // The switched-off one has nothing on disk to move.
     expect(view.assignments.find((a) => a.status === "disabled" && a.tool === "kilo_code")?.pending_move_from).toBeNull();
     expect(view.tools.flatMap((tool) => (tool.rekey ? [[tool.tool, tool.rekey]] : []))).toEqual([
@@ -2747,6 +2754,11 @@ describe("fixture redeploy", () => {
       handlers.updateSetting({ key: "global_tool_config", value: { selected_tools, scan_selected_only: true } });
     expect((await save(read)).global_selected_tools).toEqual(read);
     expect(state.settings.global_selected_tools).toEqual(["claude_code", "clawdbot"]);
+    // The scan is scoped to what Settings answers: OpenClaw's folder included.
+    state.foreign.push({ tool: "openclaw", name: "claw-notes", fingerprint: "claw notes", linkTarget: null });
+    const scanned = await handlers.getOnboardingPlan();
+    expect(scanned.total_tools_scanned).toBe(2);
+    expect(scanned.groups.find((g) => g.name === "claw-notes")?.variants.map((v) => v.tool)).toEqual(["openclaw"]);
     await save(["claude_code"]);
     expect(state.settings.global_selected_tools).toEqual(["claude_code"]);
   });

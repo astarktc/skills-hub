@@ -6,7 +6,7 @@
  * legend and the chips never disagree; the marks are the Synced strip's
  * vocabulary (`StripMarkState`, drawn by `StripMarkIcon`).
  */
-import type { HarnessRekey, ProjectSkillAssignmentDto } from "../bindings";
+import type { HarnessRekey, ProjectSkillAssignmentDto } from "../components/projects/types";
 import { isLiveTarget, type StripMarkState } from "./skillPresentation";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;

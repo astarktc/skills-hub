@@ -1191,8 +1191,10 @@ fn plan_project(
 /// What one project waits for a redeploy to settle ([`pending_in_project`]).
 #[derive(Debug, Default)]
 pub struct PendingInProject {
-    /// Where its Deployments still are that a redeploy would move, by
-    /// `(skill id, folder key)`. A row that deployed nothing has nothing to move.
+    /// Where the Deployments a redeploy would move into a folder are recorded, by
+    /// `(skill id, folder key)`, while nothing of the skill is recorded in that
+    /// folder. What the matrix marks, and what an assignment to the folder is told
+    /// to move first. The path is the record's: nothing says a copy is there.
     pub places: HashMap<(String, String), String>,
     /// Its harness entries stored under a key its catalog lists no more.
     pub harnesses: HashMap<String, HarnessRekey>,
@@ -1226,25 +1228,29 @@ pub enum RekeyWait {
 /// no run would do.
 pub fn pending_in_project(
     store: &SkillStore,
-    roots: &HostRoots,
+    installed: &InstalledSet,
     project_id: &str,
 ) -> Result<PendingInProject> {
     let Some(project) = store.get_project_by_id(project_id)? else {
         return Ok(PendingInProject::default());
     };
-    let installed = installed_set_in(roots);
     let moves = plan_project(
         store,
         &project,
         &store.list_skills()?,
-        &installed,
+        installed,
         &PlacementSettings::default(),
     )?;
     let places = moves
         .iter()
         .filter(|planned| !planned.blocked)
         .filter_map(|planned| {
-            let unmoved = planned.live().find(|row| !planned.holds(row))?;
+            // With one of its rows in place the skill is where the folder reads:
+            // what another row still records elsewhere is the offer's to move.
+            if planned.live().any(|row| planned.holds(row)) {
+                return None;
+            }
+            let unmoved = planned.live().next()?;
             Some((
                 (planned.skill.id.clone(), planned.folder_key.to_string()),
                 unmoved.target_path.clone(),
@@ -1260,7 +1266,7 @@ pub fn pending_in_project(
                         .any(|row| row.tool == key && (blocked || !planned.holds(row)))
             })
         };
-        if waits_for_successor(key, &installed) {
+        if waits_for_successor(key, installed) {
             RekeyWait::Successor
         } else if of_key(true) {
             RekeyWait::Disable
@@ -2780,7 +2786,7 @@ fn settle_entry(
             "[redeploy] unreadable journal entry {}; nothing was removed",
             entry.id
         );
-        return Ok(left(RedeployLeftReason::Stale));
+        return Ok(nothing_owed(entry));
     };
     let old = Path::new(&entry.old_path);
     match JournaledEntry::of(old) {
@@ -2825,8 +2831,8 @@ fn serves(ctx: &Ctx<'_>, skill: &SkillRecord, path: &Path, row: Option<&Row>) ->
 }
 
 /// The entry of a skill that is gone (deleted since), or of a project
-/// Deployment the operator removed since: nothing is owed to it, so the entry
-/// goes. What it journaled and is still on disk — the old
+/// Deployment the operator removed since, or one that cannot be read: nothing is,
+/// or can be told to be, owed to it, so the entry goes. What it journaled and is still on disk — the old
 /// artifact, or a replacement's staged sibling — is reported left behind,
 /// untouched.
 fn nothing_owed(entry: &RedeployJournalRecord) -> Settled {

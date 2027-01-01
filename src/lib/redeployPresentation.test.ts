@@ -22,74 +22,61 @@ describe("what a redeploy has left to do", () => {
     );
     expect(work).toEqual({ moves: 5, records: 26, journal: 32, total: 63, blocked: 0 });
     expect(redeployWork(null).total).toBe(0);
-  });
-
-  it.each([
-    ["records", preview({ harness_entries: 2, record_harnesses: ["clawdbot"] }), 2],
-    ["journal", preview({ journal: 1 }), 1],
-    ["moves", preview({ projects: { moves: 3, records: 0, blocked: 0 }, harnesses: ["goose"] }), 3],
-  ] as const)("only %s: the offer and the line call it that and nothing else", (kind, only, count) => {
-    const named = kind === "records" ? only.record_harnesses : only.harnesses;
-    const harnesses = named.map((key) => key.toUpperCase()).join("common.listSeparator");
-    expect(redeployOfferCopy(only, (key) => key.toUpperCase(), t)).toEqual({
-      title: t(`redeploy.offer.title.${kind}`, { count }),
-      body: [t(`redeploy.offer.body.${kind}`, { count, harnesses })],
-      confirm: `redeploy.action.${kind}`,
-    });
-    expect(redeployLineCopy(only, t)).toEqual({
-      line: t(`redeploy.line.${kind}`, { count }),
-      hint: `redeploy.lineHint.${kind}`,
-      action: `redeploy.action.${kind}`,
-    });
-  });
-
-  it("moves lead, and the other kinds are said beside them", () => {
-    const mixed = preview({ global: { moves: 1, records: 0, blocked: 0 }, harness_entries: 2, journal: 3 });
-    const offer = redeployOfferCopy(mixed, (key) => key, t);
-    expect(offer.title).toBe(t("redeploy.offer.title.moves", { count: 1 }));
-    expect(offer.body).toHaveLength(3);
-    expect(redeployLineCopy(mixed, t)?.line).toBe(
-      [
-        t("redeploy.line.moves", { count: 1 }),
-        t("redeploy.line.records", { count: 2 }),
-        t("redeploy.line.journal", { count: 3 }),
-      ].join(" \u00b7 "),
-    );
-  });
-
-  it("names in each paragraph only the harnesses it is about", () => {
-    const both = preview({
-      global: { moves: 1, records: 0, blocked: 0 },
-      harness_entries: 1,
-      harnesses: ["kilo_code"],
-      record_harnesses: ["clawdbot"],
-    });
-    expect(redeployOfferCopy(both, (key) => key, t).body).toEqual([
-      t("redeploy.offer.body.moves", { count: 1, harnesses: "kilo_code" }),
-      t("redeploy.offer.body.records", { count: 1, harnesses: "clawdbot" }),
-    ]);
-  });
-
-  it("what a Disable holds is said, and never counted or offered as work", () => {
-    const held = { moves: 0, records: 0, blocked: 2 };
-    expect(redeployWork(preview({ global: held })).total).toBe(0);
-    expect(redeployLineCopy(preview({ global: held }), t)).toEqual({
-      line: t("redeploy.line.blocked", { count: 2 }),
-      hint: "redeploy.lineHint.blocked",
-      action: null,
-    });
-    const beside = preview({ global: { ...held, moves: 1 }, harnesses: ["pi"] });
-    expect(redeployLineCopy(beside, t)).toEqual({
-      line: [t("redeploy.line.moves", { count: 1 }), t("redeploy.line.blocked", { count: 2 })].join(" \u00b7 "),
-      hint: "redeploy.lineHint.moves",
-      action: "redeploy.action.moves",
-    });
-    expect(redeployOfferCopy(beside, (key) => key, t).body[1]).toBe(t("redeploy.offer.body.blocked", { count: 2 }));
-  });
-
-  it("nothing left has no line", () => {
-    expect(redeployLineCopy(preview(), t)).toBeNull();
     expect(redeployLineCopy(null, t)).toBeNull();
+  });
+
+  // Every combination of {moves, records, journal, blocked}: what the line names,
+  // the hints beside it, the button, and the launch offer. A kind is never told by
+  // another's words, and a run is never offered for what only a Disable holds.
+  it.each([
+    [0, 0, 0, 0, [], null],
+    [0, 0, 0, 5, ["blocked"], null],
+    [0, 0, 4, 0, ["journal"], "journal"],
+    [0, 0, 4, 5, ["journal", "blocked"], "journal"],
+    [0, 3, 0, 0, ["records"], "records"],
+    [0, 3, 0, 5, ["records", "blocked"], "records"],
+    [0, 3, 4, 0, ["records", "journal"], "mixed"],
+    [0, 3, 4, 5, ["records", "journal", "blocked"], "mixed"],
+    [2, 0, 0, 0, ["moves"], "moves"],
+    [2, 0, 0, 5, ["moves", "blocked"], "moves"],
+    [2, 0, 4, 0, ["moves", "journal"], "mixed"],
+    [2, 0, 4, 5, ["moves", "journal", "blocked"], "mixed"],
+    [2, 3, 0, 0, ["moves", "records"], "mixed"],
+    [2, 3, 0, 5, ["moves", "records", "blocked"], "mixed"],
+    [2, 3, 4, 0, ["moves", "records", "journal"], "mixed"],
+    [2, 3, 4, 5, ["moves", "records", "journal", "blocked"], "mixed"],
+  ] as const)("moves %i, records %i, journal %i, blocked %i", (moves, records, journal, blocked, said, run) => {
+    const of = preview({
+      global: { moves, records: 0, blocked },
+      harness_entries: records,
+      journal,
+      harnesses: moves ? ["kilo_code"] : [],
+      record_harnesses: records ? ["clawdbot"] : [],
+    });
+    const count = { moves, records, journal, blocked };
+    const harnesses = { moves: "KILO_CODE", records: "CLAWDBOT", journal: "" };
+
+    expect(redeployWork(of).total).toBe(moves + records + journal);
+    expect(redeployLineCopy(of, t)).toEqual(
+      said.length === 0
+        ? null
+        : {
+            line: said.map((kind) => t(`redeploy.line.${kind}`, { count: count[kind] })).join(" \u00b7 "),
+            hints: said.map((kind) => `redeploy.lineHint.${kind}`),
+            action: run && `redeploy.action.${run}`,
+          },
+    );
+    expect(redeployOfferCopy(of, (key) => key.toUpperCase(), t)).toEqual(
+      run && {
+        title: run === "mixed" ? "redeploy.offer.title.mixed" : t(`redeploy.offer.title.${run}`, { count: count[run] }),
+        body: said.map((kind) =>
+          kind === "blocked"
+            ? t("redeploy.offer.body.blocked", { count: blocked })
+            : t(`redeploy.offer.body.${kind}`, { count: count[kind], harnesses: harnesses[kind] }),
+        ),
+        confirm: `redeploy.action.${run}`,
+      },
+    );
   });
 
   it("every key it builds resolves", () => {
@@ -99,7 +86,7 @@ describe("what a redeploy has left to do", () => {
       for (const count of [1, 2])
         for (const key of ["offer.title", "offer.body", "line", "lineHint", "action"].map((part) => `redeploy.${part}.${kind}`))
           expect(i18n.exists(key, { count }), key).toBe(true);
-    for (const key of ["offer.body", "line", "lineHint"].map((part) => `redeploy.${part}.blocked`))
-      expect(i18n.exists(key, { count: 1 }), key).toBe(true);
+    for (const key of ["offer.body.blocked", "line.blocked", "lineHint.blocked", "offer.title.mixed", "action.mixed"])
+      expect(i18n.exists(`redeploy.${key}`, { count: 1 }), key).toBe(true);
   });
 });

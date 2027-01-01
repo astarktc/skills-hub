@@ -66,7 +66,8 @@ fn to_project_view_dto(
 
 /// The view of `project_id`, read outside any critical section.
 fn view_of(store: &SkillStore, project_id: &str) -> anyhow::Result<ProjectViewDto> {
-    let pending = redeploy::pending_in_project(store, &HostRoots::resolve()?, project_id)?;
+    let pending =
+        redeploy::pending_in_project(store, &installed_set_in(&HostRoots::resolve()?), project_id)?;
     Ok(to_project_view_dto(
         project_ops::project_view(store, &pending.harnesses, project_id)?,
         pending.places,

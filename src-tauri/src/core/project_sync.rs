@@ -8,10 +8,8 @@ use crate::core::{
     errors::{CommandError, SignalError},
     mutation_guard,
     ownership::{self, Deployed, Occupancy},
-    placement::{
-        self, row_folder, waits_for_successor, InstalledSet, PlacementSettings, ScopeKind,
-    },
-    project_ops,
+    placement::{self, row_folder, InstalledSet, PlacementSettings, ScopeKind},
+    project_ops, redeploy,
     removal_fence::ProtectedLibrary,
     skill_store::{
         AssignmentTransition, ProjectRecord, ProjectSkillAssignmentRecord, SkillRecord, SkillStore,
@@ -238,44 +236,6 @@ pub(crate) fn folder_assignments(
         .collect())
 }
 
-/// Where `skill`'s Deployment of the project folder `folder` still is, when
-/// every row describing that folder records an artifact on disk outside it: a
-/// project dir was corrected and the redeploy has not moved it yet. `None`
-/// when some row is at the folder, or records nothing that is there.
-fn unmoved_deployment(
-    store: &SkillStore,
-    installed: &InstalledSet,
-    project: &ProjectRecord,
-    skill: &SkillRecord,
-    folder: &str,
-) -> Result<Option<PathBuf>> {
-    let root = Path::new(&project.path);
-    let Some(dir) = deploy_adapter(folder)
-        .ok()
-        .and_then(|adapter| tool_adapters::project_skills_dir_in(root, adapter))
-    else {
-        return Ok(None);
-    };
-    let mut unmoved = None;
-    for row in folder_assignments(store, &project.id, &skill.id, folder)? {
-        let Ok(Some(at)) = resolve_assignment_artifact(root, &row, || Ok(Some(skill.name.clone())))
-        else {
-            return Ok(None);
-        };
-        // A row waiting for its harness's successor waits for no operator: until
-        // the successor is detected it is simply where it lives.
-        if waits_for_successor(&row.tool, installed)
-            || !row.owns_artifact()
-            || at.parent() == Some(&dir)
-            || at.symlink_metadata().is_err()
-        {
-            return Ok(None);
-        }
-        unmoved.get_or_insert(at);
-    }
-    Ok(unmoved)
-}
-
 /// The registry entry that deploys into the project folder a row keyed
 /// `tool_key` describes: placement's capability entry for that folder
 /// (`placement::capability_entry` — the folder's mode, never a pre-1.4.0
@@ -487,8 +447,8 @@ pub enum ProjectSyncSkip {
     /// assignment of a disabled skill is recorded `Disabled`, not synced) —
     /// see **Disabled** in `CONTEXT.md`. Only Enable re-materialises it.
     Disabled,
-    /// Assign only: the folder's one Deployment of this skill is still at
-    /// `path`, a project folder its harness no longer uses. Moving it is the
+    /// Assign only: the folder's Deployment of this skill is recorded at `path`,
+    /// out of place, and nothing of it in the folder. Moving it is the
     /// redeploy's (`core::redeploy`), as `REDEPLOY_PENDING` says of a global
     /// one: a second copy is never written beside it.
     RedeployPending { path: String },
@@ -609,9 +569,9 @@ impl std::fmt::Display for ProjectSyncReport {
 /// Deterministic engine: for each tool key in caller order, skip tools the
 /// skill is already assigned to (`AlreadyAssigned`, `Skipped { Disabled }`
 /// for a disabled row or any row of a skill disabled at skill grain, or
-/// `Skipped { RedeployPending }` for a Deployment still in the folder's former
-/// place, [`unmoved_deployment`] — `installed` answers whether a retired
-/// harness's may move at all), otherwise assign and sync — or, for a skill
+/// `Skipped { RedeployPending }` for a Deployment recorded in the folder's former
+/// place, `redeploy::pending_in_project` — `installed` answers whether a
+/// retired harness's may move at all), otherwise assign and sync — or, for a skill
 /// disabled at skill grain, record the assignment `Disabled` without syncing
 /// it (the operator's intent survives; Enable materialises it).
 ///
@@ -649,6 +609,8 @@ pub(crate) fn assign_skill_to_tools(
         }
         folders.push(folder);
     }
+    // What waits to move first, as the project view marks it.
+    let mut pending = redeploy::pending_in_project(store, installed, &project.id)?.places;
     for tool_key in &folders {
         // The folder is assigned when any row describes it; which state it
         // is in is the one presentation fold (`placement::fold_folder_rows`),
@@ -671,11 +633,9 @@ pub(crate) fn assign_skill_to_tools(
             ),
             Some(existing) => (
                 Some(existing.row.id),
-                match unmoved_deployment(store, installed, project, skill, tool_key)? {
-                    Some(at) => ProjectSyncOutcomeStatus::Skipped {
-                        reason: ProjectSyncSkip::RedeployPending {
-                            path: at.to_string_lossy().into_owned(),
-                        },
+                match pending.remove(&(skill.id.clone(), tool_key.clone())) {
+                    Some(path) => ProjectSyncOutcomeStatus::Skipped {
+                        reason: ProjectSyncSkip::RedeployPending { path },
                     },
                     None => ProjectSyncOutcomeStatus::AlreadyAssigned,
                 },

@@ -145,7 +145,11 @@ export function HarnessesPane({
             <p className="m-0 text-sm font-medium text-foreground">
               {redeploy.line.line}
             </p>
-            <p className="m-0 text-xs text-muted-foreground">{redeploy.line.hint}</p>
+            {redeploy.line.hints.map((hint) => (
+              <p key={hint} className="m-0 text-xs text-muted-foreground">
+                {hint}
+              </p>
+            ))}
           </div>
           {redeploy.line.action ? (
             <Button

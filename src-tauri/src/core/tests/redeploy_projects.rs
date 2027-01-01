@@ -124,7 +124,8 @@ fn pending_places(
     roots: &crate::core::environment::HostRoots,
     id: &str,
 ) -> anyhow::Result<std::collections::HashMap<(String, String), String>> {
-    pending_in_project(store, roots, id).map(|pending| pending.places)
+    let installed = crate::core::tool_adapters::installed_set_in(roots);
+    pending_in_project(store, &installed, id).map(|pending| pending.places)
 }
 
 fn skipped_missing(report: &RedeployReport) -> Vec<&str> {
@@ -430,7 +431,8 @@ fn a_harness_awaiting_its_rekey_can_be_dropped_under_its_own_key() {
         add_tools(&f, "p1", &[key, "claude_code"]);
         let old = deployed(&f, "p1", key, dir);
         let kept = deployed(&f, "p1", "claude_code", ".claude/skills/alpha");
-        let listed = pending_in_project(&f.store, &f.roots, "p1").unwrap();
+        let installed = crate::core::tool_adapters::installed_set_in(&f.roots);
+        let listed = pending_in_project(&f.store, &installed, "p1").unwrap();
         assert_eq!(listed.harnesses.keys().collect::<Vec<_>>(), vec![key]);
 
         crate::core::project_ops::configure_project_tools(
@@ -464,7 +466,8 @@ fn an_awaiting_harness_says_what_its_new_key_waits_for() {
     deployed(&f, "p1", "goose", ".goose/skills/alpha");
     deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
     let waits = || {
-        let pending = pending_in_project(&f.store, &f.roots, "p1").unwrap();
+        let installed = crate::core::tool_adapters::installed_set_in(&f.roots);
+        let pending = pending_in_project(&f.store, &installed, "p1").unwrap();
         let mut waits: Vec<_> = pending
             .harnesses
             .into_iter()
@@ -712,6 +715,25 @@ fn assigning_over_a_retired_harness_s_deployment_follows_its_successor() {
     );
     assert_eq!(pending(), 1);
     assert!(present(&old));
+
+    // Its copy deleted by hand, it waits all the same: the move deploys it anew.
+    // Both answers come from the one plan.
+    fs::remove_dir_all(&old).unwrap();
+    assert_eq!(pending(), 1);
+    assert!(matches!(
+        assign(),
+        Status::Skipped {
+            reason: ProjectSyncSkip::RedeployPending { .. }
+        }
+    ));
+
+    // With another row of the folder in place, the skill is where the folder
+    // reads: assigned, and nothing in the matrix waits, though the old
+    // Deployment is still offered a move.
+    deployed(&f, "p1", "openclaw", "skills/alpha");
+    assert_eq!(pending(), 0);
+    assert!(matches!(assign(), Status::AlreadyAssigned));
+    assert_eq!(f.preview().projects.moves, 1);
 }
 
 /// The preview tells moves from records, and the project view what waits: a live

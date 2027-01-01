@@ -1068,9 +1068,8 @@ export function projectSyncOutcome(
       if (counts.declined > 0) out.toast = toast("declined", out.notes.join("\n"));
       else if (counts.overwritten > 0)
         out.toast = toast("success", t(ctx.action === "toggleOn" ? "status.syncEnabled" : "projectsSurface.cellSynced"), detail);
-      else if (report.skipped_projects.length > 0) out.toast = toast("skipped", out.warnings[out.warnings.length - 1].title);
-      // Its warning says it all: nothing here is disabled.
-      else if (pendingMoves > 0) out.toast = toast("skipped", out.warnings[out.warnings.length - 1].title);
+      else if (report.skipped_projects.length > 0 || pendingMoves > 0)
+        out.toast = toast("skipped", out.warnings[out.warnings.length - 1].title);
       else if (counts.skipped > 0)
         out.toast = toast("skipped", t(ctx.action === "toggleOn" ? "projects.assignedWhileDisabled" : "projectsSurface.syncedWhileDisabled"));
       else out.toast = toast("success", t(ctx.action === "toggleOn" ? "status.syncEnabled" : "projectsSurface.cellSynced"));

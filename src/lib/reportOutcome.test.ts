@@ -3674,6 +3674,7 @@ describe("redeployOutcome", () => {
     const reasons: Record<Exclude<RedeployLeftReason, "in_use">, true> = {
       edited: true, not_ours: true, replaced: true, stale: true, removal_failed: true, holds_deployment: true,
       use_unknown: true,
+      local_source: true,
     };
     for (const reason of Object.keys(reasons) as RedeployLeftReason[]) {
       expect(i18n.exists(`redeploy.report.left.${reason}`), reason).toBe(true);

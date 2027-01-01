@@ -1722,8 +1722,8 @@ export type ProjectSyncSkip =
  */
 { reason: "disabled" } |
 /**
- *  Assign only: the folder's one Deployment of this skill is still at
- *  `path`, a project folder its harness no longer uses. Moving it is the
+ *  Assign only: the folder's Deployment of this skill is recorded at `path`,
+ *  out of place, and nothing of it in the folder. Moving it is the
  *  redeploy's (`core::redeploy`), as `REDEPLOY_PENDING` says of a global
  *  one: a second copy is never written beside it.
  */

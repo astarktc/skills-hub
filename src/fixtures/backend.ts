@@ -1781,10 +1781,10 @@ export function createFixtureBackend(
   // Onboarding
   // -------------------------------------------------------------------------
 
+  // The selection as Settings answers it (a stored retired key is the harness it
+  // became), as Rust `settings::onboarding_scan_selection` reads it.
   const scanScope = () =>
-    state.settings.scan_selected_tools_only && state.settings.global_selected_tools
-      ? state.settings.global_selected_tools
-      : state.installedTools;
+    (state.settings.scan_selected_tools_only ? settingsDto().global_selected_tools : null) ?? state.installedTools;
 
   const buildPlan = (): OnboardingPlan => {
     const scope = scanScope();
@@ -2255,10 +2255,19 @@ export function createFixtureBackend(
   }
   /** Rust `redeploy::pending_in_project`'s places, for one listed folder. */
   function pendingPlace(project: FixtureProject, folder: { skill_id: string; tool: string }): string | null {
-    const move = state.redeploy.moves.find(
+    const waiting = state.redeploy.moves.filter(
       (m) => m.projectId === project.id && m.skillId === folder.skill_id && m.folderKey === folder.tool && isPlanned(m) && !isBlocked(m) && movesOnDisk(m),
     );
-    return move?.from ?? null;
+    // With a row of the folder in place, the skill is where the folder reads.
+    const inPlace = project.assignments.some(
+      (a) =>
+        a.skill_id === folder.skill_id &&
+        projectFolderOf(a.tool) === projectFolderOf(folder.tool) &&
+        a.status !== "disabled" &&
+        a.synced_at !== null &&
+        !waiting.some((m) => m.rowId === a.id),
+    );
+    return inPlace ? null : (waiting[0]?.from ?? null);
   }
   const projectOf = (move: FixtureRedeployMove) => state.projects.find((p) => p.id === move.projectId);
   /** A move in a project whose folder is missing: nothing a run could do now. */
@@ -3375,13 +3384,13 @@ export function createFixtureBackend(
         // disabled at skill grain answers Disabled.
         const off = existing.disabled || isDisabledAssignment(existing);
         if (off) return outcomeOf(project, existing, skippedDisabled);
-        // Rust `unmoved_deployment`: every row of the folder still waits to move.
-        const unmoved = folderAssignments(project, skillId, tool).map((a) => (waitsForSuccessor(a.tool) ? undefined : project.places?.[a.id]));
+        // Rust: what the project view marks waiting (`redeploy::pending_in_project`).
+        const waitsAt = pendingPlace(project, { skill_id: skillId, tool: projectFolderOf(tool) });
         return outcomeOf(
           project,
           existing,
-          unmoved.every((path) => path !== undefined)
-            ? { status: "skipped", reason: { reason: "redeploy_pending", path: unmoved[0]! } }
+          waitsAt !== null
+            ? { status: "skipped", reason: { reason: "redeploy_pending", path: waitsAt } }
             : { status: "already_assigned" },
         );
       });
