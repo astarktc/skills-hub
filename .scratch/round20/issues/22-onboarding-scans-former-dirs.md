@@ -1,0 +1,69 @@
+# 22: Import scans a harness's former folders, on a review the backend holds
+
+Status: ready-for-agent
+
+**Blocked by:** 11, 12.
+
+**Spec:** `.scratch/round20/spec.md` § Wave B: grill Q10; user story 17; § "Redeploy (#108, absorbing #87)" →
+Onboarding. Moved out of ticket 11 (operator, 2027-01-01). Absorbs BACKLOG **#134**.
+
+**What to build:** Import finds skills the operator put in a harness's former folder (for example `~/.codex/skills`
+once ticket 12 moves Codex). What Import then removes or replaces is exactly what its review showed, decided against
+a snapshot of that review the backend holds, never against a plan re-derived at import time.
+
+**Why it is its own ticket:** ticket 11 built the scan and three review rounds each found a new way for Import to
+remove or replace a copy its review said would stay
+(`.scratch/reviews/round20-t11-redeploy-projects-review.md`). The scan was taken out of ticket 11 and Import restored
+to its earlier behaviour. The defect underneath is older than the scan: Import re-derives its plan and checks only
+that the chosen path is still in its group, so "remove the other copies" and the identical-original rule act on
+whatever the group holds at that moment (BACKLOG #134).
+
+## Acceptance criteria
+
+- [ ] **A review snapshot the backend holds.** The plan command issues a token for what it showed: each group's
+      entries with their paths **and physical identities**, and each entry's fate as shown (taken over, removed,
+      stays). The import command takes the token and the operator's choices. Under the guard it re-reads the disk and
+      acts only on entries that are still the ones shown; anything new, moved, changed in kind or reclassified is not
+      touched, and the result says the review changed and what was left. An unknown or expired token is refused with
+      nothing touched. This replaces the re-derived plan for every destructive decision, in current folders as well
+      as former ones.
+- [ ] **The scan (Q10).** Each harness's former dirs are scanned as that harness's; a harness in scope that uses a
+      folder now wins its attribution; what is ours is left out by physical identity, with the recorded path as the
+      fallback when an identity cannot be read. The plan and the import agree on scope.
+- [ ] **A copy shown as staying stays**, whatever the fresh disk state says. Cover every sequence the ticket 11
+      reviews found, each as a test with file-system assertions on the copy:
+  - the deploy batch's destination is the copy (another harness's current folder is this harness's former one),
+    by the same spelling and through an alias;
+  - the copy is reclassified while the review is open (a harness becomes detected; the former folder is renamed to
+    the current one);
+  - a folder that **contains** the copy is removed or replaced (a former folder linked into a nested bundle);
+  - the answered-overwrite retry of the same import, after the two folders were merged while the ask was open;
+  - the copy is a link whose target is a current original that the ordinary rule would remove.
+- [ ] **What happens to an original in a former folder is decided and shown.** Decide, with the operator, whether
+      Import may remove an identical one once its harness has the skill at its new place, or always leaves it and
+      says which harness shows the skill twice. The review says it before Import; the result says what happened,
+      with the path.
+- [ ] **Import's reader roster for a shared dir comes from placement**, resolved physically (two folder spellings for
+      one physical folder are one folder).
+- [ ] **Tests:** an onboarding scan of `~/.codex/skills` finding a foreign skill and ignoring our link (ticket 11's
+      carried test); the sequences above; the token's refusals; the pure review fold
+      (`src/lib/importReview.ts`) asserting keys and values.
+- [ ] **Fixture:** a former-folder Import in a scenario; the Import review and result screens checked in the fixture.
+- [ ] **CONTEXT.md:** Onboarding import and Former skills dir say what the snapshot guarantees.
+- [ ] `npm run version:check && npm run check` is green.
+
+## Notes
+
+- Review: Astra and Sol in parallel. Import removes originals: a removal lane (Q28).
+- Prior art to read before designing: `core/shown_copies.rs` (a backend token for what an ask showed, with the
+  entry's identity and contents); ticket 11's removed implementation, for what not to repeat: PR #34 up to
+  `cce7c08d` (`onboarding.rs`, `onboarding_import.rs` `Kept`, `ImportSelection.staying`, `DESTINATION_KEPT`).
+- Not parallel with ticket 12 (both change `core/onboarding_import.rs`; 12 carries the Import near-misses under the
+  shared-folder preference). Run it after 12.
+
+## Comments
+
+- 2027-01-01 (orchestrator): opened. The operator approved taking the former-folder scan out of ticket 11
+  (Quartermaster thread, 2027-01-01: "Approve the reduced PR scope and one additional targeted review"). Ticket 17
+  lists this ticket under "Blocked by": user story 17 is part of 1.4.0, and after ticket 12 `~/.codex/skills` is a
+  former folder Import would not look in. Alex can lift that.

@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-**Blocked by:** 09, 10, 11, 12, 13, 14, 15, 16, 18, 19, 21.
+**Blocked by:** 09, 10, 11, 12, 13, 14, 15, 16, 18, 19, 21, 22.
 
 **Spec:** `.scratch/round20/spec.md` § Wave B spec; user story 58. Release procedure: AGENTS.md § Release.
 
@@ -53,3 +53,7 @@ the operator can follow on his own machine.
   findings). It was wider than first read: the global batch, Enable and an answered Overwrite also lost a folder.
   CHANGELOG `[1.4.0]` should name it as a fix (a re-sync or deploy to a copy-only harness while the Library copy was
   missing deleted the deployed copy). The line above about reproducing it is settled.
+- 2027-01-01 (orchestrator): ticket 22 (Import scans former folders, on a backend-held review) added to "Blocked
+  by". It was ticket 11's Onboarding criterion, moved out with the operator's approval. Alex can lift it; without it
+  Import does not look in a folder ticket 12 retires (`~/.codex/skills`).
+

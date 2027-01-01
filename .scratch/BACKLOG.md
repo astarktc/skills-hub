@@ -5,7 +5,7 @@ commit that closes it (or that opens the effort/ticket which absorbs it — say 
 source pointer; re-verify it against the code before scheduling. Procedure and status vocabulary:
 `docs/agents/issue-tracker.md` § Lifecycle.
 
-Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#133**.
+Numbers are stable: never renumber; retire by deleting the line (history keeps it). Next free number: **#136**.
 
 Round 19 closed 2026-11-05 (`archive/round19/spec.md` § Closure — 2026-11-05); every line it carried was re-derived from
 the code that day (`archive/round19/closure/extract-{A..G}.md`).
@@ -29,7 +29,8 @@ Harness research behind #92 and #108–#110: `docs/design-inputs/2026-11-05-harn
 
 ## Now — evidence of unfinished work is strong
 
-(Round 20 Wave B is the queue.)
+(Round 20 Wave B is the queue.) #134 (Import's review is not bound to what it showed) was absorbed by
+`round20/issues/22` on 2027-01-01.
 
 - **#50 is the next removal-safety item, before ticket 14** (see Later). #129 closed 2026-12-31 (`4e5b4e53`).
 
@@ -50,6 +51,20 @@ code before scheduling.)
 
 ## Later — real, not urgent
 
+- **#133 An explicit Overwrite on a project assign can replace the operator's local source folder with a link.**
+  OpenClaw's project folder is a plain `skills/`, so a skills repository registered as a project can have a local
+  skill's source at the assignment's destination. Assign and re-sync raise `TARGET_EXISTS` and own nothing, but an
+  answered Overwrite replaces the source (`project_sync.rs` ~:324, ~:788, ~:1167; `sync_engine.rs` ~:381). Ticket 11
+  refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`); project sync and the global batch do not check
+  recorded local sources. Also: a recorded local source that no longer exists cannot be matched by identity, so a
+  write can land at exactly its path. Read at `cfac7623`, not run. Source: ticket 11 fix round 1 report;
+  `reviews/round20-t11-redeploy-projects-review.md`.
+- **#135 Two small upgrade and housekeeping gaps found by ticket 11.** (1) Nothing refreshes a project's managed
+  ignore block after a redeploy moves its Deployments: the old folder's pattern stays and the new folder shows as
+  untracked until the next ignore write (`gitignore.rs` ~:252). (2) By reading, a database at schema version 1–3
+  cannot upgrade: the V4 DDL already creates `content_hash` and `skill_name`, and the incremental route adds them
+  again (`skill_store.rs` ~:144–155, ~:716–727). Check whether any shipped build wrote versions 1–3 before fixing.
+  Source: ticket 11 build report and Astra's review.
 - **#130 The redeploy's ask: what ticket 21's reviews found outside it.** (1) An Overwrite answer for the folder in a
   move's way is bound to its rows and path, not to what the ask showed; the edited-copy answers now carry a token for
   that (`core/shown_copies.rs`). (2) Interrupted staged-replacement cleanup relies on the journaled identity alone
