@@ -1804,6 +1804,14 @@ fn a_project_deployment_in_a_global_folder_is_no_original() {
         home_assignment(&f, &root, &skill_id, tool, &at, copy);
         let before = recorded(&f, &skill_id);
 
+        let plan = crate::core::onboarding::build_onboarding_plan(
+            &f.paths.roots,
+            &f.paths.central_dir,
+            &f.store,
+            &OnboardingScanScope::Installed,
+        )
+        .unwrap();
+        assert_eq!(plan.copy_count, 0, "{case}: {plan:?}");
         let report = run(&f, &[replace("alpha", &place)], policy_off(false));
 
         assert_eq!(place.is_symlink(), !copy, "{case}: as it was deployed");

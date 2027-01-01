@@ -859,7 +859,7 @@ function App() {
       <RedeployOfferDialog
         layer={surface.layer("redeployOffer")}
         labelOf={labelOfTool}
-        onAccept={() => void redeploy.acceptOffer()}
+        onAccept={(shown) => void redeploy.acceptOffer(shown)}
         onDecline={redeploy.declineOffer}
         t={t}
       />

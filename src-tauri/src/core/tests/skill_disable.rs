@@ -2896,11 +2896,14 @@ fn a_pair_disable_of_amp_keeps_the_link_kimis_live_row_records() {
 fn after_the_redeploy_each_pair_disable_removes_its_own_artifact() {
     let (f, shared) = legacy_amp_kimi_pair();
     let roots = HostRoots::under_home(f.home());
+    let offered = crate::core::redeploy::preview(&f.store, &roots, &Default::default()).unwrap();
     crate::core::redeploy::redeploy(
         &f.store,
         &roots,
         &central_repo_of(&f.store),
-        &[],
+        &crate::core::redeploy::RedeployRequest::Offered {
+            fingerprint: offered.fingerprint,
+        },
         NOW,
         |_| {},
     )

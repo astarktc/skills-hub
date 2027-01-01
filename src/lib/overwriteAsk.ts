@@ -547,7 +547,8 @@ const moveKey = (move: Pick<RedeployMove, "project_id" | "skill_id" | "folder_ke
  * unfinished reads as the retry settled it; everything else the retry found
  * (its journal, left-behind copies, lost disables, copies still awaiting,
  * answers it refused as stale, harness entries it re-keyed) joins the report. A
- * project both runs skipped is reported once.
+ * project both runs skipped is reported once, and one the first run skipped is not
+ * reported skipped when the retry settled something in it: its folder was back.
  */
 export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport): RedeployReport {
   const retried = new Map(retry.moves.map((move) => [moveKey(move), move]));
@@ -577,6 +578,18 @@ export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport)
       .filter((move) => move.status.status !== "failed" && move.status.status !== "kept")
       .flatMap((move) => move.rows.map((row) => row.from)),
   );
+  const settledIn = new Set(
+    [
+      ...retry.moves.filter(
+        ({ status }) =>
+          status.status !== "failed" &&
+          status.status !== "kept" &&
+          !(status.status === "skipped" && status.reason === "disable_unfinished"),
+      ),
+      ...retry.journal.filter(({ status }) => status !== "awaiting_answer" && status !== "unfinished"),
+      ...retry.rekeyed,
+    ].map((item) => item.project_id),
+  );
   return {
     moves: [...moves, ...retry.moves.filter((move) => !firstKeys.has(moveKey(move)))],
     journal: [
@@ -591,9 +604,11 @@ export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport)
     lost_disables: [...first.lost_disables, ...retry.lost_disables],
     refused_answers: [...first.refused_answers, ...retry.refused_answers],
     skipped_projects: [
-      ...first.skipped_projects,
+      ...first.skipped_projects.filter((skip) => !settledIn.has(skip.project_id)),
       ...retry.skipped_projects.filter(
-        (skip) => !first.skipped_projects.some((earlier) => earlier.project_id === skip.project_id),
+        (skip) =>
+          settledIn.has(skip.project_id) ||
+          !first.skipped_projects.some((earlier) => earlier.project_id === skip.project_id),
       ),
     ],
     rekeyed: [...first.rekeyed, ...retry.rekeyed],

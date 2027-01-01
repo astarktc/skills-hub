@@ -58,12 +58,13 @@ export const commands = {
 	/**
 	 *  Redeploy: move every Deployment, global or in a project, placement says
 	 *  belongs somewhere else — deploy first, switch the rows with a journal, remove only what is
-	 *  provably ours — answering the one ask's `answers` from an earlier run of
-	 *  the same operator action. Answers one report over both scopes, the catalog
+	 *  provably ours. `request` is the work an offer showed, done or refused whole
+	 *  (`REDEPLOY_PREVIEW_CHANGED`), or the answers to the one ask that run raised.
+	 *  Answers one report over both scopes, the catalog
 	 *  read after it and the preview of what is still pending; the project world
 	 *  re-reads its own views. Streams progress. Not cancellable.
 	 */
-	redeployDeployments: (answers: RedeployAnswer[], onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { answers, onProgress }),
+	redeployDeployments: (request: RedeployRequest, onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { request, onProgress }),
 	getToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_tool_status"),
 	getProjectToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_project_tool_status"),
 	/**
@@ -457,6 +458,11 @@ tool: string;
 /**  Where the row records its artifact. */
 path: string } |
 /**
+ *  A redeploy did nothing: what it would do is not what its offer showed any
+ *  more. The operator is shown what there is now, and decides again.
+ */
+{ code: "REDEPLOY_PREVIEW_CHANGED" } |
+/**
  *  A sync target is occupied by a folder the app does not own. Every
  *  producer's row carries what the one overwrite ask shows (D12): the
  *  path, the folder's modification time and whether its content is
@@ -653,7 +659,14 @@ export type DestinationRefusal =
  *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
  *  said to be in the way. Raised by the redeploy.
  */
-"useUnknown";
+"useUnknown" |
+/**
+ *  A project's live assignment records the place, or its entry: a folder that
+ *  is a global one as well (the home folder registered as a project). What is
+ *  there is the project's, so Import neither deploys over it nor removes it.
+ *  Raised by Onboarding import.
+ */
+"projectDeployment";
 
 /**
  *  What the operator asked to disable or enable. Crosses the wire as itself:
@@ -2014,6 +2027,12 @@ export type RedeployPreview = {
 	 *  with a Deployment to move is in `harnesses` too.
 	 */
 	record_harnesses: string[],
+	/**
+	 *  The work itself, opaque: what a run of this offer names back
+	 *  ([`RedeployRequest::Offered`]), so that it does this or nothing. Equal for
+	 *  the same work ([`Work::fingerprint`]); empty when there is none.
+	 */
+	fingerprint: string,
 };
 
 /**  A streamed step of the redeploy. */
@@ -2062,6 +2081,21 @@ export type RedeployReport = {
 	 */
 	rekeyed: RekeyedHarness[],
 };
+
+/**  What a run is asked to do. Input only. */
+export type RedeployRequest =
+/**
+ *  The work an offer showed, by its [`RedeployPreview::fingerprint`]. Planned
+ *  again under the guard: if it is not that work any more, nothing is done
+ *  (`REDEPLOY_PREVIEW_CHANGED`).
+ */
+{ request: "offered"; fingerprint: string } |
+/**
+ *  The answers to the one ask the run raised: only the moves and the old copies
+ *  they name, each as the ask showed it. Work that appeared since waits for the
+ *  next offer.
+ */
+{ request: "answered"; answers: RedeployAnswer[] };
 
 /**
  *  `redeploy_deployments`' answer: its report, the catalog read after it and

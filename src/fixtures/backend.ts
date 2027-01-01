@@ -57,6 +57,7 @@ import type {
   RedeployPreview,
   RedeployProgress,
   RedeployReport,
+  RedeployRequest,
   RedeployResultDto,
   PropagationScope,
   PropagationSkip,
@@ -2294,6 +2295,17 @@ export function createFixtureBackend(
       const onDisk = workable.filter(movesOnDisk).length;
       return { moves: onDisk, records: workable.length - onDisk, blocked: scoped.length - workable.length };
     };
+    // Rust `Work::fingerprint`: what there is to do, never how much of it.
+    const work = [
+      ...state.redeploy.awaiting
+        .filter((move) => !folderGone(move) && !waitsForSuccessor(move.tool))
+        .map((move) => ["journal", move.entryId, move.from]),
+      ...moves
+        .filter((move) => !isBlocked(move))
+        .map((move) => ["move", move.projectId ?? null, move.rowId, move.tool, move.from, move.to, movesOnDisk(move)]),
+      ...state.projects.flatMap(staleProjectTools).map((entry) => ["entry", entry.project_id, entry.from, entry.to]),
+      ...retiredSelection().map((from) => ["selected", from]),
+    ].map((item) => JSON.stringify(item));
     const named = (onDisk: boolean) =>
       moves.filter((move) => !isBlocked(move) && movesOnDisk(move) === onDisk).map((move) => move.tool);
     return {
@@ -2303,6 +2315,7 @@ export function createFixtureBackend(
       journal: state.redeploy.awaiting.filter((move) => !folderGone(move) && !waitsForSuccessor(move.tool)).length,
       harnesses: [...new Set(named(true))],
       record_harnesses: [...new Set([...named(false), ...entries])],
+      fingerprint: work.sort().join("\n"),
     };
   };
 
@@ -2362,9 +2375,20 @@ export function createFixtureBackend(
    * the harness entries under a key no catalog lists are re-keyed.
    */
   const redeployDeployments = async (
-    answers: RedeployAnswer[],
+    request: RedeployRequest,
     onProgress: ProgressSink<RedeployProgress>,
   ): Promise<RedeployResultDto> => {
+    // Rust: the work the offer showed, or nothing; a retry does what its answers name.
+    if (request.request === "offered" && request.fingerprint !== redeployPreview().fingerprint)
+      fail({ code: "REDEPLOY_PREVIEW_CHANGED" });
+    const answers = request.request === "answered" ? request.answers : [];
+    const offered = request.request === "offered";
+    const entryNamed = (move: FixtureRedeployMove) =>
+      offered || answers.some((a) => a.question === "edited_copy" && a.entry_id === (move.entryId ?? ""));
+    const moveNamed = (move: FixtureRedeployMove) =>
+      offered || answers.some((a) => a.question === "occupied" && namesMove(a, move));
+    const staleBefore = offered ? state.projects.flatMap(staleProjectTools) : [];
+    const selectedBefore = offered ? retiredSelection() : [];
     const report: RedeployReport = {
       moves: [],
       journal: [],
@@ -2418,13 +2442,13 @@ export function createFixtureBackend(
       in_use_by: null,
     });
     const total = [
-      ...state.redeploy.awaiting.filter((move) => !waitsForSuccessor(move.tool)),
-      ...state.redeploy.moves.filter(isPlanned),
+      ...state.redeploy.awaiting.filter((move) => entryNamed(move) && !waitsForSuccessor(move.tool)),
+      ...state.redeploy.moves.filter((move) => moveNamed(move) && isPlanned(move)),
     ].filter((move) => !folderGone(move)).length;
     let done = 0;
     const awaiting: FixtureRedeployMove[] = [];
     for (const move of state.redeploy.awaiting) {
-      if (skipGone(move) || waitsForSuccessor(move.tool)) {
+      if (!entryNamed(move) || skipGone(move) || waitsForSuccessor(move.tool)) {
         awaiting.push(move);
         continue;
       }
@@ -2463,7 +2487,7 @@ export function createFixtureBackend(
     }
     const remaining: FixtureRedeployMove[] = [];
     for (const move of state.redeploy.moves) {
-      if (!isPlanned(move) || skipGone(move)) {
+      if (!moveNamed(move) || !isPlanned(move) || skipGone(move)) {
         remaining.push(move);
         continue;
       }
@@ -2607,14 +2631,19 @@ export function createFixtureBackend(
       }
     }
     state.redeploy = { moves: remaining, awaiting };
-    for (const from of retiredSelection()) {
+    for (const from of selectedBefore) {
       const to = toolByKey(from)!.key;
       report.rekeyed.push({ project_id: null, from, to });
       const selected = state.settings.global_selected_tools ?? [];
       state.settings.global_selected_tools = [...new Set(selected.map((tool) => (tool === from ? to : tool)))];
     }
     for (const project of state.projects) {
-      const stale = staleProjectTools(project);
+      // The entries offered, and each one a move of this run emptied.
+      const stale = staleProjectTools(project).filter(
+        ({ from }) =>
+          staleBefore.some((entry) => entry.project_id === project.id && entry.from === from) ||
+          report.moves.some((moved) => moved.project_id === project.id && moved.rows.some((row) => row.tool === from)),
+      );
       report.rekeyed.push(...stale);
       const became = new Map(stale.map((entry) => [entry.from, entry.to]));
       project.tools = [...new Set(project.tools.map((tool) => became.get(tool) ?? tool))];
@@ -2870,7 +2899,7 @@ export function createFixtureBackend(
       await pause(60);
       return { finished: null, preview: redeployPreview() };
     },
-    redeployDeployments: async (answers, onProgress) => redeployDeployments(answers, onProgress),
+    redeployDeployments: async (request, onProgress) => redeployDeployments(request, onProgress),
     getToolStatus: async () => {
       await pause(80);
       return toolStatus();

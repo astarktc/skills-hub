@@ -34,7 +34,7 @@ use crate::core::onboarding_import::{
     import_onboarding_selection as import_onboarding_selection_core, ImportPhase, ImportPolicy,
     ImportReport, ImportSelection,
 };
-use crate::core::redeploy::{RedeployAnswer, RedeployPreview, RedeployProgress, RedeployReport};
+use crate::core::redeploy::{RedeployPreview, RedeployProgress, RedeployReport, RedeployRequest};
 use crate::core::refresh::{
     refresh_managed_skills as refresh_managed_skills_core, RefreshPhase, RefreshReport,
     RefreshSelection,
@@ -577,8 +577,9 @@ pub struct RedeployLaunchCheck {
 
 /// Redeploy: move every Deployment, global or in a project, placement says
 /// belongs somewhere else — deploy first, switch the rows with a journal, remove only what is
-/// provably ours — answering the one ask's `answers` from an earlier run of
-/// the same operator action. Answers one report over both scopes, the catalog
+/// provably ours. `request` is the work an offer showed, done or refused whole
+/// (`REDEPLOY_PREVIEW_CHANGED`), or the answers to the one ask that run raised.
+/// Answers one report over both scopes, the catalog
 /// read after it and the preview of what is still pending; the project world
 /// re-reads its own views. Streams progress. Not cancellable.
 #[tauri::command]
@@ -586,7 +587,7 @@ pub struct RedeployLaunchCheck {
 pub async fn redeploy_deployments(
     app: tauri::AppHandle,
     store: State<'_, SkillStore>,
-    answers: Vec<RedeployAnswer>,
+    request: RedeployRequest,
     on_progress: Channel<RedeployProgress>,
 ) -> Result<RedeployResultDto, CommandError> {
     let store = store.inner().clone();
@@ -596,7 +597,7 @@ pub async fn redeploy_deployments(
             &store,
             &paths.roots,
             &paths.central_dir,
-            &answers,
+            &request,
             now_ms(),
             |progress| {
                 let _ = on_progress.send(progress);

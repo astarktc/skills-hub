@@ -1443,6 +1443,15 @@ export function importOutcome(
       // The same skip policy as the bulk sync fold: a Disabled pair is
       // skipped by design, silently — never a sync failure.
       if (isDisabledSkip(target)) continue;
+      // A project's Deployment is there: left by design, never a failure to retry.
+      if (
+        target.status.status === "skipped" &&
+        target.status.error.code === "DESTINATION_REFUSED" &&
+        target.status.error.reason === "projectDeployment"
+      ) {
+        out.notes.push(`${name}: ${errorMessage(ctx, target.status.error)}`);
+        continue;
+      }
       if (target.status.status === "declined") {
         if (wentAhead) declined++;
         out.notes.push(declinedNote(ctx, name, target.tool_key));

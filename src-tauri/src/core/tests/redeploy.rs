@@ -27,8 +27,8 @@ use crate::core::placement::PlacementSettings;
 use crate::core::redeploy::{
     finish_journal, preview, recorders, redeploy, redeploy_unlocked, take_finished_journal,
     test_seams, EditedCopy, EditedCopyDecision, JournalStatus, Recorders, RedeployAnswer,
-    RedeployCause, RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip,
-    RedeployStatus, Row,
+    RedeployCause, RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport,
+    RedeployRequest, RedeploySkip, RedeployStatus, Row,
 };
 use crate::core::removal_fence::{central_repo_of, EntryId};
 use crate::core::shown_copies;
@@ -66,12 +66,24 @@ impl Fixture {
     pub(super) fn install(&self, key: &str) {
         mark_installed_in(&self.roots, adapter_by_key(key).expect("adapter"));
     }
+    /// What the app asks: the work offered now, or the answers to an ask.
+    pub(super) fn request(&self, answers: &[RedeployAnswer]) -> RedeployRequest {
+        if answers.is_empty() {
+            RedeployRequest::Offered {
+                fingerprint: self.preview().fingerprint,
+            }
+        } else {
+            RedeployRequest::Answered {
+                answers: answers.to_vec(),
+            }
+        }
+    }
     pub(super) fn run(&self, answers: &[RedeployAnswer]) -> RedeployReport {
         redeploy(
             &self.store,
             &self.roots,
             &self.central_dir(),
-            answers,
+            &self.request(answers),
             NOW,
             |_| {},
         )
@@ -285,7 +297,7 @@ fn the_old_artifact_is_present_until_the_new_one_is_recorded() {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[],
+            &f.request(&[]),
             NOW,
             |_| {},
         )
@@ -1118,7 +1130,7 @@ fn an_overwrite_for_a_row_recreated_since_is_refused() {
 
 /// Astra round 1, finding 2 (answer identity): a Delete answered for one
 /// journal entry never deletes a later entry's copy at the same key and
-/// path. The later copy is asked about again; the answer is refused.
+/// path. The answer is refused, and the later copy waits for the next offer.
 #[test]
 fn an_old_delete_answer_never_deletes_a_later_entrys_copy() {
     let f = agents_fixture(&["codex"]);
@@ -1149,10 +1161,9 @@ fn an_old_delete_answer_never_deletes_a_later_entrys_copy() {
 
     let report = f.run(&[first]);
 
-    assert_eq!(report.journal.len(), 1);
-    assert_eq!(report.journal[0].entry_id, later);
-    assert_eq!(report.journal[0].status, JournalStatus::AwaitingAnswer);
     assert_eq!(report.refused_answers.len(), 1, "{report:#?}");
+    assert!(report.journal.is_empty(), "it names no entry there is");
+    assert_eq!(f.store.list_redeploy_journal().unwrap()[0].id, later);
     assert_eq!(
         fs::read_to_string(old.join("local.txt")).unwrap(),
         "edited again",
@@ -1661,7 +1672,7 @@ fn crash(f: &Fixture, arm: fn()) {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[],
+            &f.request(&[]),
             NOW,
             |_| {},
         )
@@ -2254,7 +2265,7 @@ fn an_overwrite_interrupted_after_the_swap_is_finished_under_the_answer() {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[occupied(&f, OverrideDecision::Overwrite)],
+            &f.request(&[occupied(&f, OverrideDecision::Overwrite)]),
             NOW,
             |_| {},
         )
@@ -2295,7 +2306,7 @@ fn xum_overwrite_interrupted(arm: fn()) -> (Fixture, PathBuf, PathBuf, RedeployA
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            std::slice::from_ref(&answer),
+            &f.request(std::slice::from_ref(&answer)),
             NOW,
             |_| {},
         )
@@ -2477,7 +2488,7 @@ fn an_overwrite_with_no_old_copy_interrupted_before_the_swap_keeps_the_only_copy
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            &[occupied(&f, OverrideDecision::Overwrite)],
+            &f.request(&[occupied(&f, OverrideDecision::Overwrite)]),
             NOW,
             |_| {},
         )
@@ -2532,7 +2543,7 @@ fn r5_pre_swap_missing_old_unusable_destination_keeps_recovery() {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            std::slice::from_ref(&answer),
+            &f.request(std::slice::from_ref(&answer)),
             NOW,
             |_| {},
         )
@@ -2784,7 +2795,7 @@ fn f12_a_cut_replacement_never_forgets_an_unserved_skill() {
                 &f.roots,
                 &f.central_dir(),
                 &PlacementSettings::default(),
-                std::slice::from_ref(&answer),
+                &f.request(std::slice::from_ref(&answer)),
                 NOW,
                 |_| {},
             )

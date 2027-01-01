@@ -21,6 +21,7 @@ const COMMAND_ERROR_CODE_MAP = {
   TOOL_NOT_INSTALLED: true,
   TARGET_DISABLED: true,
   REDEPLOY_PENDING: true,
+  REDEPLOY_PREVIEW_CHANGED: true,
   TARGET_EXISTS: true,
   TOOL_NOT_WRITABLE: true,
   SKILL_INVALID: true,
@@ -113,6 +114,7 @@ const DESTINATION_REFUSAL_KEYS: Record<DestinationRefusal, string> = {
   localSource: "errors.destinationRefused.localSource",
   usedByDeployment: "errors.destinationRefused.usedByDeployment",
   useUnknown: "errors.destinationRefused.useUnknown",
+  projectDeployment: "errors.destinationRefused.projectDeployment",
 };
 
 // Exhaustive over the generated reason union: a new refusal fails the build
@@ -159,6 +161,9 @@ export function describeCommandError(
       // A skip reason, not a failure: the Deployment waits for Move
       // Deployments, which moves it without orphaning its old folder.
       return t("errors.redeployPending", { tool: toolLabel(t, e.tool), path: e.path });
+    case "REDEPLOY_PREVIEW_CHANGED":
+      // Refused whole: what there is now is offered again.
+      return t("errors.redeployPreviewChanged");
     case "TARGET_EXISTS":
       return t("errors.targetExists");
     case "TOOL_NOT_WRITABLE":

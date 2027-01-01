@@ -12,6 +12,7 @@ const preview = (over: Partial<RedeployPreview> = {}): RedeployPreview => ({
   journal: 0,
   harnesses: [],
   record_harnesses: [],
+  fingerprint: "",
   ...over,
 });
 

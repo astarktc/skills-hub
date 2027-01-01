@@ -1091,6 +1091,8 @@ pub(crate) mod test_seams {
     }
 
     /// Undoes one [`fail_resolution`] when dropped.
+    // Its one test needs links, made unprivileged on Unix alone.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) struct ResolutionGuard(PathBuf);
 
     impl Drop for ResolutionGuard {
@@ -1101,6 +1103,7 @@ pub(crate) mod test_seams {
 
     /// Resolving `path`, spelled so, fails here as a transient I/O error does:
     /// not "nothing is there". Whoever asked the OS itself before is not touched.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn fail_resolution(path: &Path) -> ResolutionGuard {
         UNRESOLVABLE.with(|cell| cell.borrow_mut().push(path.to_path_buf()));
         ResolutionGuard(path.to_path_buf())

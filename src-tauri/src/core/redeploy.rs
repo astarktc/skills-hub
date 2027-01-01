@@ -33,7 +33,9 @@
 //!   the launch offer, the Harnesses pane's line and (tickets 12, 14) every
 //!   confirmation's "would move N".
 //! * [`redeploy`] — the mutation, under `mutation_guard::serialized`, with
-//!   progress and no cancel; [`redeploy_unlocked`] is the seam a composite
+//!   progress and no cancel: the work a preview showed, by its fingerprint, or
+//!   nothing; then, as the same action's retry, what the answers to its ask name
+//!   ([`RedeployRequest`]); [`redeploy_unlocked`] is the seam a composite
 //!   (a setting change that redeploys) calls inside its own guarded section.
 //! * [`finish_journal`] — the launch check's first step: finish every journal
 //!   entry a crash left, before anything else can mutate.
@@ -103,11 +105,12 @@
 //! central repo (`commands::installer_paths`).
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use specta::Type;
 use uuid::Uuid;
 
@@ -172,6 +175,10 @@ pub struct RedeployPreview {
     /// The harnesses only records of which change: what it says is updated. One
     /// with a Deployment to move is in `harnesses` too.
     pub record_harnesses: Vec<String>,
+    /// The work itself, opaque: what a run of this offer names back
+    /// ([`RedeployRequest::Offered`]), so that it does this or nothing. Equal for
+    /// the same work ([`Work::fingerprint`]); empty when there is none.
+    pub fingerprint: String,
 }
 
 /// A scope's planned work, by whether anything on disk moves.
@@ -533,6 +540,20 @@ pub enum RedeployAnswer {
     },
 }
 
+/// What a run is asked to do. Input only.
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum RedeployRequest {
+    /// The work an offer showed, by its [`RedeployPreview::fingerprint`]. Planned
+    /// again under the guard: if it is not that work any more, nothing is done
+    /// (`REDEPLOY_PREVIEW_CHANGED`).
+    Offered { fingerprint: String },
+    /// The answers to the one ask the run raised: only the moves and the old copies
+    /// they name, each as the ask showed it. Work that appeared since waits for the
+    /// next offer.
+    Answered { answers: Vec<RedeployAnswer> },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum EditedCopyDecision {
@@ -551,8 +572,10 @@ pub fn preview(
     settings: &PlacementSettings,
 ) -> Result<RedeployPreview> {
     let installed = installed_set_in(roots);
+    let work = Work::read(store, roots, &installed, settings)?;
     let mut preview = RedeployPreview {
-        journal: workable_journal(store, &installed)?.entries.len() as u32,
+        journal: work.journal.len() as u32,
+        fingerprint: work.fingerprint()?,
         ..RedeployPreview::default()
     };
     let name = |key: &str, harnesses: &mut Vec<String>| {
@@ -560,8 +583,7 @@ pub fn preview(
             harnesses.push(key.to_string());
         }
     };
-    let plan = plan(store, roots, &installed, settings)?;
-    for planned in &plan.moves {
+    for planned in &work.plan.moves {
         let counts = match planned.scope {
             Scope::Global => &mut preview.global,
             Scope::Project(_) => &mut preview.projects,
@@ -580,26 +602,26 @@ pub fn preview(
             name(&row.tool, harnesses);
         }
     }
-    let selection = settings::retired_selection_keys(store, &installed)?;
-    let project_entries = plan.stale_tools.iter().map(|stale| stale.from.clone());
-    for from in project_entries.chain(selection.into_iter().map(|(from, _)| from)) {
+    let project_entries = work.plan.stale_tools.iter().map(|stale| &stale.from);
+    for from in project_entries.chain(work.selection.iter().map(|(from, _)| from)) {
         preview.harness_entries += 1;
-        name(&from, &mut preview.record_harnesses);
+        name(from, &mut preview.record_harnesses);
     }
     Ok(preview)
 }
 
 /// Run the redeploy: finish the journal, then every move (see the module
-/// docs), with `answers` from the one ask of an earlier run of the same
-/// operator action. Per-move outcomes are report data; only a store failure
-/// fails the whole operation.
+/// docs) — the work an offer showed, or nothing; or, in the retry of the same
+/// operator action, what the answers to its one ask name ([`RedeployRequest`]).
+/// Per-move outcomes are report data; a changed offer and a store failure fail the
+/// whole operation.
 ///
 /// Mutation entry point: serialised against every other Sync-target mutation.
 pub fn redeploy(
     store: &SkillStore,
     roots: &HostRoots,
     central_dir: &Path,
-    answers: &[RedeployAnswer],
+    request: &RedeployRequest,
     now: i64,
     on_progress: impl FnMut(RedeployProgress),
 ) -> Result<RedeployReport> {
@@ -609,7 +631,7 @@ pub fn redeploy(
             roots,
             central_dir,
             &PlacementSettings::default(),
-            answers,
+            request,
             now,
             on_progress,
         )
@@ -623,7 +645,7 @@ pub(crate) fn redeploy_unlocked(
     roots: &HostRoots,
     central_dir: &Path,
     settings: &PlacementSettings,
-    answers: &[RedeployAnswer],
+    request: &RedeployRequest,
     now: i64,
     mut on_progress: impl FnMut(RedeployProgress),
 ) -> Result<RedeployReport> {
@@ -635,19 +657,30 @@ pub(crate) fn redeploy_unlocked(
         installed: &installed,
         now,
     };
+    // Read once for the whole operation: what is compared is what is done.
+    let mut work = Work::read(store, roots, &installed, settings)?;
+    let answers: &[RedeployAnswer] = match request {
+        RedeployRequest::Offered { fingerprint } => {
+            if work.fingerprint()? != *fingerprint {
+                anyhow::bail!(SignalError::RedeployPreviewChanged);
+            }
+            &[]
+        }
+        RedeployRequest::Answered { answers } => {
+            work.keep_named_by(answers);
+            answers
+        }
+    };
     let mut report = RedeployReport::default();
-    let Workable {
-        entries: journal,
-        missing_projects,
-    } = workable_journal(store, &installed)?;
-    for project_id in &missing_projects {
+    for project_id in work.journal_waits.iter().chain(&work.plan.missing_projects) {
         report.skip_folder_missing(project_id);
     }
-    // The layout is read once per scope for the whole operation.
-    let plan = plan(store, roots, &installed, settings)?;
-    for project_id in &plan.missing_projects {
-        report.skip_folder_missing(project_id);
-    }
+    let Work {
+        journal,
+        plan,
+        selection,
+        ..
+    } = work;
     let planned = plan.moves;
     let total = (journal.len() + planned.len()) as u32;
     let mut done = 0u32;
@@ -685,8 +718,130 @@ pub(crate) fn redeploy_unlocked(
         report.moves.push(moved);
     }
     settle_in_use(&ctx, &mut report)?;
-    rekey_harnesses(store, &installed, &mut report)?;
+    rekey_harnesses(
+        store,
+        &installed,
+        &plan.stale_tools,
+        !selection.is_empty(),
+        &mut report,
+    )?;
     Ok(report)
+}
+
+/// Everything there is to do now: what an offer shows and a run of it does, read
+/// in one place so that the two can be compared ([`Work::fingerprint`]).
+struct Work {
+    journal: Vec<RedeployJournalRecord>,
+    /// The projects journal entries wait for, their folder missing.
+    journal_waits: Vec<String>,
+    plan: Plan,
+    /// The saved selection's entries to re-key, as `(from, to)`.
+    selection: Vec<(String, String)>,
+}
+
+impl Work {
+    fn read(
+        store: &SkillStore,
+        roots: &HostRoots,
+        installed: &InstalledSet,
+        settings: &PlacementSettings,
+    ) -> Result<Self> {
+        let journal = workable_journal(store, installed)?;
+        Ok(Self {
+            journal: journal.entries,
+            journal_waits: journal.missing_projects,
+            plan: plan(store, roots, installed, settings)?,
+            selection: settings::retired_selection_keys(store, installed)?,
+        })
+    }
+
+    /// The work as one opaque text: the journal entries to settle, each move's rows
+    /// with where they are, where they go and in which mode, and whether that moves
+    /// anything or changes a record, and the harness entries to re-key. Not counted:
+    /// what a run would do nothing about ([`Planned::blocked`], a missing project),
+    /// nor what changes none of it (a row's last status). Empty for no work.
+    ///
+    /// Equal work has an equal text on any run of the app, so it can also be kept: a
+    /// declined offer's is that offer's (ticket 12).
+    fn fingerprint(&self) -> Result<String> {
+        let mut items = Vec::new();
+        for entry in &self.journal {
+            items.push(serde_json::to_string(&(
+                "journal",
+                &entry.id,
+                &entry.state,
+                &entry.old_path,
+                &entry.new_path,
+            ))?);
+        }
+        for planned in self.plan.moves.iter().filter(|planned| !planned.blocked) {
+            let mut rows: Vec<_> = planned
+                .rows
+                .iter()
+                .map(|row| {
+                    let disabled = row.status == SyncStatus::Disabled;
+                    (
+                        &row.id,
+                        &row.tool,
+                        &row.target_path,
+                        row.mode.as_str(),
+                        disabled,
+                        row.owns_artifact(),
+                    )
+                })
+                .collect();
+            rows.sort();
+            items.push(serde_json::to_string(&(
+                "move",
+                planned.scope.project_id(),
+                &planned.skill.id,
+                planned.folder_key,
+                planned.dest.to_string_lossy(),
+                planned.mode.first_attempt().as_str(),
+                planned.moves_on_disk(),
+                rows,
+            ))?);
+        }
+        for stale in &self.plan.stale_tools {
+            items.push(serde_json::to_string(&("entry", stale))?);
+        }
+        for selected in &self.selection {
+            items.push(serde_json::to_string(&("selected", selected))?);
+        }
+        if items.is_empty() {
+            return Ok(String::new());
+        }
+        items.sort();
+        Ok(hex::encode(Sha256::digest(items.join("\n"))))
+    }
+
+    /// Keep what `answers` name, and nothing else: the moves asked about, the
+    /// journaled old copies, and the projects of theirs whose folder is gone.
+    fn keep_named_by(&mut self, answers: &[RedeployAnswer]) {
+        let about = |project: &Option<String>| {
+            answers.iter().any(|answer| match answer {
+                RedeployAnswer::Occupied { project_id, .. }
+                | RedeployAnswer::EditedCopy { project_id, .. } => project_id == project,
+            })
+        };
+        self.journal_waits.retain(|id| about(&Some(id.clone())));
+        self.plan
+            .missing_projects
+            .retain(|id| about(&Some(id.clone())));
+        self.journal.retain(|entry| {
+            answers.iter().any(|answer| {
+                matches!(answer, RedeployAnswer::EditedCopy { entry_id, .. } if *entry_id == entry.id)
+            })
+        });
+        self.plan.moves.retain(|planned| {
+            answers.iter().any(|answer| {
+                matches!(answer, RedeployAnswer::Occupied { project_id, skill_id, folder_key, .. }
+                    if planned.is_named_by(project_id.as_deref(), skill_id, folder_key))
+            })
+        });
+        self.plan.stale_tools.clear();
+        self.selection.clear();
+    }
 }
 
 /// The journal entries a run can settle now ([`workable_journal`]).
@@ -721,24 +876,43 @@ fn workable_journal(store: &SkillStore, installed: &InstalledSet) -> Result<Work
 /// saved selection, and in each project ([`stale_project_tools`] — a key some
 /// row of the project still carries stays, or dropping that harness would no
 /// longer reach the row). A retired key waits for its successor, as its rows do
-/// ([`plan`]).
+/// ([`plan`]). Only what the run was for: the entries `planned` and, with
+/// `selection`, the saved selection's, plus the entry each move of this run emptied,
+/// which goes with the move.
 fn rekey_harnesses(
     store: &SkillStore,
     installed: &InstalledSet,
+    planned: &[RekeyedHarness],
+    selection: bool,
     report: &mut RedeployReport,
 ) -> Result<()> {
-    for (from, to) in settings::rekey_folder_selection(store, installed)? {
-        report.rekeyed.push(RekeyedHarness {
-            project_id: None,
-            from,
-            to,
-        });
+    if selection {
+        for (from, to) in settings::rekey_folder_selection(store, installed)? {
+            report.rekeyed.push(RekeyedHarness {
+                project_id: None,
+                from,
+                to,
+            });
+        }
     }
+    let emptied: HashSet<(String, String)> = report
+        .moves
+        .iter()
+        .filter_map(|moved| Some((moved.project_id.clone()?, &moved.rows)))
+        .flat_map(|(project, rows)| {
+            rows.iter()
+                .map(move |row| (project.clone(), row.tool.clone()))
+        })
+        .collect();
     for project in store.list_projects()? {
         if !project_ops::project_folder_exists(&project) {
             continue;
         }
         for stale in stale_project_tools(store, &project, installed)? {
+            let moved = emptied.contains(&(project.id.clone(), stale.from.clone()));
+            if !moved && !planned.contains(&stale) {
+                continue;
+            }
             store.rekey_project_tool(&project.id, &stale.from, &stale.to)?;
             report.rekeyed.push(stale);
         }

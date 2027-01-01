@@ -534,8 +534,22 @@ describe("the redeploy's ask", () => {
       [null, "kept"],
       ["p1", "moved"],
     ]);
-    expect(merged.skipped_projects).toHaveLength(1);
+    expect(merged.skipped_projects).toEqual(both.skipped_projects);
     expect(merged.rekeyed).toHaveLength(1);
+
+    // The skipped project's folder was back: it is not said missing beside what
+    // the retry settled there. What settled nothing there leaves the skip.
+    const back = (retry: Partial<RedeployReport>) =>
+      mergeRedeployRetry(both, { ...EMPTY, ...retry }).skipped_projects.map((skip) => skip.project_id);
+    const gone = { ...both.moves[1], project_id: "gone" };
+    const entry = { entry_id: "e", project_id: "gone", skill_id: "a", skill_name: "a", tool: "goose", path: "/gone/a" };
+    expect(back({ moves: [{ ...gone, status: { status: "unchanged" } }] })).toEqual([]);
+    expect(back({ journal: [{ ...entry, status: "finished" }] })).toEqual([]);
+    expect(back({ rekeyed: [{ project_id: "gone", from: "goose", to: "agents_skills" }] })).toEqual([]);
+    expect(back({ moves: [gone] })).toEqual(["gone"]);
+    expect(back({ moves: [{ ...gone, status: { status: "kept", reason: "declined" } }] })).toEqual(["gone"]);
+    expect(back({ journal: [{ ...entry, status: "unfinished" }] })).toEqual(["gone"]);
+    expect(back({ moves: [{ ...both.moves[1], status: { status: "moved" } }] })).toEqual(["gone"]);
   });
 
   it("a folder the first run kept for a row the retry moved is the retry's to report", () => {

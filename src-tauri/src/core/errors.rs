@@ -125,6 +125,10 @@ pub enum SignalError {
     /// conflict's other copies — left it in place. `detail` is diagnostic
     /// text, not user copy. Owned by `core::onboarding_import`.
     IdentityUnknown { path: String, detail: String },
+    /// What a redeploy would do is not what the operator was shown: refused under
+    /// the guard with nothing touched (spec: "the preview changed under the
+    /// confirmation"). Owned by `core::redeploy`.
+    RedeployPreviewChanged,
     /// A removal (Delete, Disable, unassign, an overwrite's replacement,
     /// Import's original removal, the git cache's clean retry and age-out)
     /// was refused at physical admission: the entry `path` physically names —
@@ -284,6 +288,9 @@ impl fmt::Display for SignalError {
             }
             SignalError::CredentialStoreUnavailable { detail } => {
                 write!(f, "OS credential store unavailable: {detail}")
+            }
+            SignalError::RedeployPreviewChanged => {
+                write!(f, "what the redeploy would do changed since it was shown")
             }
             SignalError::IdentityUnknown { path, detail } => {
                 write!(f, "content could not be compared: {path}: {detail}")
@@ -524,6 +531,9 @@ pub enum CommandError {
         /// Where the row records its artifact.
         path: String,
     },
+    /// A redeploy did nothing: what it would do is not what its offer showed any
+    /// more. The operator is shown what there is now, and decides again.
+    RedeployPreviewChanged,
     /// A sync target is occupied by a folder the app does not own. Every
     /// producer's row carries what the one overwrite ask shows (D12): the
     /// path, the folder's modification time and whether its content is
@@ -907,6 +917,7 @@ impl From<SignalError> for CommandError {
             SignalError::CredentialStoreUnavailable { detail } => {
                 CommandError::CredentialStoreUnavailable { detail }
             }
+            SignalError::RedeployPreviewChanged => CommandError::RedeployPreviewChanged,
             SignalError::IdentityUnknown { path, detail } => {
                 CommandError::IdentityUnknown { path, detail }
             }

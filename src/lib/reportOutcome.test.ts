@@ -1645,6 +1645,15 @@ describe("importOutcome", () => {
     const [tone, message] = expected[name];
     expect(out.toast).toEqual({ kind: tone === "success" ? "success" : "warning", tone, message });
   });
+  it("a harness whose place a project's Deployment has is a quiet note, never a failure to retry", () => {
+    const error = { code: "DESTINATION_REFUSED", path: "/h/.kilo/skills/git", resolved: "/h/.kilo/skills/git", reason: "projectDeployment" } as const;
+    const out = importOutcome(importReport(imported({ targets: [{ ...syncReport[0], status: { status: "skipped", error } }] })), ctx);
+    expect([out.errors, out.warnings]).toEqual([[], []]);
+    expect(out.notes).toEqual([
+      expect.stringContaining(t("errors.destinationRefused.projectDeployment", { path: error.path, resolved: error.resolved })),
+    ]);
+    expect(out.toast).toMatchObject({ tone: "success", message: line(["outcome.done.imported", 1]) });
+  });
   it("reports a not-detected target as a per-tool warning that does not hold the import open", () => {
     const out = importOutcome(importReport(imported({ targets: [syncReport[2]] })), ctx);
     expect(words(out.errors)).toEqual([]);

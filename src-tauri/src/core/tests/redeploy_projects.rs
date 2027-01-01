@@ -22,10 +22,10 @@ use crate::core::global_sync::OverrideDecision;
 use crate::core::placement::PlacementSettings;
 use crate::core::project_sync::{ProjectSkipReason, ProjectSkipped};
 use crate::core::redeploy::{
-    finish_journal, pending_in_project, redeploy_unlocked, take_finished_journal, test_seams,
-    EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployCounts, RedeployKept,
-    RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus, RekeyWait,
-    RekeyedHarness,
+    finish_journal, pending_in_project, redeploy, redeploy_unlocked, take_finished_journal,
+    test_seams, EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployCounts,
+    RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport, RedeployRequest,
+    RedeploySkip, RedeployStatus, RekeyWait, RekeyedHarness,
 };
 use crate::core::skill_store::{
     ProjectRecord, ProjectSkillAssignmentRecord, ProjectToolRecord, SkillTargetRecord,
@@ -1016,12 +1016,18 @@ fn a_project_moves_answer_names_its_scope_rows_and_place() {
     ] {
         let report = f.run(&[stale]);
         let refused = report.refused_answers.len()
-            + usize::from(matches!(
-                &only_move(&report).status,
-                RedeployStatus::Failed {
-                    error: CommandError::NotFound { .. }
-                }
-            ));
+            + report
+                .moves
+                .iter()
+                .filter(|moved| {
+                    matches!(
+                        &moved.status,
+                        RedeployStatus::Failed {
+                            error: CommandError::NotFound { .. }
+                        }
+                    )
+                })
+                .count();
         assert_eq!(refused, 1, "{case}: {report:#?}");
         assert!(is_foreign(&new) && present(&old), "{case}");
         assert_eq!(rows(&f, "p1"), before, "{case}");
@@ -1411,7 +1417,7 @@ fn interrupt_with(f: &Fixture, arm: fn(), answers: &[RedeployAnswer]) {
             &f.roots,
             &f.central_dir(),
             &PlacementSettings::default(),
-            answers,
+            &f.request(answers),
             NOW,
             |_| {},
         )
@@ -2344,4 +2350,150 @@ fn a_live_deployment_another_row_records_is_never_replaced() {
         "{report:#?}"
     );
     assert_eq!(f.preview().projects.moves, 1, "still pending");
+}
+
+// ---------------------------------------------------------------------------
+// Review T3: a run does what its offer showed, or nothing
+// ---------------------------------------------------------------------------
+
+/// What an offer does not show, by what brings it about while the offer is open.
+#[derive(Clone, Copy, Debug)]
+enum Appears {
+    /// The volume holding another project's folder is mounted.
+    ProjectFolder,
+    /// The same, and what is left there is a step of an interrupted move.
+    JournaledStep,
+    /// OpenClaw is installed, which Clawdbot's Deployment waits for.
+    Successor,
+}
+
+const APPEARS: [Appears; 3] = [
+    Appears::ProjectFolder,
+    Appears::JournaledStep,
+    Appears::Successor,
+];
+
+type BringAbout = Box<dyn Fn(&Fixture)>;
+
+/// A project `later` with a Deployment that waits for `appears`, and how to bring
+/// that about. Answers the Deployment's old place.
+fn waiting_for(f: &Fixture, appears: Appears) -> (PathBuf, BringAbout) {
+    let root = project(f, "later");
+    match appears {
+        Appears::ProjectFolder | Appears::JournaledStep => {
+            let old = deployed(f, "later", "kilo_code", ".kilocode/skills/alpha");
+            if matches!(appears, Appears::JournaledStep) {
+                interrupt(f, test_seams::crash_after_switch);
+            }
+            let away = root.with_file_name("unmounted");
+            fs::rename(&root, &away).unwrap();
+            (old, Box::new(move |_| fs::rename(&away, &root).unwrap()))
+        }
+        Appears::Successor => (
+            deployed(f, "later", "clawdbot", ".clawdbot/skills/alpha"),
+            Box::new(|f| f.install("openclaw")),
+        ),
+    }
+}
+
+/// The offer shows one record to update. While it is open more work appears: a run
+/// of that offer is refused and touches nothing, no file and no row; the offer read
+/// again shows it all, and its run does it.
+#[test]
+fn a_run_does_what_its_offer_showed_or_nothing() {
+    for appears in APPEARS {
+        let f = fixture(&[]);
+        project(&f, "p1");
+        add_tools(&f, "p1", &["goose"]);
+        let (old, bring_about) = waiting_for(&f, appears);
+        let shown = f.preview();
+        assert_eq!((shown.projects.moves, shown.harness_entries), (0, 1));
+        bring_about(&f);
+        let before = (rows(&f, "later"), tools(&f, "p1"));
+
+        let stale = RedeployRequest::Offered {
+            fingerprint: shown.fingerprint.clone(),
+        };
+        let refused = redeploy(&f.store, &f.roots, &f.central_dir(), &stale, NOW, |_| {
+            panic!("{appears:?}: nothing is begun")
+        })
+        .map_err(CommandError::from_anyhow);
+
+        assert!(
+            matches!(refused, Err(CommandError::RedeployPreviewChanged)),
+            "{appears:?}: {refused:#?}"
+        );
+        assert!(present(&old), "{appears:?}");
+        assert_eq!((rows(&f, "later"), tools(&f, "p1")), before);
+
+        let now = f.preview();
+        assert_ne!(now.fingerprint, shown.fingerprint);
+        assert_eq!(now.projects.moves + now.journal, 1);
+        assert_eq!(now.harness_entries, 1);
+        let report = f.run(&[]);
+        assert!(!present(&old), "{appears:?}: {report:#?}");
+        assert_eq!(tools(&f, "p1"), vec!["agents_skills"]);
+    }
+}
+
+/// The retry of an answered ask does what its answers name: a move that became
+/// possible while the ask was open is left for the next offer.
+#[test]
+fn a_retry_does_only_what_its_answers_name() {
+    for appears in APPEARS {
+        let f = fixture(&[]);
+        let root = project(&f, "p1");
+        add_tools(&f, "p1", &["goose"]);
+        let asked_about = deployed(&f, "p1", "goose", ".goose/skills/alpha");
+        foreign_at(&under(&root, ".agents/skills/alpha"));
+        let (old, bring_about) = waiting_for(&f, appears);
+        let asked = f.run(&[]);
+        bring_about(&f);
+        let before = rows(&f, "later");
+
+        let report = f.run(&[occupied_answer(&asked, OverrideDecision::Overwrite)]);
+
+        assert!(!present(&asked_about), "{appears:?}: {report:#?}");
+        assert!(present(&old), "{appears:?}: not asked about");
+        assert_eq!(rows(&f, "later"), before);
+        assert_eq!(report.moves.len(), 1);
+        // What follows from the move it was asked about is done with it.
+        assert_eq!(tools(&f, "p1"), vec!["agents_skills"]);
+        let next = f.preview();
+        assert_eq!(next.projects.moves + next.journal, 1, "the next offer's");
+    }
+}
+
+/// The fingerprint is the work's, not its counts': another destination or another
+/// row is other work, and a row whose copy was only found changed is the same.
+#[test]
+fn an_offer_s_fingerprint_is_its_work_s() {
+    let f = fixture(&["kilo_code"]);
+    assert_eq!(f.preview().fingerprint, "", "nothing to do");
+    f.copy_row("kilo_code", ".kilocode/skills/alpha");
+    let shown = f.preview();
+
+    let mut row = f.row("kilo_code").unwrap();
+    row.status = SyncStatus::Stale;
+    f.store.upsert_skill_target(&row).unwrap();
+    assert_eq!(f.preview(), shown);
+
+    let same_counts = |f: &Fixture| {
+        let now = f.preview();
+        assert_eq!((&now.global, now.journal), (&shown.global, shown.journal));
+        now.fingerprint
+    };
+    let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+    skill.name = "renamed".into();
+    f.store.upsert_skill(&skill).unwrap();
+    assert_ne!(same_counts(&f), shown.fingerprint, "another destination");
+    skill.name = "alpha".into();
+    f.store.upsert_skill(&skill).unwrap();
+    assert_eq!(same_counts(&f), shown.fingerprint);
+    row.target_path = f
+        .at(".kilocode/skills/other")
+        .to_string_lossy()
+        .into_owned();
+    f.store.upsert_skill_target(&row).unwrap();
+    assert_ne!(same_counts(&f), shown.fingerprint, "another old place");
 }

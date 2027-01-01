@@ -53,6 +53,7 @@ const PREVIEW: RedeployPreview = {
   journal: 0,
   harnesses: ["codex", "kilo_code"],
   record_harnesses: [],
+  fingerprint: "work-shown",
 };
 const MOVE_THREE = "redeploy.line.moves 3";
 const NONE: RedeployPreview = {
@@ -62,6 +63,7 @@ const NONE: RedeployPreview = {
   journal: 0,
   harnesses: [],
   record_harnesses: [],
+  fingerprint: "",
 };
 
 const EMPTY_REPORT: RedeployReport = {
@@ -162,6 +164,7 @@ function stubBackend(backend: Backend) {
 function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () => "dismissed") {
   const offerDialog = vi.fn();
   const dismissDialog = vi.fn();
+  const pushDialog = vi.fn();
   const ask = vi.fn(async (request: { kind: "overwrite"; rows: OverwriteRow[] }) => answer(request.rows));
   const replaceCatalog = vi.fn();
   const loadManagedSkills = vi.fn(async () => {});
@@ -174,6 +177,7 @@ function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () =>
       surface: {
         ask: ask as unknown as SurfaceState["ask"],
         offerDialog,
+        pushDialog,
         dismissDialog,
       },
       library: { replaceCatalog, loadManagedSkills },
@@ -183,7 +187,7 @@ function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () =>
     });
     return { reporter, redeploy };
   });
-  return { ...rendered, offerDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills, reloadProjectViews };
+  return { ...rendered, offerDialog, pushDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills, reloadProjectViews };
 }
 
 const calls = (command: string) => mockInvoke.mock.calls.filter(([name]) => name === command);
@@ -330,15 +334,15 @@ describe("useRedeploy run", () => {
     await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
     await act(async () => {
-      await result.current.redeploy.acceptOffer();
+      await result.current.redeploy.acceptOffer(PREVIEW);
     });
 
     expect(dismissDialog).toHaveBeenCalledWith("redeployOffer");
     expect(ask).toHaveBeenCalledTimes(1);
     const runs = calls("redeployDeployments");
     expect(runs).toHaveLength(2);
-    expect(runs[0][1]).toEqual([]);
-    expect(runs[1][1]).toEqual([
+    expect(runs[0][1]).toEqual({ request: "offered", fingerprint: "work-shown" });
+    expect(runs[1][1]).toEqual({ request: "answered", answers: [
       {
         question: "occupied",
         project_id: null,
@@ -350,7 +354,7 @@ describe("useRedeploy run", () => {
         decision: "overwrite",
       },
       { question: "edited_copy", project_id: null, entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
-    ]);
+    ] });
     expect(replaceCatalog).toHaveBeenCalledWith(ANSWERED.skills);
     // The project world answers for its own views: once, after the retry.
     expect(reloadProjectViews).toHaveBeenCalledTimes(1);
@@ -364,7 +368,7 @@ describe("useRedeploy run", () => {
   it("a dismissed ask sends nothing; what it asked stays pending", async () => {
     stubBackend({ check: { finished: null, preview: NONE }, runs: [ASKING] });
     const { result, ask } = render(() => "dismissed");
-    await waitFor(() => expect(calls("getRedeployLaunchCheck")).toHaveLength(1));
+    await waitFor(() => expect(result.current.redeploy.preview).toEqual(NONE));
 
     await act(async () => {
       await result.current.redeploy.run();
@@ -410,6 +414,55 @@ describe("useRedeploy run", () => {
     expect(result.current.reporter.pending).toBeNull();
   });
 
+  it.each(["the offer", "the line"] as const)(
+    "a run of %s that the work changed under does nothing: what there is now is offered, and not run",
+    async (from) => {
+      const NOW: RedeployPreview = { ...PREVIEW, journal: 2, fingerprint: "work-now" };
+      let changed = false;
+      mockInvoke.mockImplementation((command) => {
+        if (command === "getRedeployLaunchCheck")
+          return Promise.resolve({ finished: null, preview: changed ? NOW : PREVIEW });
+        if (command === "redeployDeployments") {
+          changed = true;
+          return Promise.reject({ code: "REDEPLOY_PREVIEW_CHANGED" });
+        }
+        return Promise.resolve(undefined);
+      });
+      const { result, pushDialog, ask, replaceCatalog } = render();
+      await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
+
+      await act(async () => {
+        await (from === "the offer" ? result.current.redeploy.acceptOffer(PREVIEW) : result.current.redeploy.run());
+      });
+
+      expect(calls("redeployDeployments").map(([, request]) => request)).toEqual([
+        { request: "offered", fingerprint: "work-shown" },
+      ]);
+      expect(pushDialog.mock.calls).toEqual([[{ kind: "redeployOffer", preview: NOW }]]);
+      expect(result.current.redeploy.preview).toEqual(NOW);
+      expect(result.current.reporter.notifications.map((entry) => entry.title)).toContain("errors.redeployPreviewChanged");
+      expect(result.current.reporter.pending).toBeNull();
+      expect(ask).not.toHaveBeenCalled();
+      expect(replaceCatalog).not.toHaveBeenCalled();
+    },
+  );
+
+  it("an offer accepted after the preview was read again runs the work it showed", async () => {
+    const backend = { check: { finished: null, preview: PREVIEW } as Backend["check"], runs: [] };
+    stubBackend(backend);
+    const { result } = render();
+    await waitFor(() => expect(result.current.redeploy.preview).toEqual(PREVIEW));
+    backend.check = { finished: null, preview: { ...PREVIEW, fingerprint: "work-now" } };
+    await act(async () => {
+      await result.current.redeploy.refresh();
+    });
+    expect(result.current.redeploy.preview?.fingerprint).toBe("work-now");
+    await act(async () => {
+      await result.current.redeploy.acceptOffer(PREVIEW);
+    });
+    expect(calls("redeployDeployments")[0][1]).toEqual({ request: "offered", fingerprint: "work-shown" });
+  });
+
   it("a run that throws re-reads the catalog, the project views and the preview", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { result, loadManagedSkills, reloadProjectViews } = render();
@@ -437,7 +490,7 @@ describe("useRedeploy offer while the startup scan runs", () => {
     });
     let accepted: Promise<void> = Promise.resolve();
     act(() => {
-      accepted = result.current.redeploy.acceptOffer();
+      accepted = result.current.redeploy.acceptOffer(PREVIEW);
     });
     await Promise.resolve();
     expect(calls("redeployDeployments")).toHaveLength(0);
