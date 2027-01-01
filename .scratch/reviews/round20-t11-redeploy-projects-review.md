@@ -1,12 +1,12 @@
 # Round 20 t11 — the redeploy's project leg, the OpenClaw retirements, onboarding's former-dir scan: review
 
-- **PR:** #34 (`t3/round20-t11-redeploy-project-leg`), **open, not merged** (head `a6303098`).
+- **PR:** #34 (`t3/round20-t11-redeploy-project-leg`), **merged as `a9e7afa2`** (head `7c5dbb72`).
 - **Implemented by:** Opus 5.6 (high), in a worktree, from `origin/main` `cfac7623`.
 - **Reviewers:** GPT-6.3 Astra (high) on removal safety, the migration, the journal and answers; GPT-6.2 Sol (high) on
   the criteria, report truth, the wire, the frontend and the fixture (Q28). A fresh reader each round, reading only:
   no reviewer ran the gate or a test, except one Sol probe of a presentation fold.
-- **State, 2027-01-01 (evening):** one full review, two re-reviews and the one extra re-review the operator approved
-  are spent, and blockers are open. The change is with the operator. Nothing was released; no version changed.
+- **State:** merged 2027-01-01 after four open review rounds and, by the operator's decision, a verification-only
+  pass and a confirmation. Nothing was released; no version changed.
 
 ## What held up in every round
 
@@ -172,4 +172,76 @@ project sync and the global batch), and T2 is Import meeting a registry correcti
 since ticket 10 (the run plans at run time) that the new "records only" wording turned into a false promise; ticket
 12 already carries an opaque work fingerprint for the offer (Sol 103) and the spec names a typed refusal for "the
 preview changed under the confirmation".
+
+## Fixes T1–T5 (operator, 2027-01-01: fix the five, demonstrate each, one verification-only review, merge when clear)
+
+`1fbcce48`, `6ec2c8a0`. T1: a relative recorded source is read from the folder the app runs in, as Update reads it;
+Re-point and Add store a typed relative folder by its full path. T2: Import's scan leaves out what a live project
+assignment records (`onboarding::ProjectDeployments`), with one guard on deploying and one on removing; the Claude
+Code case was already exposed at the base and is covered too. T3: `RedeployPreview.fingerprint` goes back in
+`RedeployRequest::Offered` and is compared under the guard (`REDEPLOY_PREVIEW_CHANGED`: nothing done, the offer
+refreshes); the answered retry does only what its answers name. T4: a project's skip is dropped from the merged
+report when the retry settled work for it. T5: the source check uses one resolution; only "not found" is absent.
+Each core failure was shown red on the old code; T4's by restoring the old line.
+
+## Verification-only review — `6ec2c8a0`: Astra, not clear
+
+T2–T5 fixed and demonstrated. **T1 half-closed:** a legacy relative source resolving to a **different existing**
+folder (the app started from another checkout) was taken as the source, so the original could be adopted and later
+removed on Unassign. One new test could not pass on Windows (it needs a successful Overwrite; Windows refuses every
+replacement), which CI's `rust-windows` job confirmed (1 failure of 1,149). The four items the author declared open
+were classified: none is a demonstrated file-loss path in the code these fixes touch.
+
+## The last fix and its confirmation — `7c5dbb72`: Astra, clear to merge
+
+A source recorded by a path that is not absolute (including one starting with `~`) clears no place: a positive match
+is `localSource`, anything else `useUnknown` with nothing touched; the refusal names the skill and the remedy
+(`DESTINATION_REFUSED.relativeSourceOf`); a journal step that meets it waits and finishes after the re-point
+(`JournalOutcome.error`). The Windows test asserts the refusal Windows gives. The confirmation found both items
+fixed and demonstrated and no file-loss path in the commit. CI passed all three jobs on `7c5dbb72`.
+
+## Recorded for later (classified by the verification review)
+
+- **Ticket 17 (release review):** an ordinary global deploy can replace an identical project copy at the same place
+  through same-content replacement when the home folder is a project (reachable at the base for Claude Code; now
+  also Kilo and Xum).
+- **Ticket 22:** Import can remove an identical original that **contains** a project's Deployment; an Import
+  overwrite answer runs as an ordinary deploy and does not pass Import's new guard.
+- **BACKLOG #130:** `redeploy::protected` and `overlapping_deployment` still read a place with the permissive
+  `Place::of`, where a failed read looks like absence; no ordinary-use loss could be constructed, since
+  `resolves_through` and the entry-identity checks also guard that path.
+- **BACKLOG #133:** only the redeploy enforces the local-source rule; a write can land exactly where a recorded
+  absolute source used to be.
+- **Ticket 12:** the round 4 carried items (the matrix attributing a folder's fault to the wrong row's path; Bulk
+  Assign's Disabled precedence in mixed folders; "Finish now" for journal steps that cannot progress; a source
+  refusal offered again on every run without warning in the preview; the cost of rebuilding the pending plan per
+  assignment and reloading sources per touch; an occupied answer whose changed occupant is adoptable).
+
+## `AGENTS.md` replacement text (not applied)
+
+- **Removal fence:** "`artifact_removal` claims each row's managed skills folders: those of the row's harness and of
+  the folder it describes, current and historical (`placement::managed_global_dirs`; for an assignment
+  `placement::managed_project_dirs`, now and in 1.3.6). When neither lookup supplies a managed directory, use the
+  managed registry set of that scope. The claim only says where a removal is allowed; the recorded path locates the
+  artifact."
+- **Overwrite ask:** "A mismatch (the resolved destination or the recorded path changed) is a stale answer. A
+  redeploy's **Overwrite** also returns the token issued for its question (`core/shown_copies.rs`) and applies only
+  while the entry's physical identity and its contents (a folder's Content identity) are what was shown; Keep needs
+  no token. An edited-copy answer, Delete or Leave, binds the scope, the journal entry (or the moved row when asked
+  ahead), the path and the shown-entry token."
+- **Project assignment:** "Bulk Assign returns `redeploy_pending { path }` when a redeploy would move the folder's
+  Deployment and no row of it is recorded in place (`redeploy::pending_in_project`, which the matrix reads too);
+  `path` is the recorded one, whether or not a copy is there. Re-sync uses the recorded path; a NULL path uses the
+  current adapter and name, not the 1.3.6 table."
+- **New adapter:** "A corrected project dir needs no registry fact: a row's `target_path` says where it is.
+  `core/assignment_paths.rs` is the frozen 1.3.6 table for the V13 backfill and the removal claim. A later correction
+  must keep the intermediate managed directory admissible. A retired key goes in `RETIRED_KEYS`. Automatic retirement
+  planning, re-keying and journal settlement wait for the successor (`placement::waits_for_successor`); explicit
+  removal and configuration still act under the stored key."
+- **Redeploy run (new):** "A redeploy does the work its offer showed or nothing: `RedeployPreview.fingerprint` goes
+  back in `RedeployRequest::Offered` and is compared under the guard (`REDEPLOY_PREVIEW_CHANGED`). The answered retry
+  does only what its answers name. Anything a run does must be in `Work::fingerprint`, or follow from a move in it.
+  A recorded local source is never adopted, replaced or written into (`redeploy::touches_local_source`); one
+  recorded by a path that is not absolute refuses the move until it is re-pointed. Import leaves out what a project
+  assignment records (`onboarding::ProjectDeployments`)."
 

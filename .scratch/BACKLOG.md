@@ -57,7 +57,10 @@ code before scheduling.)
   answered Overwrite replaces the source (`project_sync.rs` ~:324, ~:788, ~:1167; `sync_engine.rs` ~:381). Ticket 11
   refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`); project sync and the global batch do not check
   recorded local sources. Also: a recorded local source that no longer exists cannot be matched by identity, so a
-  write can land at exactly its path. Read at `cfac7623`, not run. Source: ticket 11 fix round 1 report;
+  write can land at exactly its path. Since ticket 11 merged, Re-point and Add store a typed relative folder by its
+  full path, and the redeploy refuses to move anything while a local skill's source is recorded by a path that is not
+  absolute; project sync, the global batch and Import's overwrite retry still check no source. Read at `cfac7623`,
+  not run. Source: ticket 11 fix round 1 report;
   `reviews/round20-t11-redeploy-projects-review.md`.
 - **#135 Two small upgrade and housekeeping gaps found by ticket 11.** (1) Nothing refreshes a project's managed
   ignore block after a redeploy moves its Deployments: the old folder's pattern stays and the new folder shows as
@@ -65,15 +68,18 @@ code before scheduling.)
   cannot upgrade: the V4 DDL already creates `content_hash` and `skill_name`, and the incremental route adds them
   again (`skill_store.rs` ~:144–155, ~:716–727). Check whether any shipped build wrote versions 1–3 before fixing.
   Source: ticket 11 build report and Astra's review.
-- **#130 The redeploy's ask: what ticket 21's reviews found outside it.** (1) An Overwrite answer for the folder in a
-  move's way is bound to its rows and path, not to what the ask showed; the edited-copy answers now carry a token for
-  that (`core/shown_copies.rs`). (2) Interrupted staged-replacement cleanup relies on the journaled identity alone
+- **#130 The redeploy's ask: what ticket 21's reviews found outside it.** (1) **Closed by ticket 11** (`a9e7afa2`): an
+  Overwrite answer now carries a backend token for the folder shown, at both scopes (`core/shown_copies.rs`). (2) Interrupted staged-replacement cleanup relies on the journaled identity alone
   (`redeploy.rs` `settle_replacing`), which a file system can reuse. (3) `real_dir` reads a failed metadata read as
   "not a folder", which skips `protected`'s nesting checks for that run. (4) The fixture answers `redeploy_question`
   for an occupied move's wrong destination; production answers `target` (`src/fixtures/backend.ts` ~:2342). (5)
   `skill_files::read_file` rejects any name containing `..`, so a file named `notes..md` cannot be opened. Decide (1)
   and (2) together: a held directory handle would be stronger than Content identity, which cannot tell identical
-  content under a reused index from the folder shown. Source: `reviews/round20-t21-overwrite-ask-audit-review.md`.
+  content under a reused index from the folder shown. (6) From ticket 11's reviews: `redeploy::protected` and
+  `overlapping_deployment` read a place with the permissive `removal_fence::Place::of`, where a failed read looks
+  like absence (the local-source check got a strict variant; these did not); no ordinary-use loss could be
+  constructed, because `resolves_through` and the entry-identity checks also guard that path. Source:
+  `reviews/round20-t21-overwrite-ask-audit-review.md`; `reviews/round20-t11-redeploy-projects-review.md`.
 - **#131 Measure before changing: "Sync all projects" derives the whole Library's identity once per written row.**
   Every write admits its destination against a `ProtectedLibrary` built for that row (`project_sync.rs` ~:171,
   `propagation.rs` ~:330 and ~:504, `global_sync.rs` ~:220), at 2S+1 path resolutions for S skills, healthy links

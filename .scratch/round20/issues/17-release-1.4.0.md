@@ -56,4 +56,19 @@ the operator can follow on his own machine.
 - 2027-01-01 (orchestrator): ticket 22 (Import scans former folders, on a backend-held review) added to "Blocked
   by". It was ticket 11's Onboarding criterion, moved out with the operator's approval. Alex can lift it; without it
   Import does not look in a folder ticket 12 retires (`~/.codex/skills`).
-
+- 2027-01-01 (orchestrator): ticket 11 is merged (`a9e7afa2`). For this ticket:
+  - **Release review, a named item:** an ordinary global deploy can replace an identical project copy at the same
+    place (same-content replacement) when the home folder is registered as a project. Reachable before 1.4.0 for
+    Claude Code; the corrected folders add Kilo and Xum. Decide: fix, or state it.
+  - **`AGENTS.md`** is out of date in five places after ticket 11; the replacement text is at the end of
+    `reviews/round20-t11-redeploy-projects-review.md`. Apply it before the release review reads the repo's rules.
+  - **CHANGELOG `[1.4.0]`:** project Deployments move with global ones; a project's Deployments are recorded by
+    their path (schema 13: an older build cannot open the database afterwards); a skill added from a folder by a
+    relative path must be re-pointed once before Move Deployments will run; Clawdbot and MoltBot entries wait until
+    OpenClaw is installed.
+  - **Copy pass:** the strings ticket 11 added under `redeploy.*`, `projectsSurface.*`, `errors.destinationRefused.*`
+    and `errors.redeployPreviewChanged`. Nobody has seen the relative-source refusal or the project-deployment skip
+    on screen (the fixture does not model them).
+  - **Smoke list candidates:** decline the launch offer, then find the waiting Deployments in a project's matrix and
+    run the move from Settings → Harnesses; open the offer, change something (unmount a project's volume), accept:
+    nothing runs and the new offer opens.

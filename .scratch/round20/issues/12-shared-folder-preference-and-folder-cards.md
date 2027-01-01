@@ -153,3 +153,25 @@ previews "would move N" and runs as one redeploy action with a report.
   diagnostic says `path not found: …` where Rust writes `invalid path (missing): …`
   (`src/fixtures/backend.ts` ~:1514; `propagation.rs` ~:217, ~:671), and a newly failed global row is hard-coded
   `"symlink"` (~:490) where Rust records the adapter's first-attempt mode (`global_sync.rs` ~:952).
+- 2027-01-01 (orchestrator): ticket 11 is merged (`a9e7afa2`). What it leaves for this ticket
+  (`reviews/round20-t11-redeploy-projects-review.md`):
+  - **Sol 103 has its mechanism:** `RedeployPreview.fingerprint` (`redeploy::Work::fingerprint`) is opaque, computed
+    in core and stable across app runs. Remember a declined offer by it, and extend it to everything this ticket
+    makes a run do: "anything a run does must be in the fingerprint, or follow from a move in it".
+  - **Every setting write this ticket adds** (the preference, the both-folders choice, a card switch) previews, then
+    runs the redeploy's unlocked seam in one guarded section: bind that run to its preview the same way
+    (`REDEPLOY_PREVIEW_CHANGED`).
+  - **Rules the redeploy now has, which the new moves must pass:** the resolution-chain check before an old entry is
+    removed; local sources (`touches_local_source`); a destination another live row records; tokens on occupied and
+    edited-copy answers; retired keys waiting for their successor; a project row's place is its `target_path`.
+  - **Carried presentation items (round 4, P2):** the matrix can attribute a folder's fault to the wrong row's path
+    (the pending path comes from the first live row, the fault from the highest-ranked one); Bulk Assign gives
+    Disabled precedence where the matrix shows a pending move in a mixed folder; "Finish now" counts journal steps
+    that cannot progress; a move a local source will refuse is offered again on every run with no warning in the
+    preview; the pending plan is rebuilt per assignment and sources are reloaded per touch (measure first; with
+    BACKLOG #131).
+  - **Unchanged from before, to decide here:** an occupied answer whose occupant changed into something adoptable
+    (ours, or byte-identical) is adopted without consulting the token.
+  - **Fixture:** still does not model, at project scope, adopted, in use, use unknown and unfinished, nor the
+    refusals `localSource`, `usedByDeployment`, `useUnknown`, `projectDeployment` and the relative-source message
+    (with Sol 106).

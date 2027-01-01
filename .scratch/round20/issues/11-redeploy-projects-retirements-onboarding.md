@@ -1,6 +1,6 @@
 # 11: Redeploy's project leg, the OpenClaw retirements, and onboarding's former-dir scan
 
-Status: claimed
+Status: done — a9e7afa2
 
 **Blocked by:** 10.
 
@@ -12,19 +12,19 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
 
 ## Acceptance criteria
 
-- [ ] **Project leg.** The redeploy compares every project assignment's place with placement at project scope, and
+- [x] **Project leg.** The redeploy compares every project assignment's place with placement at project scope, and
       moves each difference under 10's rules: deploy first, adopt, ask, journal, provable removal, disabled
       re-record, Q24 collapse.
   - Each project is gated by `project_ops::project_folder_exists`: `skipped { folder_missing }`, row left as recorded.
   - Project target writes keep `TargetParents::WithinRoot`.
   - One `RedeployReport` spans both scopes. The project world refetches the selected project's view after it.
-- [ ] **Project-dir corrections (Q12).**
+- [x] **Project-dir corrections (Q12).**
   - Goose, OpenHands and Zencoder go to project `.agents/skills`, joining the AGENTS group (`group` literal; the
     group/fact test holds).
   - Kilo goes to `.kilo/skills` and Xum to `.xum/skills`.
   - Devin goes to `.devin/skills`.
   - `project_tools` rows for a harness absorbed into the group are re-keyed to the group entry by the redeploy.
-- [ ] **Retirements (Q6).**
+- [x] **Retirements (Q6).**
   - The Clawdbot and MoltBot `ToolId`s are deleted; their global and project dirs become OpenClaw's former dirs.
   - The redeploy re-keys rows, the saved selection, `project_tools` and assignments to `openclaw`, merging into an
     existing row by the Q24 rule.
@@ -32,14 +32,14 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
   - The README table and the registry tests are updated. Their i18n labels may stay for the readable-name fallback.
 - **Onboarding (Q10): moved to ticket 22** (operator, 2027-01-01). Import behaves in this ticket as it did before
   it: former dirs are not scanned.
-- [ ] **Tests:**
+- [x] **Tests:**
   - project moves with `folder_missing`;
   - group re-key of `project_tools`;
   - retired-key re-key and merge, global and project;
   - (the onboarding scan test moved to ticket 22);
   - prior art: `project_sync` `folder_missing` tests and `onboarding_import` tests.
 - BACKLOG #87 left the queue when this ticket opened.
-- [ ] `npm run version:check && npm run check` is green.
+- [x] `npm run version:check && npm run check` is green.
 
 ## Notes
 
@@ -117,4 +117,33 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
   the offer's button does not bound the run to the work shown (T3); a retry's report can say a project both moved and
   was unchanged (T4); a second resolution of a source path can fail open (T5). Details and named fixes:
   `.scratch/reviews/round20-t11-redeploy-projects-review.md` § Round 4. Status stays `claimed`.
+- 2027-01-01 (orchestrator): **done, merged as `a9e7afa2` (PR #34, head `7c5dbb72`).** No release, no version change.
+  - **What shipped to `main`:** schema V13 (an assignment row's `target_path`, backfilled from the frozen 1.3.6 table
+    in `core/assignment_paths.rs`; a journal `project_id`); every reader of an assignment's artifact goes through
+    `project_sync::resolve_assignment_artifact`; the redeploy's project leg with one report for both scopes and one
+    `folder_missing` skip per project; the Q12 project dirs; Clawdbot and MoltBot retired into OpenClaw
+    (`RETIRED_KEYS`, everything stored under one waits until OpenClaw is detected:
+    `placement::waits_for_successor`); `project_tools` re-keyed by the redeploy; pending moves shown in the matrix,
+    Configure harnesses, the offer and the report.
+  - **Safety rules added on the way:** an old entry the new place resolves through is never removed
+    (`removal_fence::resolves_through`); a recorded local source is never adopted, replaced or written into
+    (`redeploy::touches_local_source`; a source recorded by a path that is not absolute clears no place and refuses
+    the move until it is re-pointed); a destination another live row records refuses the exchange; an Overwrite
+    answer carries a backend token for the folder shown, at both scopes (closes BACKLOG #130 (1)); a run does the
+    work its offer showed or nothing (`RedeployPreview.fingerprint`, `REDEPLOY_PREVIEW_CHANGED`) and a retry does
+    only what its answers name; Import leaves out what a project assignment records.
+  - **Not in this ticket:** the Onboarding criterion (ticket 22). Import is otherwise as it was at `cfac7623`.
+  - **Review** (`.scratch/reviews/round20-t11-redeploy-projects-review.md`): four open rounds (Astra each, Sol in the
+    first three), all by reading; then, by the operator's decision, a verification-only pass of five named fixes
+    (T2–T5 confirmed, T1 half-closed and one Windows-only test failure found) and a confirmation of those two: clear
+    to merge. No demonstrated file-loss path was waived.
+  - **Gate:** the implementer's `npm run version:check && npm run check` passed on `7c5dbb72` on its second run
+    (1,536 frontend tests; 1,312 Rust tests, 1 ignored; `rust:clippy:windows` clean). Its first run failed two
+    frontend tests under machine load (a toast test and the i18n catalog test); the orchestrator ran those two files
+    alone afterwards and they passed. CI passed all three jobs on `7c5dbb72`, and the merged tree is that commit's.
+  - **`AGENTS.md` is now out of date** in five places (the removal fence, the overwrite ask, project assignment,
+    the adapter invariant, the redeploy run). The replacement text is in the review record; it is not applied,
+    because local `main` carries the operator's unpublished `AGENTS.md` commits.
+  - **Follow-ups:** ticket 22 (Import's scan and review snapshot); ticket 12 (carried presentation items and the
+    fingerprint for Sol 103); ticket 17 (release review items); BACKLOG #130, #133, #135.
 

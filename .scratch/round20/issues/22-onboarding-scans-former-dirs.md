@@ -67,3 +67,8 @@ whatever the group holds at that moment (BACKLOG #134).
   (Quartermaster thread, 2027-01-01: "Approve the reduced PR scope and one additional targeted review"). Ticket 17
   lists this ticket under "Blocked by": user story 17 is part of 1.4.0, and after ticket 12 `~/.codex/skills` is a
   former folder Import would not look in. Alex can lift that.
+- 2027-01-01 (orchestrator): ticket 11 merged (`a9e7afa2`) with one change to Import, which this ticket keeps:
+  the scan leaves out what a live project assignment records (`onboarding::ProjectDeployments`), and Import neither
+  deploys over nor removes such an entry (`DestinationRefusal.projectDeployment`). Two gaps its verification review
+  assigned here: Import can remove an identical original that **contains** a project's Deployment; an Import
+  overwrite answer runs as an ordinary deploy and does not pass that guard.
