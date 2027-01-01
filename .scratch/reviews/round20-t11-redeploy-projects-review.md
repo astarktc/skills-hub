@@ -1,12 +1,12 @@
 # Round 20 t11 — the redeploy's project leg, the OpenClaw retirements, onboarding's former-dir scan: review
 
-- **PR:** #34 (`t3/round20-t11-redeploy-project-leg`), **open, not merged**.
+- **PR:** #34 (`t3/round20-t11-redeploy-project-leg`), **open, not merged** (head `a6303098`).
 - **Implemented by:** Opus 5.6 (high), in a worktree, from `origin/main` `cfac7623`.
 - **Reviewers:** GPT-6.3 Astra (high) on removal safety, the migration, the journal and answers; GPT-6.2 Sol (high) on
   the criteria, report truth, the wire, the frontend and the fixture (Q28). A fresh reader each round, reading only:
   no reviewer ran the gate or a test, except one Sol probe of a presentation fold.
-- **State, 2027-01-01:** one full review and two re-reviews are spent, and blockers are open. Under the repo rule the
-  change goes to the operator. Nothing was released; no version changed.
+- **State, 2027-01-01 (evening):** one full review, two re-reviews and the one extra re-review the operator approved
+  are spent, and blockers are open. The change is with the operator. Nothing was released; no version changed.
 
 ## What held up in every round
 
@@ -90,6 +90,54 @@ Configure badge's wording; "interrupted work" for journal counts; a recovery ste
 the fixture's scan scope for a retired selection (M103); `HarnessRekey` through the project shim; a catalog check for
 the dynamic Import action keys; the `CONTEXT.md` and `AGENTS.md` wording corrections in its report.
 
+## Reduced scope (operator, 2027-01-01) — `38b2a084` … `a6303098`
+
+The operator approved taking the former-folder Import scan out (now ticket 22, absorbing BACKLOG #134) and exactly one
+more targeted re-review. Import is byte-identical to `cfac7623` again in `onboarding.rs`, `onboarding_import.rs`,
+their tests, `global_sync.rs`, `importReview.ts`, `useImportReview.ts` and the Import components. The local-source
+rule became one check, `redeploy::touches_local_source`, asked once per kind of action (claim, write, remove). Every
+string the ticket added that claims a copy is present, moved or kept was tied to a core fact or reworded; the offer
+and Settings line are defined for all 16 combinations of moves, records, journal work and blocked items. Implementer's
+gate on `a6303098`: 1,529 frontend tests; 1,300 Rust tests, 1 ignored. CI passed all three jobs on `a6303098`.
+
+## Round 4, the one approved — `a6303098`: Astra BLOCK (T1–T5)
+
+By reading; the reviewer's one probe command failed to run. **Held:** the Import revert; the round-3 local-source
+reproductions (the hand-made link, the trailing space); the 16 combinations; every earlier safeguard (nothing the
+head removes, replaces or adopts that `eaf35901` refused).
+
+- **T1 (P1).** `local_sources()` drops a recorded source whose path is relative and does not start with `~`. Re-point
+  accepts and stores such a path as typed (`repoint.rs` ~137–146; `RepointModal.tsx` ~149–152), and Update reads it
+  against the working directory. With the app started in a skills repository that is also a project, the redeploy
+  can adopt the source as a Deployment and a later Delete removes it. Fix named: resolve it as Update does, or refuse
+  as `useUnknown`; store new local paths absolute at admission.
+- **T2 (P1).** Import's restored exclusion covers global targets only. With the home folder registered as a project,
+  the corrected registry puts Kilo's and Xum's project copies in their current global folders, so Import lists a
+  project Deployment as unmanaged and a managed-name Replace removes and redeploys it, leaving the project row
+  unsettled. Goose joining `.agents/skills` adds another instance. Fix named: leave live project assignment artifacts
+  out of Import's candidates and guard the replacement destination, by recorded path and physical identity.
+- **T3 (P1).** The offer's button does not bound the run to the work shown: the command plans everything available
+  at run time. A records-only offer ("nothing moves") accepted after a volume is mounted or a successor becomes
+  detected moves and removes files. Fix named: bind the run to the offered work, or refuse and refresh under the
+  guard when the plan differs; both surfaces and the answered retry.
+- **T4 (P2, blocking under the screen-truth bar).** `mergeRedeployRetry` keeps the first pass's missing-project skip
+  when the retry then moved that project's Deployments: the report says both "moved" and "unchanged"
+  (`overwriteAsk.ts` ~552–600).
+- **T5 (P1).** `LocalSource::placed()` resolves the source twice; `Lineage::of()` treats any resolution error as an
+  absent level. A transient failure on the second resolution makes the containment check false, and the hand-made
+  link inside a source is adopted (`redeploy.rs` ~2398–2438, ~2466–2483; `removal_fence.rs` ~815–839). Fix named:
+  build the lineage from the resolution already obtained; only established absence uses the missing-ancestor
+  fallback.
+
+**Carried, not blocking:** the matrix attributing a folder's fault to the wrong row's path; Bulk Assign's Disabled
+precedence against the matrix in mixed folders; "Finish now" counted for journal entries that cannot progress; a
+source refusal that is offered again on every run; the cost of rebuilding the pending plan per assignment and
+reloading sources per touch; an occupied answer whose changed occupant is adoptable is adopted without consulting the
+token (unchanged from `eaf35901`); `CONTEXT.md` (relative sources; a failed removal is dropped from the journal, not
+kept).
+
+**Result:** not clear, so not merged. The change is with the operator again.
+
 ## The pattern
 
 Each fix round closed what it was given, and the next review found the sibling. Two rules produced every remaining
@@ -112,3 +160,16 @@ An explicit Overwrite on an ordinary project assign can replace a local source f
 the other copies" acts on the group as it is at import time, not as the review showed it (current folders, true at
 the base); nothing refreshes a project's ignore patterns after a move; by reading, a schema version 1–3 database
 cannot upgrade (V4 creates `content_hash`, V5 adds it again).
+
+## After round 4: what four rounds show
+
+Blocking findings per round: 6 + 2, then 5 + 1, then 4 + 4, then 5 on the reduced scope. Each round's were real
+sequences by reading, none reproduced by running, and each needed a more particular setup than the round before (a
+transient failure between two resolutions of one path; a relative source path with the app started in that
+repository; a volume mounted while an offer is open). Three of round 4's five are not in the project leg's own
+logic: T1 and T5 are the local-source rule again, which only the redeploy enforces (BACKLOG #133 is the same rule for
+project sync and the global batch), and T2 is Import meeting a registry correction. T3 is a property of the redeploy
+since ticket 10 (the run plans at run time) that the new "records only" wording turned into a false promise; ticket
+12 already carries an opaque work fingerprint for the offer (Sol 103) and the spec names a typed refusal for "the
+preview changed under the confirmation".
+
