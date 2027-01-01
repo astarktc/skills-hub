@@ -212,3 +212,10 @@ previews "would move N" and runs as one redeploy action with a report.
     skip is a named, actionable line with no Retry on every surface that can receive it (bulk and pair deploy, Retry,
     Enable, Import's run, Add's result and its auto-close). It says the old path is recorded and could not be ruled
     out, not that a copy was verified; with the preference on the holding path can belong to the other folder.
+- 2027-01-01 (orchestrator): **pull request 2 (PR #36) has used its review rounds and is with the operator.** Head
+  `21a775ba`. Record: `.scratch/reviews/round20-t12-pr2-waiting-move-review.md`. The rule was restated on the way
+  ("a write never doubles a Deployment that is waiting to move") and the last re-review found it sound; three
+  blockers remain in its implementation (M1 case-insensitive names in a dangling alias, M2 presence cached by
+  predicted slot, M3 an unanswered Enable collision at a corrected place), all reachable only with the preference on.
+  Production is unchanged apart from the approved item E. Not merged.
+
