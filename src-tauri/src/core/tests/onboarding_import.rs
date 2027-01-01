@@ -422,6 +422,39 @@ fn auto_sync_on_takes_over_every_identical_original_in_the_group() {
     assert!(f.paths.central_dir.join("alpha").join("SKILL.md").is_file());
 }
 
+/// Detection is read once the group is finalized: here that creates the Library
+/// beside Cursor's config, which is what makes Cursor detected.
+#[test]
+fn an_import_deploys_to_a_harness_its_own_finalize_made_detected() {
+    let mut f = fixture();
+    f.paths.central_dir = f.paths.roots.home.join(".cursor").join("library");
+    install_tool(&f, "claude_code");
+    let original = seed_skill_dir(&f, "claude_code", "alpha", "v1");
+
+    let report = run(
+        &f,
+        &[selection("alpha", &original)],
+        ImportPolicy {
+            auto_sync: true,
+            remove_originals: true,
+            tools: Some(vec!["cursor".to_string()]),
+            scan_scope: OnboardingScanScope::Installed,
+        },
+    );
+
+    let ImportGroupStatus::Imported { targets, .. } = imported(&report, "alpha") else {
+        panic!("alpha should import: {report:?}");
+    };
+    let cursor = targets.iter().find(|target| target.tool_key == "cursor");
+    assert!(
+        matches!(
+            cursor.expect("cursor was asked for").status,
+            crate::core::global_sync::BatchTargetStatus::Synced { .. }
+        ),
+        "{targets:?}"
+    );
+}
+
 /// With the shared-folder preference on, Pi is served by `~/.agents/skills`: that
 /// is where the import deploys for it, so Pi counts as covered by a policy naming
 /// that folder, and as included beyond one that does not. Its original, in Pi's own

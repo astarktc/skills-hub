@@ -81,7 +81,7 @@ use super::global_sync::{
 use super::mutation_guard;
 use super::placement::{self, row_folder, Placement, ScopeKind};
 use super::project_sync::{first_sync_assignments_unlocked, ProjectSyncReport};
-use super::settings;
+use super::settings::{self, PlacementSettings};
 use super::skill_store::{SkillRecord, SkillStore, SkillTargetRecord, TargetTransition};
 use super::sync_status::SyncStatus;
 use super::tool_adapters::{adapter_by_key, skills_dir_in};
@@ -377,21 +377,24 @@ fn enable_unlocked(
     overrides: &[BatchOverride],
     now: i64,
 ) -> Result<EnableReport> {
-    let layout = settings::global_placement(store, roots)?;
+    // Read once; what is detected is read per skill (`settings::global_layout`).
+    let placing = &settings::placement_settings(store)?;
     match scope {
         DisableScope::SkillTool { skill_id, tool } => {
             let skill = require_skill(store, skill_id)?;
+            let layout = settings::global_layout(placing, roots);
             enable_pair(store, central_dir, &layout, &skill, tool, overrides, now)
         }
         DisableScope::Skill { skill_id } => {
             let skill = require_skill(store, skill_id)?;
-            enable_skill(store, central_dir, &layout, &skill, overrides, now)
+            enable_skill(store, central_dir, roots, placing, &skill, overrides, now)
         }
         DisableScope::Skills { skill_ids } => {
             let mut report = EnableReport::default();
             for skill_id in skill_ids {
                 if let Some(skill) = store.get_skill_by_id(skill_id)? {
-                    let one = enable_skill(store, central_dir, &layout, &skill, overrides, now)?;
+                    let one =
+                        enable_skill(store, central_dir, roots, placing, &skill, overrides, now)?;
                     report.global.extend(one.global);
                     report.projects.absorb(one.projects);
                 }
@@ -491,11 +494,14 @@ fn first_sync_plan(taken: &[SkillTargetRecord]) -> Vec<FirstSyncRow> {
 
 /// One skill: clear the skill-level marker, then re-sync every disabled row —
 /// the global ones through the batch ([`take_disabled`] first), the
-/// assignments through `project_sync` — each row by itself.
+/// assignments through `project_sync` — each row by itself. What is detected is
+/// read here, right before the global rows: a skill enabled before this one may have
+/// changed it.
 fn enable_skill(
     store: &SkillStore,
     central_dir: &Path,
-    layout: &Placement,
+    roots: &HostRoots,
+    placing: &PlacementSettings,
     skill: &SkillRecord,
     overrides: &[BatchOverride],
     now: i64,
@@ -517,7 +523,7 @@ fn enable_skill(
             first_sync_global(
                 store,
                 central_dir,
-                layout,
+                &settings::global_layout(placing, roots),
                 skill,
                 FirstSync::Rows(&plan),
                 &taken,

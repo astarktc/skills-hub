@@ -15,7 +15,8 @@
 //!   [`row_folder`], from the registry alone. What acts on a stored row asks
 //!   this. (Where its artifact is, is the row's recorded path.)
 //! - **Policy** — "which folder should serve this harness?": a [`Placement`],
-//!   built once per operation ([`place`]; `settings::global_placement`). What
+//!   built from the settings, read once per operation, and what is detected when
+//!   it is taken ([`place`]; `settings::global_layout`). What
 //!   decides where a new Deployment goes, or which row has to move, asks this,
 //!   and only through the layout: nothing outside this module runs the rule.
 //!

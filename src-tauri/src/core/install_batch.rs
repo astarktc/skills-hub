@@ -285,11 +285,10 @@ fn settle_unlocked(
     now: i64,
 ) -> anyhow::Result<(InstallResult, Vec<BatchTargetOutcome>)> {
     // Read before anything is finalized: a candidate fails whole, or is installed.
-    let layout = (request.deploy && !request.tools.is_empty())
-        .then(|| settings::global_placement(store, &paths.roots))
-        .transpose()?;
+    // What is detected is read after, as finalize writes.
+    let placing = settings::placement_settings(store)?;
     let skill = staged.finalize(store)?;
-    let targets = if let Some(layout) = layout {
+    let targets = if request.deploy && !request.tools.is_empty() {
         let policy = BatchPolicy {
             overwrite: false,
             overwrite_if_same_content: request.overwrite_if_same_content,
@@ -307,7 +306,7 @@ fn settle_unlocked(
                 .collect(),
         };
         sync_skills_to_tools_unlocked(
-            &layout,
+            &settings::global_layout(&placing, &paths.roots),
             store,
             &paths.central_dir,
             &[BatchSkill {

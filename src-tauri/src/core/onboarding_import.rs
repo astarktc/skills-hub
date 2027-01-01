@@ -189,6 +189,11 @@ pub enum ImportGroupStatus {
         /// auto-sync is off (removed, left in place or kept divergent); only
         /// the divergent siblings (kept in place) when auto-sync is on — the
         /// identical ones are the `targets`.
+        // With auto-sync on it also holds an identical original (`LeftInPlace`)
+        // whose folder is not the one serving its Tool: no target took it over
+        // (`sync_imported_unlocked`). Not in the exported comment above, which the
+        // bindings carry: nothing reachable produces it until the shared-folder
+        // preference can be on.
         originals: Vec<OriginalOutcome>,
     },
     /// A managed-name group the operator chose to replace: the Managed
@@ -432,12 +437,9 @@ fn apply_one_unlocked(
     now: i64,
 ) -> ImportGroupStatus {
     // Read before anything is finalized: a group fails whole, or is imported.
-    let layout = policy
-        .auto_sync
-        .then(|| settings::global_placement(store, &paths.roots))
-        .transpose();
-    let layout = match layout {
-        Ok(layout) => layout,
+    // What is detected is read after, as finalize writes.
+    let placing = match settings::placement_settings(store) {
+        Ok(placing) => placing,
         Err(error) => {
             return ImportGroupStatus::Failed {
                 error: CommandError::from_anyhow(error),
@@ -479,7 +481,8 @@ fn apply_one_unlocked(
             .iter()
             .any(|original| original.path == variant.path)
     };
-    let (targets, forced_tools, mut originals) = if let Some(layout) = &layout {
+    let (targets, forced_tools, mut originals) = if policy.auto_sync {
+        let layout = &settings::global_layout(&placing, &paths.roots);
         sync_imported_unlocked(
             paths, layout, store, &installed, group, policy, now, &settled,
         )

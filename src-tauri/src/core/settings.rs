@@ -220,18 +220,25 @@ pub fn placement_settings(store: &SkillStore) -> Result<PlacementSettings> {
     })
 }
 
-/// The global layout an operation reads, built once from the settings it loads
-/// and the harnesses detected under `roots`: every policy question ("which folder
-/// serves this harness", "is this row reachable") is asked of the answer.
-pub(crate) fn global_placement(store: &SkillStore, roots: &HostRoots) -> Result<Placement> {
-    let settings = placement_settings(store)?;
-    Ok(placement::place(
-        PlacementScope::Global {
-            roots,
-            settings: &settings,
-        },
+/// The global layout under `settings` and the harnesses detected under `roots`
+/// **now**: every policy question ("which folder serves this harness", "is this row
+/// reachable") is asked of the answer.
+///
+/// The settings are an operation's, read once; detection is the disk's, and the
+/// operation's own writes change it (a first skill in an empty `~/.pi` makes it a
+/// skills-only footprint). So an operation that writes for several skills in turn
+/// loads the settings once and takes a layout per skill, just before its deploy.
+pub(crate) fn global_layout(settings: &PlacementSettings, roots: &HostRoots) -> Placement {
+    placement::place(
+        PlacementScope::Global { roots, settings },
         &installed_set_in(roots),
-    ))
+    )
+}
+
+/// [`global_layout`] under the settings in force, for an operation that needs one
+/// layout and loads its settings where it samples detection.
+pub(crate) fn global_placement(store: &SkillStore, roots: &HostRoots) -> Result<Placement> {
+    Ok(global_layout(&placement_settings(store)?, roots))
 }
 
 /// Test-only: settings production cannot build yet, by value or as the ones
