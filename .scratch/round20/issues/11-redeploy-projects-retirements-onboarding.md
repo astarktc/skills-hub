@@ -89,4 +89,18 @@ Clawdbot and MoltBot become OpenClaw everywhere. Import finds skills the operato
     detected by `~/.openclaw` alone, so on a machine with only `~/.clawdbot` the re-keyed rows belong to a harness
     that is not detected and stay where they are, still serving that old install (the upstream table reads
     `~/.clawdbot/skills` only when `~/.openclaw` is absent).
+- 2027-01-01 (orchestrator): **built, reviewed three times, not merged; blockers open, with the operator.** PR #34,
+  head `cce7c08d`. Record: `.scratch/reviews/round20-t11-redeploy-projects-review.md`.
+  - Built in five slices by Opus 5.6 (high): schema V13 (an assignment's `target_path`; a journal `project_id`), the
+    registry changes, the project leg, onboarding, the frontend. The implementer's gate passed on `eaf35901` (1,533
+    frontend tests; 1,303 Rust tests, 1 ignored).
+  - Decisions made on the way (all more conservative than the first build): project rows move whether or not their
+    harness is detected, **except** rows under a retired key, which wait at both scopes until OpenClaw is detected;
+    Import never removes an original in a former folder; the removal fence admits a harness's project folder as it
+    is now and as 1.3.6 had it (`core/assignment_paths.rs`), which says only where a removal is allowed.
+  - One full review and two re-reviews (Astra and Sol each round) are spent. Open after the last: a link at the
+    destination inside a local source; a trimmed source path (introduced by fix round 2); three ways Import can still
+    remove or replace a copy it showed as staying; three surfaces that say the opposite of what happens. The list,
+    with each named fix, is in the record.
+  - The status stays `claimed`. The branch and worktree are kept.
 
