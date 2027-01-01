@@ -1,4 +1,4 @@
-//! Cases of the one-live-place rule no operation test pins (`tests/unmoved_rows.rs` has
+//! Cases of the rule about waiting moves no operation test pins (`tests/unmoved_rows.rs` has
 //! those): the predicate over recorded places, with no operation around it.
 
 use std::fs;
@@ -28,9 +28,9 @@ fn a_write_is_held_by_what_the_rows_recorded() {
         (&'a str, &'a str),
         Option<&'a str>,
     );
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         (
-            "what another row recorded in a harness's own folder is a place it has",
+            "a Deployment in Amp's own folder that belongs elsewhere is not Amp's to wait for",
             Claude,
             &["amp", "claude_code", "kimi_cli"],
             &[
@@ -38,7 +38,18 @@ fn a_write_is_held_by_what_the_rows_recorded() {
                 ("kimi_cli", ".config/agents/skills/alpha", true),
             ],
             ("claude_code", ".claude/skills/alpha"),
-            Some(".config/agents/skills/alpha"),
+            None,
+        ),
+        (
+            "a row written where it would wait, while the skill is live where it belongs",
+            Agents,
+            &["agents_skills", "kilo_code"],
+            &[
+                ("kilo_code", KILO_OLD, false),
+                ("agents_skills", AGENTS, true),
+            ],
+            ("kilo_code", ".kilo/skills/alpha"),
+            Some(AGENTS),
         ),
         (
             "a corrected row is where it was recorded, not in its harness's folder now",
@@ -49,7 +60,7 @@ fn a_write_is_held_by_what_the_rows_recorded() {
             Some(KILO_OLD),
         ),
         (
-            "its own folder now is no second place to it while nothing is there",
+            "nothing at a corrected row's old place holds nothing",
             Agents,
             &["kilo_code"],
             &[("kilo_code", KILO_OLD, false)],
@@ -65,7 +76,7 @@ fn a_write_is_held_by_what_the_rows_recorded() {
             None,
         ),
         (
-            "a harness that is not detected is given nothing",
+            "the redeploy moves no row of a harness that is not detected",
             Agents,
             &["codex"],
             &[("pi", PI, true)],
@@ -73,7 +84,7 @@ fn a_write_is_held_by_what_the_rows_recorded() {
             None,
         ),
         (
-            "nor is a place of another harness one of its own",
+            "a row written at its old place waits only for what is live where it belongs",
             Agents,
             &["codex", "pi"],
             &[("pi", PI, true), ("codex", ".codex/skills/alpha", false)],
@@ -81,12 +92,12 @@ fn a_write_is_held_by_what_the_rows_recorded() {
             None,
         ),
         (
-            "another name in the same folder is another place",
+            "another name in its folder is neither its old place nor where it belongs",
             Agents,
             &["pi"],
             &[("pi", ".pi/agent/skills/renamed", true)],
             ("pi", PI),
-            Some(".pi/agent/skills/renamed"),
+            None,
         ),
         (
             "a place under a folder that is gone is still told from another",
@@ -129,8 +140,66 @@ fn a_write_is_held_by_what_the_rows_recorded() {
             PlacementScope::Global { roots, settings },
             &InstalledSet::from_keys(installed.iter().copied()),
         );
-        let places = LivePlaces::of(&layout, &rows, &[]);
+        let places = LivePlaces::of(&layout, "alpha", &[], &rows, &[]);
         let held = places.holding(key, &at(destination), &Deployed::none());
         assert_eq!(held.map(Path::to_path_buf), holder.map(at), "{case}");
+    }
+}
+
+/// A folder is the one its links lead to, before any of it exists: a chain of links, a
+/// relative one and a `..` are followed. One that leads nowhere that can be told may be
+/// any folder, so it withholds. (Links: Unix only, where a test may make them.)
+#[cfg(unix)]
+#[test]
+fn a_waiting_place_is_known_through_links_that_lead_to_nothing_yet() {
+    use std::os::unix::fs::symlink;
+    let claude = ".claude/skills";
+    for (leads, held) in [
+        ("../../.claude/skills", true),
+        ("../../gone/../.claude/./skills", true),
+        ("../../hop", true),
+        ("../../.claude/other", false),
+        // To itself: it cannot be told where.
+        ("skills", true),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        // As the walk spells it: a temp folder can be behind a link of its own.
+        let root = home.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join(".pi/agent")).unwrap();
+        fs::create_dir_all(root.join(".agents/skills/alpha")).unwrap();
+        symlink(root.join(claude), root.join("hop")).unwrap();
+        symlink(leads, root.join(".pi/agent/skills")).unwrap();
+        let row = |key: &str, rel: &str| SkillTargetRecord {
+            id: key.into(),
+            skill_id: "alpha".into(),
+            tool: key.into(),
+            target_path: root.join(rel).to_string_lossy().into_owned(),
+            mode: SyncMode::Symlink,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: None,
+        };
+        let rows = [
+            row("agents_skills", ".agents/skills/alpha"),
+            row("pi", ".pi/agent/skills/alpha"),
+        ];
+        let roots = &HostRoots::under_home(&root);
+        let settings = &shared_folders(SharedFolder::Agents);
+        let layout = place(
+            PlacementScope::Global { roots, settings },
+            &InstalledSet::from_keys(["claude_code", "pi"]),
+        );
+        let places = LivePlaces::of(&layout, "alpha", &[], &rows, &[]);
+        let destination = root.join(claude).join("alpha");
+        let holder = places.holding("claude_code", &destination, &Deployed::none());
+        assert_eq!(holder.is_some(), held, "{leads}");
+        // What is live where the write lands is not another place, whatever Pi's is.
+        let mut rows = rows;
+        rows[1].synced_at = None;
+        let places = LivePlaces::of(&layout, "alpha", &[], &rows, &[]);
+        let there = root.join(".agents/skills/alpha");
+        let holder = places.holding("agents_skills", &there, &Deployed::none());
+        assert_eq!(holder, None, "{leads}");
     }
 }

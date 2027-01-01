@@ -15,7 +15,7 @@ use crate::core::{
     content_identity::{self, Source},
     environment::HostRoots,
     errors::{CommandError, SignalError},
-    live_places::{Asked, LivePlaces, PlacedRow},
+    live_places::{Asked, LivePlaces, PlacedRow, Recorded},
     mutation_guard,
     ownership::Deployed,
     placement::{self, is_folder_row, row_folder, InstalledSet, Placement, ScopeKind},
@@ -490,6 +490,9 @@ pub(crate) struct FirstSyncRow {
     /// The id the taken row had: the row is re-recorded under it, so it
     /// keeps its identity across Enable's delete and re-record.
     pub id: String,
+    /// The place it recorded: out of the store, the row still says where a move
+    /// waits (`core::live_places`).
+    pub path: PathBuf,
 }
 
 /// Which Enable a first-sync plan comes from: what it re-materialises beside
@@ -545,6 +548,20 @@ impl RowSelection<'_> {
             }
             selection => selection,
         }
+    }
+
+    /// Where the rows of `skill_id` Enable took out of the store were recorded.
+    fn taken_from(self, skill_id: &str) -> Vec<Recorded> {
+        let RowSelection::FirstSync(plan, _) = self else {
+            return Vec::new();
+        };
+        plan.iter()
+            .filter(|row| row.skill_id == skill_id)
+            .map(|row| Recorded {
+                key: row.key.clone(),
+                path: row.path.clone(),
+            })
+            .collect()
     }
 }
 
@@ -633,8 +650,8 @@ fn batch_rows(
 /// name, whatever path the row recorded before. Nothing is lent or settled
 /// from one row to another; a folder with no row acted on gets one new row
 /// keyed by the folder, unless a row the redeploy moves here holds its place
-/// ([`Incoming`]). A write that would give a harness the skill in a second folder
-/// is withheld ([`LivePlaces::holding`]). Failures are isolated per row — one bad row never
+/// ([`Incoming`]). A write that would double a Deployment waiting to move is
+/// withheld ([`LivePlaces::holding`]). Failures are isolated per row — one bad row never
 /// aborts the batch. Unlocked internal seam — callers reach it through an
 /// entry point that has already taken the mutation guard. Production reaches
 /// it through [`run_plans`]; this door is the tests', for targets they fabricate
@@ -734,6 +751,7 @@ fn run_planned(
     let total = skills.len() * attempted.len();
     let mut index = 0usize;
     for skill in skills {
+        let mut rows = store.list_skill_targets(&skill.skill_id);
         // The record a row's evidence names (its Library copy); a read
         // failure leaves the evidence without one (nothing is proved ours).
         let record = store.get_skill_by_id(&skill.skill_id).ok().flatten();
@@ -742,7 +760,16 @@ fn run_planned(
             .map(|at| at.is_some());
         let mut asked: Vec<Asked> = Vec::new();
         let mut told: Vec<String> = Vec::new();
-        for target in &attempted {
+        // The rule about waiting moves reads the rows as they were when the operation
+        // began, and again for each folder: what was written in the one before is a row
+        // now. Without it, the rows are read once.
+        let moving = layout.any_harness_moves();
+        let mut began: Vec<Recorded> = Vec::new();
+        if moving {
+            began.extend(rows.iter().flatten().map(Recorded::of));
+            began.extend(selection.taken_from(&skill.skill_id));
+        }
+        for (nth, target) in attempted.iter().enumerate() {
             index += 1;
             on_progress(BatchProgress {
                 index,
@@ -751,8 +778,9 @@ fn run_planned(
                 tool_key: &target.folder_key,
             });
 
-            // Read per folder: what was written in the one before is a row now.
-            let rows = store.list_skill_targets(&skill.skill_id);
+            if moving && nth > 0 {
+                rows = store.list_skill_targets(&skill.skill_id);
+            }
             // The rows of this folder, and the Disabled rule over them: the
             // skill is off at skill grain, or a row of the folder is
             // `disabled` — writing the shared artifact for any one of its rows
@@ -761,7 +789,7 @@ fn run_planned(
             // another folder is not one of them (`LivePlaces::to_move`): it is off by
             // itself, and keeps this folder off only with every other (`Incoming`).
             let stored = rows.as_deref().unwrap_or_default();
-            let places = LivePlaces::of(layout, stored, &asked);
+            let places = LivePlaces::of(layout, &skill.skill_name, &began, stored, &asked);
             let ((acted, unreached), folder_off) = match (&rows, &skill_disabled) {
                 (Ok(rows), Ok(skill_disabled)) => {
                     let folder_off = *skill_disabled
@@ -868,7 +896,7 @@ fn pending(key: &str, path: PathBuf) -> BatchTargetStatus {
 /// keeps its meaning where it is (ADR-0007 rule 2). The batch writes none of them
 /// here. It answers what it would once they had moved, so that it does not bring back
 /// a skill that is off, and says which Deployments wait.
-struct Incoming<'a>(Vec<&'a PlacedRow<'a>>);
+struct Incoming<'a>(Vec<&'a PlacedRow>);
 
 impl Incoming<'_> {
     /// Every one of them is switched off, so the folder they collapse into is off
@@ -881,7 +909,7 @@ impl Incoming<'_> {
     /// folder off only until somebody turns it on (`enabling`): what an Enable did not
     /// reach is another harness's row.
     fn holds_place(&self, enabling: bool) -> bool {
-        self.0.iter().any(|row| row.place().is_some()) || (!enabling && self.all_disabled())
+        self.0.iter().any(|row| row.place.is_some()) || (!enabling && self.all_disabled())
     }
 
     /// What the batch says of them, each under its own key and folder: a
@@ -901,14 +929,14 @@ impl Incoming<'_> {
             .iter()
             .filter(|row| !told.contains(&row.key))
             .filter_map(|row| {
-                let status = if off || (skill_disabled && row.place().is_some()) {
+                let status = if off || (skill_disabled && row.place.is_some()) {
                     BatchTargetStatus::Skipped {
                         error: CommandError::from(GlobalSyncError::TargetDisabled {
                             tool_key: row.key.clone(),
                         }),
                     }
                 } else {
-                    pending(&row.key, row.place()?.to_path_buf())
+                    pending(&row.key, row.place.clone()?)
                 };
                 Some(BatchTargetOutcome {
                     skill_id: skill.skill_id.clone(),
@@ -1241,10 +1269,11 @@ pub(crate) fn sync_skills_to_tools_unlocked(
 /// No other stored row of those folders is synced or settled.
 ///
 /// `also` are folders with no row in `plan` to sync as they are. The folders of rows
-/// still to move come first: of two rows that would give a harness the skill twice,
-/// the unmoved one is deployed, and the other waits (`core::live_places`). One the
-/// operator has answered about goes before both: a Keep gives its place up, and that
-/// decides the other. Unlocked internal seam.
+/// waiting to move come first: of such a row and the one where it belongs, the unmoved
+/// one is deployed, and the other waits (`core::live_places`). One the operator has
+/// answered about goes before both: a Keep gives its place up, and that decides the
+/// other. While every harness is served by its own folder the order is `plan`'s.
+/// Unlocked internal seam.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn first_sync_rows_unlocked(
     layout: &Placement,
@@ -1271,7 +1300,9 @@ pub(crate) fn first_sync_rows_unlocked(
             answer.path.is_some() && row_folder(ScopeKind::Global, &answer.tool_key) == folder
         })
     };
-    folders.sort_by_key(|(to_move, folder)| (!answered(folder), !to_move));
+    if layout.any_harness_moves() {
+        folders.sort_by_key(|(to_move, folder)| (!answered(folder), !to_move));
+    }
     let folders: Vec<String> = folders.into_iter().map(|(_, folder)| folder).collect();
     run_plans(
         layout,

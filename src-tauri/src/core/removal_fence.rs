@@ -937,56 +937,131 @@ impl Place {
 /// link) depends on nothing beyond where it stops; a hop that cannot be read is
 /// an `Err`, never "no".
 pub(crate) fn resolves_through(path: &Path, through: EntryId) -> std::io::Result<bool> {
+    let mut hops = Hops::of(path);
+    while let Some(hop) = hops.hop()? {
+        match hop {
+            Hop::Up => hops.up(),
+            Hop::Missing(_) => return Ok(false),
+            Hop::Entry(id, _) if id == through => return Ok(true),
+            Hop::Entry(_, entry) => hops.follow(entry)?,
+        }
+    }
+    Ok(false)
+}
+
+/// The physical folder `path` is or would be: the identity of the deepest folder there
+/// is on the way, and what is still missing below it. Every link on the way is
+/// followed, one whose target is missing included, so a link and its target are one
+/// folder before either exists. A hop that cannot be read is an `Err`.
+pub(crate) fn resolved_folder(path: &Path) -> std::io::Result<(EntryId, PathBuf)> {
+    let mut hops = Hops::of(path);
+    let mut missing = PathBuf::new();
+    loop {
+        // Nothing below a missing folder is there either: only names are left.
+        if !missing.as_os_str().is_empty() {
+            match hops.ahead.pop() {
+                None => break,
+                Some(name) if name == ".." => drop(missing.pop()),
+                Some(name) => missing.push(name),
+            }
+            continue;
+        }
+        match hops.hop()? {
+            None => break,
+            Some(Hop::Up) => hops.up(),
+            Some(Hop::Missing(name)) => missing.push(name),
+            Some(Hop::Entry(_, entry)) => hops.follow(entry)?,
+        }
+    }
+    let folder = EntryId::of(&hops.at)?.ok_or(std::io::ErrorKind::NotFound)?;
+    Ok((folder, missing))
+}
+
+/// A path read one entry at a time ([`resolves_through`], [`resolved_folder`]).
+struct Hops {
+    /// The folder reached, every link on the way followed.
+    at: PathBuf,
+    /// The names still to read, the next one last.
+    ahead: Vec<std::ffi::OsString>,
+    links: usize,
+}
+
+enum Hop {
+    /// A `..`: the caller goes [`Hops::up`].
+    Up,
+    /// Nothing of this name is in the folder reached.
+    Missing(std::ffi::OsString),
+    /// An entry of the folder reached: the caller [`Hops::follow`]s it.
+    Entry(EntryId, PathBuf),
+}
+
+impl Hops {
     /// More links than any system follows: a loop.
     const MAX_LINKS: usize = 64;
-    let mut ahead: Vec<std::ffi::OsString> = Vec::new();
-    let mut at = PathBuf::new();
-    let mut links = 0;
-    // Queue `path`'s components, restarting from its root when it has one.
-    let enter = |path: &Path, at: &mut PathBuf, ahead: &mut Vec<std::ffi::OsString>| {
+
+    fn of(path: &Path) -> Self {
+        let mut hops = Self {
+            at: PathBuf::new(),
+            ahead: Vec::new(),
+            links: 0,
+        };
+        hops.enter(path);
+        hops
+    }
+
+    /// Queue `path`'s components, restarting from its root when it has one.
+    fn enter(&mut self, path: &Path) {
         let mut names = Vec::new();
         for component in path.components() {
             match component {
-                Component::Prefix(_) => *at = PathBuf::from(component.as_os_str()),
+                Component::Prefix(_) => self.at = PathBuf::from(component.as_os_str()),
                 // Pushing a root replaces everything before it (but a prefix).
-                Component::RootDir => at.push(component.as_os_str()),
+                Component::RootDir => self.at.push(component.as_os_str()),
                 Component::CurDir => {}
                 Component::ParentDir | Component::Normal(_) => {
                     names.push(component.as_os_str().to_os_string())
                 }
             }
         }
-        ahead.extend(names.into_iter().rev());
-    };
-    enter(path, &mut at, &mut ahead);
-    while let Some(name) = ahead.pop() {
-        if name == ".." {
-            at.pop();
-            continue;
-        }
-        let entry = at.join(&name);
-        let Some(id) = EntryId::of(&entry)? else {
-            return Ok(false);
+        self.ahead.extend(names.into_iter().rev());
+    }
+
+    fn up(&mut self) {
+        self.at.pop();
+    }
+
+    fn hop(&mut self) -> std::io::Result<Option<Hop>> {
+        let Some(name) = self.ahead.pop() else {
+            return Ok(None);
         };
-        if id == through {
-            return Ok(true);
+        if name == ".." {
+            return Ok(Some(Hop::Up));
         }
+        let entry = self.at.join(&name);
+        Ok(Some(match EntryId::of(&entry)? {
+            Some(id) => Hop::Entry(id, entry),
+            None => Hop::Missing(name),
+        }))
+    }
+
+    /// Go on through `entry`: into a folder, or to where a link leads.
+    fn follow(&mut self, entry: PathBuf) -> std::io::Result<()> {
         match std::fs::read_link(&entry) {
             Ok(target) => {
-                links += 1;
-                if links > MAX_LINKS {
+                self.links += 1;
+                if self.links > Self::MAX_LINKS {
                     return Err(std::io::Error::other(format!(
                         "too many links at {entry:?}"
                     )));
                 }
-                enter(&target, &mut at, &mut ahead);
+                self.enter(&target);
             }
             // Not a link (`InvalidInput` / Windows' not-a-reparse-point).
-            Err(_) if !is_link(&entry)? => at = entry,
+            Err(_) if !is_link(&entry)? => self.at = entry,
             Err(err) => return Err(err),
         }
+        Ok(())
     }
-    Ok(false)
 }
 
 fn is_link(path: &Path) -> std::io::Result<bool> {

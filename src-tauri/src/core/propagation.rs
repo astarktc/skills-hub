@@ -41,7 +41,7 @@ use super::environment::HostRoots;
 use super::errors::{CommandError, SignalError};
 use super::global_sync::{BatchTargetOutcome, BatchTargetStatus, OverrideDecision};
 use super::installer::InstallerPaths;
-use super::live_places::{Asked, LivePlaces};
+use super::live_places::{Asked, LivePlaces, Recorded};
 use super::mutation_guard;
 use super::ownership::{self, Deployed, Occupancy};
 use super::placement::{self, row_folder, ScopeKind};
@@ -246,9 +246,9 @@ fn missing_source(central_path: &Path) -> anyhow::Error {
 /// skipped, as on every Sync-target path: writing the shared artifact for one
 /// row would re-materialise it where the disabled harness reads. That rule
 /// only ever withholds a write; it never grants one. (A disabled row still recorded in
-/// another folder is off by itself alone, `LivePlaces::to_move`.) Nor is a row written that would
-/// give a harness the skill in a second folder (`core::live_places`): with two such
-/// rows, the one still to move is brought into line first, where it is.
+/// another folder is off by itself alone, `LivePlaces::to_move`.) Nor is a row written
+/// that would double a Deployment waiting to move (`core::live_places`): of such a row
+/// and the one where it belongs, the unmoved one is brought into line first, where it is.
 fn propagate_global_rows(
     store: &SkillStore,
     central_dir: &Path,
@@ -264,13 +264,14 @@ fn propagate_global_rows(
         return Ok(());
     }
     let layout = settings::global_placement(store, roots)?;
-    let places = LivePlaces::of(&layout, &rows, &[]);
+    let places = LivePlaces::of(&layout, &skill.name, &[], &rows, &[]);
     let to_move: Vec<String> = rows
         .iter()
         .map(|row| row.tool.clone())
         .filter(|key| places.to_move(key))
         .collect();
     rows.sort_by_key(|row| !to_move.contains(&row.tool));
+    let began: Vec<Recorded> = rows.iter().map(Recorded::of).collect();
     let mut asked: Vec<Asked> = Vec::new();
 
     for row in &rows {
@@ -337,7 +338,7 @@ fn propagate_global_rows(
         }
 
         // Read for each row: the one before it may have been written just now.
-        let places = LivePlaces::read(store, &layout, skill_id, &asked)?;
+        let places = LivePlaces::read(store, &layout, (skill_id, &skill.name), &began, &asked)?;
         if let Some(waiting) = places.holding(&row.tool, target_path, &deployed) {
             report.targets.push(skipped_global(
                 &row.tool,
@@ -445,8 +446,8 @@ pub struct TargetDecision {
 ///   (`Replace::if_ours`), whatever the answer;
 /// - `Keep`: the folder stays; the row stays at its recorded path, `disabled`,
 ///   its claim given up (ADR-0007) — reported `Declined`;
-/// - `Overwrite` while the skill is live in the other folder a harness of the row
-///   reads (`core::live_places`): `Skipped` `REDEPLOY_PENDING`, nothing touched;
+/// - `Overwrite` where it would double a Deployment waiting to move
+///   (`core::live_places`): `Skipped` `REDEPLOY_PENDING`, nothing touched;
 /// - `Overwrite`: the folder at the asked path is replaced — at that path
 ///   only, admitted inside the row's managed skills folders
 ///   (`placement::managed_global_dirs`) — and the row records what it
@@ -499,13 +500,17 @@ fn resolve_target_collision(
     };
 
     let folder = row_folder(ScopeKind::Global, &row.tool);
-    let layout = settings::global_placement(store, &paths.roots)?;
-    let places = LivePlaces::read(store, &layout, &skill.id, &[])?;
-    let folder_disabled = store.list_skill_targets(&skill.id)?.iter().any(|other| {
+    let rows = store.list_skill_targets(&skill.id)?;
+    let layout = settings::moving_placement(store, &paths.roots)?;
+    let places = layout
+        .as_ref()
+        .map(|layout| LivePlaces::of(layout, &skill.name, &[], &rows, &[]));
+    let off_by_itself =
+        |key: &str| key != row.tool && places.as_ref().is_some_and(|places| places.to_move(key));
+    let folder_disabled = rows.iter().any(|other| {
         other.status == SyncStatus::Disabled
-            && (other.id == row.id
-                || (row_folder(ScopeKind::Global, &other.tool) == folder
-                    && !places.to_move(&other.tool)))
+            && row_folder(ScopeKind::Global, &other.tool) == folder
+            && !off_by_itself(&other.tool)
     });
     if folder_disabled || store.skill_disabled_at(&skill.id)?.is_some() {
         return Ok(outcome(BatchTargetStatus::Skipped {
@@ -529,7 +534,10 @@ fn resolve_target_collision(
         return Ok(outcome(BatchTargetStatus::Declined));
     }
 
-    if let Some(waiting) = places.holding(&row.tool, asked, &deployed) {
+    let holding = places
+        .as_ref()
+        .and_then(|places| places.holding(&row.tool, asked, &deployed));
+    if let Some(waiting) = holding {
         return Ok(outcome(BatchTargetStatus::Skipped {
             error: CommandError::RedeployPending {
                 tool: row.tool.clone(),

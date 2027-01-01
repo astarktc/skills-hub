@@ -1011,7 +1011,7 @@ fn an_unanswered_question_leaves_a_failed_removals_row_as_it_was() {
 /// Import deploys through the same batch: taking over Codex's copy of a skill Pi
 /// still has in its own folder writes nothing to the folder serving them both.
 #[test]
-fn an_import_never_gives_a_harness_a_second_place() {
+fn an_import_never_doubles_a_waiting_deployment() {
     use crate::core::onboarding::OnboardingScanScope;
     use crate::core::onboarding_import::{
         import_onboarding_selection, ImportGroupStatus, ImportPolicy, ImportSelection,
@@ -1079,14 +1079,14 @@ fn updated_rows(f: &Fixture) -> Vec<(String, String)> {
         .collect()
 }
 
-/// An Update gives no harness a second place either: not by deploying a serving
+/// An Update doubles no waiting Deployment either: not by deploying a serving
 /// folder's row that never was while the unmoved Deployment stands, nor by writing
 /// again the unmoved one somebody removed while the serving folder has the skill. The
 /// row it withholds keeps its state. With both gone, the unmoved one is the one
 /// written, as Enable has it.
 #[cfg(unix)]
 #[test]
-fn propagation_never_gives_a_harness_a_second_place() {
+fn propagation_never_doubles_a_waiting_deployment() {
     let told = |rows: [(&str, String); 2]| rows.map(|(key, said)| (key.to_string(), said));
     let both = || unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
 
@@ -1193,7 +1193,7 @@ fn expected(states: [State; 2], operation: Operation) -> Expected {
         }),
         said: Vec::new(),
     };
-    // One live place: a row is written only while the other place has nothing, and one
+    // Pi's row waits to move: a row is written only while the other place has nothing, and one
     // that waits stays what it was. Where the skill already is, it is refreshed.
     let write = |e: &mut Expected, row: usize| {
         if e.live[1 - row] && !e.live[row] {
@@ -1268,7 +1268,7 @@ fn expected(states: [State; 2], operation: Operation) -> Expected {
 
 /// The rule over every state of a harness's two rows and every operation that writes
 /// one, each cell against what the decisions say ([`expected`]). Whatever that is,
-/// nothing makes a second place and no row is lost.
+/// nothing is doubled and no row is lost.
 #[test]
 fn every_operation_does_what_the_rule_says_of_every_pair_of_rows() {
     use State::*;
@@ -1442,7 +1442,7 @@ fn an_enable_is_judged_by_every_row_that_records_its_place() {
 
 /// Pi's skills folder is a link to Claude Code's, so one entry, gone here, is recorded
 /// by both under two spellings, while Pi is served by `~/.agents/skills` and has the
-/// skill there. What is written for Claude Code would be Pi's second place.
+/// skill there. What is written for Claude Code would be written where Pi's row waits.
 #[cfg(unix)]
 fn pi_through_claudes_folder(claude: SyncStatus) -> Fixture {
     let f = fixture(&["agents_skills", "claude_code", "pi"]);
@@ -1487,6 +1487,93 @@ fn an_enable_is_judged_by_an_alias_of_its_place() {
     assert_eq!(told(&report.global), held);
     assert!(!f.present(CLAUDE));
     assert_eq!(f.row("claude_code").status, SyncStatus::Disabled);
+}
+
+/// What an Enable took out of the store still says where a move is pending: with both
+/// rows of the one entry turned off, Claude Code's is not written where Pi's waits.
+#[cfg(unix)]
+#[test]
+fn a_whole_enable_still_sees_the_move_of_a_row_it_took_out() {
+    let f = pi_through_claudes_folder(SyncStatus::Disabled);
+    recorded(&f, "pi", PI, SyncStatus::Disabled, false);
+
+    let report = f.enable(whole_skill());
+
+    let held = |key| (key, pending_at(&f.at(AGENTS)));
+    let said: std::collections::BTreeSet<_> = told(&report.global).into_iter().collect();
+    assert_eq!(said, [held("pi"), held("claude_code")].into());
+    assert!(!f.present(CLAUDE));
+    let rows = f.at_rows(&[
+        ("agents_skills", AGENTS, SyncStatus::Synced),
+        ("claude_code", CLAUDE, SyncStatus::Disabled),
+        ("pi", PI, SyncStatus::Disabled),
+    ]);
+    assert_eq!(f.rows(), rows);
+}
+
+/// With no row of Pi's, nothing waits to move, and a write withheld would wait for
+/// ever: Claude Code gets the skill, though Pi then reads it through the operator's
+/// link as well as in its own serving folder. That is a duplicate to report, not one to
+/// prevent.
+#[cfg(unix)]
+#[test]
+fn an_alias_without_a_waiting_row_holds_nothing() {
+    let f = pi_through_claudes_folder(SyncStatus::Disabled);
+    f.store.delete_skill_target("alpha", "pi").unwrap();
+    f.store.delete_skill_target("alpha", "claude_code").unwrap();
+    let synced = [("claude_code", "synced".to_string())];
+    assert_eq!(told(&f.sync(&["claude_code"])), synced);
+    assert!(f.present(CLAUDE) && f.present(AGENTS));
+}
+
+/// Nor does a Deployment that waits to move somewhere else: Kimi Code's, live in the
+/// folder that is Amp's own, belongs in `~/.agents/skills`. Amp, with no row, is given
+/// the skill in the folder serving it, and reads both.
+#[test]
+fn a_deployment_waiting_for_another_folder_does_not_hold_this_one() {
+    let f = fixture(&["amp", "claude_code", "kimi_cli"]);
+    fs::create_dir_all(f.at(SHARED)).unwrap();
+    recorded(&f, "kimi_cli", SHARED, SyncStatus::Synced, true);
+    test_placement::prefer_shared_folders_with(&f.store, SharedFolder::Claude);
+    let synced = [("claude_code", "synced".to_string())];
+    assert_eq!(told(&f.sync(&["amp"])), synced);
+}
+
+/// What is live at a waiting row's place counts under whatever key it is recorded:
+/// Kimi Code's row is off, and Amp's is what keeps the folder they shared live.
+#[test]
+fn a_disabled_rows_old_place_is_live_through_another_row() {
+    let f = amp_and_kimi_in_one_place();
+    f.store.delete_skill_target("alpha", "claude_code").unwrap();
+    remove_entry(&f.at(CLAUDE));
+    fs::create_dir_all(f.at(SHARED)).unwrap();
+    recorded(&f, "kimi_cli", SHARED, SyncStatus::Disabled, false);
+    recorded(&f, "agents_skills", AGENTS, SyncStatus::Error, false);
+
+    let held = [("agents_skills", pending_at(&f.at(SHARED)))];
+    assert_eq!(told(&f.sync(&["kimi_cli"])), held);
+    assert!(!f.present(AGENTS));
+    assert_eq!(f.row("agents_skills").status, SyncStatus::Error);
+}
+
+/// A link whose target is gone still names the one folder: what would be written for
+/// Claude Code would create it, and Pi's waiting place with it.
+#[cfg(unix)]
+#[test]
+fn a_dangling_alias_still_names_the_waiting_place() {
+    for operation in [Operation::Update, Operation::Deploy("claude_code")] {
+        let f = pi_through_claudes_folder(SyncStatus::Synced);
+        fs::remove_dir(f.at(".claude/skills")).unwrap();
+
+        let said = match operation {
+            Operation::Update => updated(&f),
+            _ => owned(told(&f.sync(&["claude_code"]))),
+        };
+
+        let held = ("claude_code".to_string(), pending_at(&f.at(AGENTS)));
+        assert!(said.contains(&held), "{operation:?}: {said:?}");
+        assert!(!f.present(".claude/skills"), "{operation:?}");
+    }
 }
 
 /// Codex's own folder corrected to `~/.agents/skills`, as ticket 12's next pull
@@ -1566,7 +1653,7 @@ fn a_row_still_outside_the_serving_folder_does_not_hold_the_other_harness_back()
 /// took a Deployment's place would make two again. So neither pass asks about it, and
 /// one that was asked before is told the same.
 #[test]
-fn an_overwrite_never_gives_a_harness_a_second_place() {
+fn an_overwrite_never_doubles_a_waiting_deployment() {
     use crate::core::propagation::{resolve_target_collisions, TargetDecision};
     for (taken, place, other) in [("pi", PI, AGENTS), ("agents_skills", AGENTS, PI)] {
         let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);

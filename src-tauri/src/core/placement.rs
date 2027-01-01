@@ -188,6 +188,14 @@ pub struct DeploymentFolder {
     pub undetected: Vec<&'static str>,
 }
 
+impl DeploymentFolder {
+    /// Where the skill deployed as `name` is in this folder ([`deployment_path`], with
+    /// its refusal of a name that is not one folder name).
+    pub(crate) fn place_of(&self, name: &str) -> anyhow::Result<PathBuf> {
+        deployment_path(&self.path, name)
+    }
+}
+
 /// Placement's answer for one scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
@@ -260,14 +268,24 @@ impl Placement {
         }
     }
 
+    /// The folder a stored row keyed `key` belongs in: where the redeploy moves it when
+    /// it is not there (`redeploy::plan`), and what "waiting to move" is read against
+    /// (`core::live_places`), so the two never disagree. `None` for a row the redeploy
+    /// leaves as recorded: an unknown key, and globally one nothing installed reaches
+    /// ([`Self::row_reachable`]; a project deploys to the harnesses it was configured
+    /// with, here or not).
+    pub fn home_of(&self, key: &str) -> Option<&DeploymentFolder> {
+        let reached = self.scope == ScopeKind::Project || self.row_reachable(key);
+        self.folder_of(key).filter(|_| reached)
+    }
+
     /// The folder the redeploy moves a row keyed `key` into, when that is not the one
     /// it is in: its harness is served by another. `None` for a row that is where it
     /// belongs, one nothing installed reaches (the redeploy leaves it as recorded) and
     /// an unknown key.
     pub fn moves_to(&self, key: &str) -> Option<&'static str> {
-        let serving = self.folder_of(key)?.key;
-        let moves = row_folder(self.scope, key) != serving && self.row_reachable(key);
-        moves.then_some(serving)
+        let home = self.home_of(key)?.key;
+        (row_folder(self.scope, key) != home).then_some(home)
     }
 
     /// Whether any harness is served by another folder than its own: without one, no

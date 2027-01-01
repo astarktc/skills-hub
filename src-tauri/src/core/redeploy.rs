@@ -1279,7 +1279,7 @@ struct Planned {
 ///
 /// Which rows are asked about follows how each scope deploys. **Globally** only
 /// to a detected harness, so a row that is not reachable
-/// (`Placement::row_reachable` — a legacy row through its own harness, a folder
+/// (`Placement::home_of`, by `Placement::row_reachable` — a legacy row through its own harness, a folder
 /// row through its folder, the own folder of a harness another one serves
 /// included) stays as recorded. **In a project** to the harnesses
 /// the operator configured, here or not (`core::project_sync` never asks), so
@@ -1304,7 +1304,6 @@ fn plan(
         let rows = store
             .list_skill_targets(&skill.id)?
             .into_iter()
-            .filter(|row| layout.row_reachable(&row.tool))
             .map(Row::of_target)
             .collect();
         plan.moves.extend(plan_rows(
@@ -1467,9 +1466,9 @@ pub fn pending_in_project(
 }
 
 /// The moves of one skill's `rows` in one scope: grouped by the folder that
-/// serves each row's harness (an unknown key has no placement and is left as it
-/// is), keeping a group only when some row differs from its place there. The folder's own row survives,
-/// else the first; `name_of` answers the name that row's place is under, and
+/// each row belongs in (`Placement::home_of`: one it gives none is left as it is),
+/// keeping a group only when some row differs from its place there. The folder's own
+/// row survives, else the first; `name_of` answers the name that row's place is under, and
 /// `skill_disabled` whether the skill is off everywhere.
 fn plan_rows(
     scope: &Scope,
@@ -1481,7 +1480,7 @@ fn plan_rows(
 ) -> Vec<Planned> {
     let mut groups: Vec<(&'static str, Vec<Row>)> = Vec::new();
     for row in rows {
-        let Some(folder) = layout.folder_of(&row.tool) else {
+        let Some(folder) = layout.home_of(&row.tool) else {
             continue;
         };
         match groups.iter_mut().find(|(key, _)| *key == folder.key) {
@@ -1495,7 +1494,7 @@ fn plan_rows(
             continue;
         };
         let name = name_of(&survivor_of(folder_key, &rows).id);
-        let (dest, refused) = match placement::deployment_path(&folder.path, &name) {
+        let (dest, refused) = match folder.place_of(&name) {
             Ok(dest) => (dest, None),
             Err(err) => (
                 placement::refused_place(&err).unwrap_or_else(|| folder.path.clone()),

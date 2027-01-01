@@ -1,55 +1,71 @@
-//! One live place per harness: for one skill, a new write gives no harness a second
-//! folder it is deployed in.
+//! A write never doubles a Deployment that is waiting to move.
 //!
-//! With the shared-folder preference on, a harness is served by one folder while its
-//! Deployment may still be in another, until the redeploy moves it. It reads both, so
-//! the skill live in both is shown twice. A write that would make it so is
-//! **withheld**: the row keeps its state and the report names the place that holds it
-//! back. Only the redeploy moves an artifact or collapses the rows (spec Q24); two
-//! places that exist already are left as they are.
+//! With the shared-folder preference on, placement may put a row in another folder than
+//! the one it recorded. Until the redeploy moves it, its harness reads both, so the
+//! skill live in both is shown twice. A row is **waiting to move** when the place it
+//! recorded, P, is not the place placement puts it, T. For one skill, a write at D is
+//! **withheld** when some waiting row has
 //!
-//! **Places, not keys.** [`LivePlaces::holding`] is the one predicate, and it is
-//! decided from where the write lands and what the skill's rows *recorded*. A key names
-//! the folder its harness has now, which a registry correction or a legacy row makes
-//! another than the one its Deployment is in.
+//! - D at its T while something is live at its P, or
+//! - D at its P while something is live at its T.
 //!
-//! - Writing at D gives D to the harness of the row written, of every row that recorded
-//!   D, and of every row whose harness D's folder serves.
-//! - Each of them has, besides, the place its own row recorded, and the folders that
-//!   serve it and that are its own.
-//! - The skill live at any of those but D withholds the write.
+//! The row withheld keeps its identity and state, and the report names the place that
+//! holds it back (`REDEPLOY_PENDING`). Only the redeploy moves an artifact or collapses
+//! the rows (spec Q24), and every withheld write has a move of its behind it: T is the
+//! answer `redeploy::plan` itself acts on (`Placement::home_of`, `DeploymentFolder::place_of`),
+//! so a row it will not move (one nothing installed reaches, an unknown key) holds
+//! nothing.
+//!
+//! **What it does not prevent.** A duplicate no move would settle is reported, not
+//! withheld: withholding for ever would leave a harness without the skill. Pi's folder
+//! made a link to Claude Code's, with no row of Pi's; a harness that reads several
+//! folders by design; two places that exist already. A folder no row records is no
+//! Deployment here.
+//!
+//! **Places, not keys.** A place is a [`Slot`]: the physical folder and the name in it.
+//! Two spellings of one are the same place, whether or not anything is there yet, and
+//! through a link whose target is missing. What is live at one is live whatever the key
+//! of the row that recorded it.
 //!
 //! | The rows | The answer |
 //! |---|---|
-//! | two recorded D (a folder harnesses once shared) | judged for both harnesses |
-//! | one recorded D by another spelling (an aliased folder) | the same: the physical folder and the leaf name, for a missing entry too ([`At`]) |
-//! | one is still where a corrected harness used to be | not moved: it holds the folder it belongs in |
-//! | one recorded neither D nor a folder of a harness given D | nothing |
-//! | no installed harness reaches the row (`Placement::row_reachable`) | it is given nothing, as the redeploy leaves it. What it recorded still holds another harness whose folder it is in. Detected later, its harness may have two places until the redeploy |
-//! | nothing is at the recorded place | it holds nothing |
-//! | the recorded place cannot be read | it may hold the Deployment, so it holds (`artifact_removal::is_present`) |
-//! | its folder cannot be resolved | compared by spelling alone |
-//! | the row written deployed what is at D | refreshed: no new place |
-//! | an unanswered question is about the place ([`Asked`]) | it holds: the answer may deploy it there |
+//! | two recorded one place, each with its own T | a write there is withheld while the skill is live at either T |
+//! | one of them is off | the place is live through the other |
+//! | one is still where a corrected harness used to be | it waits, and its T is withheld |
+//! | its P and T are one slot (an aliased folder) | it does not wait |
+//! | its harness is not detected | it does not wait: the redeploy leaves it. Detected later, its harness may have two places until then |
+//! | nothing is at the place | not live |
+//! | the place cannot be read | it may be live (`artifact_removal::is_present`) |
+//! | a folder on the way cannot be read | it may be any place of that name: unknown withholds |
+//! | what the row written deployed is at D | refreshed: nothing is doubled |
+//! | an unanswered question is about the place ([`Asked`]) | live: the answer may deploy it there |
 //!
-//! Every writer of a global row asks right before it writes: the global batch
-//! (`global_sync::run_planned`, so Install, Import, Retry, an ask's answers and both
-//! grains of Enable), Propagation and its ask's answers (`core::propagation`). The
-//! redeploy does not, being the one that moves; Library move re-makes only a link that
-//! is there, so it makes no place. A folder no row records is no Deployment here.
+//! The waiting rows are those the skill had when the operation began, what Enable took
+//! out of the store included ([`Recorded`]), and those it has now. The row being written
+//! is judged as the write would record it, at D.
 //!
-//! The answer only ever withholds: no row lends another its ownership or is settled by
-//! another's write. While every harness is served by its own folder nothing is held,
-//! and nothing is read.
+//! Every writer of a global row asks [`LivePlaces::holding`] right before it writes: the
+//! global batch (`global_sync::run_planned`, so Install, Import, Retry, an ask's answers
+//! and both grains of Enable), Propagation and its ask's answers (`core::propagation`).
+//! The redeploy does not, being the one that moves; Library move re-makes only a link
+//! that is there. The answer only ever withholds: no row lends another its ownership or
+//! is settled by another's write.
+//!
+//! While every harness is served by its own folder the rule is off: nothing is held and
+//! nothing is read. (A row a registry correction moved is then the batch's own check
+//! alone, `global_sync::moved_elsewhere`.)
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use super::artifact_removal::is_present;
 use super::ownership::{self, Deployed, Occupancy};
-use super::placement::{HarnessPlacement, Placement};
-use super::removal_fence::EntryId;
+use super::placement::Placement;
+use super::removal_fence::{resolved_folder, EntryId};
 use super::skill_store::{SkillStore, SkillTargetRecord};
 use super::sync_status::SyncStatus;
 
@@ -61,115 +77,182 @@ pub(crate) struct Asked {
     pub path: PathBuf,
 }
 
-/// Where an entry is or would be: its folder by physical identity, and its name there.
-#[derive(Debug)]
-struct At {
-    path: PathBuf,
-    /// The deepest folder on the way that exists, and the rest of the path below it;
-    /// `None` when one of them cannot be resolved.
-    slot: Option<(EntryId, PathBuf)>,
-}
-
-impl At {
-    fn of(path: &Path) -> Self {
-        Self {
-            path: path.to_path_buf(),
-            slot: Self::slot(path),
-        }
-    }
-
-    fn slot(path: &Path) -> Option<(EntryId, PathBuf)> {
-        let mut folder = path.parent()?;
-        let mut rest = PathBuf::from(path.file_name()?);
-        loop {
-            match folder.canonicalize() {
-                Ok(resolved) => return Some((EntryId::of(&resolved).ok().flatten()?, rest)),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    rest = Path::new(folder.file_name()?).join(rest);
-                    folder = folder.parent()?;
-                }
-                Err(_) => return None,
-            }
-        }
-    }
-
-    fn same(&self, other: &At) -> bool {
-        self.path == other.path || (self.slot.is_some() && self.slot == other.slot)
-    }
-
-    /// Whether the entry is directly in `folder`.
-    fn is_in(&self, folder: &Path) -> bool {
-        self.path
-            .file_name()
-            .is_some_and(|name| self.same(&At::of(&folder.join(name))))
-    }
-}
-
-/// One row of the skill, as the rule reads it.
-#[derive(Debug)]
-pub(crate) struct PlacedRow<'a> {
+/// Where a row was recorded when the operation began.
+#[derive(Clone, Debug)]
+pub(crate) struct Recorded {
     pub key: String,
-    at: At,
-    /// The row's harness and its two folders, when something installed reaches it.
-    harness: Option<&'a HarnessPlacement>,
-    /// Whether the skill is live at the recorded place, or may be.
-    live: bool,
+    pub path: PathBuf,
+}
+
+impl Recorded {
+    pub fn of(row: &SkillTargetRecord) -> Self {
+        Self {
+            key: row.tool.clone(),
+            path: PathBuf::from(&row.target_path),
+        }
+    }
+}
+
+/// The physical folder, as `removal_fence::resolved_folder` answers it; `None` when it
+/// cannot be told.
+type Folder = Option<(EntryId, PathBuf)>;
+
+/// The place of one skill folder: its physical folder, and its name there.
+#[derive(Clone, Debug)]
+struct Slot {
+    path: PathBuf,
+    folder: Folder,
+    name: OsString,
+}
+
+impl Slot {
+    /// Whether both are one place; `None` when a folder cannot be told.
+    fn same(&self, other: &Slot) -> Option<bool> {
+        if self.path == other.path {
+            return Some(true);
+        }
+        if self.name != other.name {
+            return Some(false);
+        }
+        match (&self.folder, &other.folder) {
+            (Some(a), Some(b)) => Some(a == b),
+            _ => None,
+        }
+    }
+
+    fn may_be(&self, other: &Slot) -> bool {
+        self.same(other) != Some(false)
+    }
+}
+
+/// Each folder resolved once, for one decision.
+#[derive(Default)]
+struct Folders(RefCell<HashMap<PathBuf, Folder>>);
+
+impl Folders {
+    fn slot(&self, path: &Path) -> Slot {
+        let folder = path.parent().unwrap_or(path);
+        let mut known = self.0.borrow_mut();
+        let resolved = known
+            .entry(folder.to_path_buf())
+            .or_insert_with(|| resolved_folder(folder).ok());
+        Slot {
+            path: path.to_path_buf(),
+            folder: resolved.clone(),
+            name: path.file_name().unwrap_or_default().to_os_string(),
+        }
+    }
+}
+
+/// A row waiting to move, `from` the place it recorded `to` the one it belongs at.
+struct Waiting {
+    from: Slot,
+    to: Slot,
+}
+
+/// One row the skill has now, as the batch reads it.
+#[derive(Debug)]
+pub(crate) struct PlacedRow {
+    pub key: String,
+    /// The folder it belongs in, when that is another than the one it is in.
+    moves_to: Option<&'static str>,
+    /// Where it is live, or may be.
+    pub place: Option<PathBuf>,
     /// The store has it `disabled`.
     pub disabled: bool,
 }
 
-impl PlacedRow<'_> {
-    /// Where the row's Deployment is live, or may be.
-    pub fn place(&self) -> Option<&Path> {
-        self.live.then_some(self.at.path.as_path())
-    }
-
-    /// Whether the redeploy still has to move it: it was recorded elsewhere than in
-    /// the folder serving its harness.
-    fn to_move(&self) -> bool {
-        self.harness
-            .is_some_and(|harness| !self.at.is_in(&harness.path))
-    }
-}
-
-/// Where one skill is live, each place looked at once: take it right before the write
-/// it decides, as an earlier write of the same operation changes it.
+/// One skill's waiting moves and live places: take it right before the write it decides,
+/// as an earlier write of the same operation changes it.
 pub(crate) struct LivePlaces<'a> {
     layout: &'a Placement,
-    rows: Vec<PlacedRow<'a>>,
+    /// The skill's name, which is its folder's.
+    name: &'a str,
+    folders: Folders,
+    waiting: Vec<Waiting>,
+    live: Vec<Slot>,
+    rows: Vec<PlacedRow>,
 }
 
 impl<'a> LivePlaces<'a> {
-    /// The places of the skill whose stored rows are `stored`.
-    pub fn of(layout: &'a Placement, stored: &[SkillTargetRecord], asked: &[Asked]) -> Self {
-        let placed = |key: &str, path: &Path, live: bool, disabled: bool| PlacedRow {
-            key: key.to_string(),
-            at: At::of(path),
-            harness: layout.harness(key).filter(|_| layout.row_reachable(key)),
-            live,
-            disabled,
+    /// The skill named `name`, whose rows are `stored` now and were recorded as `began`
+    /// says when the operation began.
+    pub fn of(
+        layout: &'a Placement,
+        name: &'a str,
+        began: &[Recorded],
+        stored: &[SkillTargetRecord],
+        asked: &[Asked],
+    ) -> Self {
+        let mut places = Self {
+            layout,
+            name,
+            folders: Folders::default(),
+            waiting: Vec::new(),
+            live: Vec::new(),
+            rows: Vec::new(),
         };
-        let mut rows = Vec::new();
-        if layout.any_harness_moves() {
-            rows.extend(asked.iter().map(|a| placed(&a.key, &a.path, true, false)));
-            for row in stored {
-                if asked.iter().any(|asked| asked.key == row.tool) {
-                    continue;
+        if !layout.any_harness_moves() {
+            return places;
+        }
+        let now: Vec<Recorded> = stored.iter().map(Recorded::of).collect();
+        for row in began.iter().chain(&now) {
+            let from = places.folders.slot(&row.path);
+            places.waiting.extend(places.waits(&row.key, from));
+        }
+        // Each place looked at once, however many rows recorded it.
+        let mut seen: Vec<(Slot, bool)> = Vec::new();
+        for row in stored {
+            let slot = places.folders.slot(Path::new(&row.target_path));
+            let question = asked.iter().find(|asked| asked.key == row.tool);
+            let disabled = row.status == SyncStatus::Disabled;
+            let live = question.is_none() && row.owns_artifact() && !disabled && {
+                match seen
+                    .iter()
+                    .find(|(known, _)| known.same(&slot) == Some(true))
+                {
+                    Some((_, present)) => *present,
+                    None => {
+                        let present = is_present(&slot.path);
+                        seen.push((slot.clone(), present));
+                        present
+                    }
                 }
-                let disabled = row.status == SyncStatus::Disabled;
-                let path = Path::new(&row.target_path);
-                let live = row.owns_artifact() && !disabled && is_present(path);
-                rows.push(placed(&row.tool, path, live, disabled));
+            };
+            places.rows.push(PlacedRow {
+                key: row.tool.clone(),
+                moves_to: places.other_folder(&row.tool, &slot),
+                place: question
+                    .map(|asked| asked.path.clone())
+                    .or_else(|| live.then(|| slot.path.clone())),
+                disabled: disabled && question.is_none(),
+            });
+            if live {
+                places.live.push(slot);
             }
         }
-        Self { layout, rows }
+        for asked in asked {
+            let slot = places.folders.slot(&asked.path);
+            // One Enable took out is asked about with no row in the store.
+            if stored.iter().all(|row| row.tool != asked.key) {
+                places.rows.push(PlacedRow {
+                    key: asked.key.clone(),
+                    moves_to: places.other_folder(&asked.key, &slot),
+                    place: Some(asked.path.clone()),
+                    disabled: false,
+                });
+            }
+            places.live.push(slot);
+        }
+        places
     }
 
     /// [`Self::of`] over the rows `store` has now.
     pub fn read(
         store: &SkillStore,
         layout: &'a Placement,
-        skill_id: &str,
+        (skill_id, name): (&str, &'a str),
+        began: &[Recorded],
         asked: &[Asked],
     ) -> Result<Self> {
         let stored = if layout.any_harness_moves() {
@@ -177,56 +260,63 @@ impl<'a> LivePlaces<'a> {
         } else {
             Vec::new()
         };
-        Ok(Self::of(layout, &stored, asked))
+        Ok(Self::of(layout, name, began, &stored, asked))
     }
 
-    /// The rows that belong in the folder keyed `folder` and were recorded in another
-    /// one, whatever their state.
-    pub fn incoming(&self, folder: &str) -> Vec<&PlacedRow<'a>> {
+    /// The row keyed `key` at `from` as one waiting to move, when it is.
+    fn waits(&self, key: &str, from: Slot) -> Option<Waiting> {
+        let to = self.layout.home_of(key)?.place_of(self.name).ok()?;
+        let to = self.folders.slot(&to);
+        (from.same(&to) != Some(true)).then_some(Waiting { from, to })
+    }
+
+    /// The folder a row keyed `key` recorded at `slot` belongs in, when that is not the
+    /// one it is in, under whatever name.
+    fn other_folder(&self, key: &str, slot: &Slot) -> Option<&'static str> {
+        let home = self.layout.home_of(key)?;
+        let there = self.folders.slot(&home.path.join(&slot.name));
+        (slot.same(&there) != Some(true)).then_some(home.key)
+    }
+
+    /// The rows that belong in the folder keyed `folder` and are in another one,
+    /// whatever their state.
+    pub fn incoming(&self, folder: &str) -> Vec<&PlacedRow> {
         self.rows
             .iter()
-            .filter(|row| row.to_move() && row.harness.is_some_and(|h| h.folder_key == folder))
+            .filter(|row| row.moves_to == Some(folder))
             .collect()
     }
 
-    /// Whether the row keyed `key` is one the redeploy still has to move.
+    /// Whether the row keyed `key` is in another folder than it belongs in.
     pub fn to_move(&self, key: &str) -> bool {
-        self.rows.iter().any(|row| row.key == key && row.to_move())
+        self.rows
+            .iter()
+            .any(|row| row.key == key && row.moves_to.is_some())
     }
 
     /// The place that holds back a write of the row keyed `key` at `destination` (see
-    /// the module docs), or `None` where it makes no second place.
+    /// the module docs), or `None` where it doubles no waiting Deployment.
     ///
     /// What the row deployed there itself (`deployed`, its evidence) is refreshed.
     /// Anything else there, something unreadable included, is not that.
     pub fn holding(&self, key: &str, destination: &Path, deployed: &Deployed) -> Option<&Path> {
-        if self.rows.is_empty() {
+        if !self.layout.any_harness_moves() {
             return None;
         }
-        let destination_at = At::of(destination);
-        let given = self.rows.iter().filter_map(|row| {
-            let harness = row.harness?;
-            let given = row.at.same(&destination_at) || destination_at.is_in(&harness.path);
-            given.then_some((row.key.as_str(), harness))
-        });
-        let holder = self
-            .layout
-            .harness(key)
-            .map(|harness| (key, harness))
-            .into_iter()
-            .chain(given)
-            .find_map(|(key, harness)| {
-                self.rows
-                    .iter()
-                    .filter(|row| row.live && !row.at.same(&destination_at))
-                    .find(|row| {
-                        row.key == key
-                            || row.at.is_in(&harness.path)
-                            || row.at.is_in(&harness.own_path)
-                    })
-            })?;
-        let there = matches!(ownership::check(destination, deployed), Ok(Occupancy::Ours));
-        (!there).then(|| holder.place()).flatten()
+        let written = self.folders.slot(destination);
+        let live_at = |place: &Slot| {
+            self.live
+                .iter()
+                .find(|live| live.may_be(place) && live.same(&written) != Some(true))
+        };
+        let itself = self.waits(key, written.clone());
+        let holder = self.waiting.iter().chain(&itself).find_map(|row| {
+            let at_its_place = written.may_be(&row.to).then(|| live_at(&row.from));
+            let where_it_was = || written.may_be(&row.from).then(|| live_at(&row.to));
+            at_its_place.flatten().or_else(|| where_it_was().flatten())
+        })?;
+        let refreshed = matches!(ownership::check(destination, deployed), Ok(Occupancy::Ours));
+        (!refreshed).then_some(holder.path.as_path())
     }
 }
 

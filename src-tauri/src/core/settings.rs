@@ -241,6 +241,16 @@ pub(crate) fn global_placement(store: &SkillStore, roots: &HostRoots) -> Result<
     Ok(global_layout(&placement_settings(store)?, roots))
 }
 
+/// [`global_placement`] for an operation that needs the layout only for the rule about
+/// waiting moves (`core::live_places`): `None`, with nothing detected, while every
+/// harness is served by its own folder.
+pub(crate) fn moving_placement(store: &SkillStore, roots: &HostRoots) -> Result<Option<Placement>> {
+    let settings = placement_settings(store)?;
+    Ok(settings
+        .prefers_shared_folders()
+        .then(|| global_layout(&settings, roots)))
+}
+
 /// Test-only: settings production cannot build yet, by value or as the ones
 /// `store`'s operations load.
 #[cfg(test)]

@@ -421,7 +421,7 @@ fn enable_unlocked(
 /// key ([`take_disabled`]), as Enable always cleared and re-synced them, and one with
 /// none but a failed row (a Disable that did not finish) is synced as it is. With
 /// neither anywhere, the folder `tool` names ([`folder_named`]) is synced as an ordinary
-/// first sync. Of two rows that would give a harness the skill twice only one is
+/// first sync. Of a row waiting to move and the one where it belongs only one is
 /// deployed (`core::live_places`).
 fn enable_pair(
     store: &SkillStore,
@@ -449,40 +449,16 @@ fn enable_pair(
             projects: ProjectSyncReport::default(),
         });
     }
-    // Read before any row is taken out: a failed read must not lose one.
-    let rows = store.list_skill_targets(&skill.id)?;
-    let serving = layout.harness(tool).map(|harness| harness.folder_key);
-    let own = row_folder(ScopeKind::Global, tool);
-    let names_harness = serving.is_some_and(|serving| serving != own);
-    // The serving folder, where that harness has its place: not for one nothing
-    // installed reaches.
-    let served_in = serving.filter(|_| names_harness && layout.row_reachable(tool));
-    let elsewhere = LivePlaces::of(layout, &rows, &[]);
-    let reached = |key: &str| {
-        let row_is_in = row_folder(ScopeKind::Global, key);
-        if names_harness {
-            row_is_in == own || (served_in == Some(row_is_in.as_str()) && !elsewhere.to_move(key))
-        } else {
-            row_is_in == folder || layout.moves_to(key) == Some(folder.as_str())
-        }
+    let (taken, also) = if layout.any_harness_moves() {
+        take_reached(store, layout, skill, tool, &folder)?
+    } else {
+        let in_folder = |key: &str| row_folder(ScopeKind::Global, key) == folder;
+        (take_disabled(store, &skill.id, in_folder)?, Vec::new())
     };
-    let of_status = |status: SyncStatus| {
-        rows.iter()
-            .filter(move |row| row.status == status)
-            .map(|row| row.tool.as_str())
-            .filter(|key| reached(key))
+    let also = match taken.is_empty() && also.is_empty() {
+        true => vec![folder],
+        false => also,
     };
-    let turned_off: BTreeSet<String> = of_status(SyncStatus::Disabled)
-        .map(|key| row_folder(ScopeKind::Global, key))
-        .collect();
-    let mut also: Vec<String> = of_status(SyncStatus::Error)
-        .filter(|key| !turned_off.contains(&row_folder(ScopeKind::Global, key)))
-        .map(str::to_string)
-        .collect();
-    let taken = take_disabled(store, &skill.id, reached)?;
-    if taken.is_empty() && also.is_empty() {
-        also.push(folder);
-    }
     Ok(EnableReport {
         global: first_sync_global(
             store,
@@ -497,6 +473,49 @@ fn enable_pair(
         ),
         projects: ProjectSyncReport::default(),
     })
+}
+
+/// What an Enable of `tool` reaches while another folder serves some harness
+/// ([`enable_pair`]): the disabled rows, taken out of the store, and the keys of the
+/// failed ones in a folder with none.
+fn take_reached(
+    store: &SkillStore,
+    layout: &Placement,
+    skill: &SkillRecord,
+    tool: &str,
+    folder: &str,
+) -> Result<(Vec<SkillTargetRecord>, Vec<String>)> {
+    // Read before any row is taken out: a failed read must not lose one.
+    let rows = store.list_skill_targets(&skill.id)?;
+    let serving = layout.harness(tool).map(|harness| harness.folder_key);
+    let own = row_folder(ScopeKind::Global, tool);
+    let names_harness = serving.is_some_and(|serving| serving != own);
+    // The serving folder, where that harness has its place: not for one nothing
+    // installed reaches.
+    let served_in = serving.filter(|_| names_harness && layout.row_reachable(tool));
+    let elsewhere = LivePlaces::of(layout, &skill.name, &[], &rows, &[]);
+    let reached = |key: &str| {
+        let row_is_in = row_folder(ScopeKind::Global, key);
+        if names_harness {
+            row_is_in == own || (served_in == Some(row_is_in.as_str()) && !elsewhere.to_move(key))
+        } else {
+            row_is_in == folder || layout.moves_to(key) == Some(folder)
+        }
+    };
+    let of_status = |status: SyncStatus| {
+        rows.iter()
+            .filter(move |row| row.status == status)
+            .map(|row| row.tool.as_str())
+            .filter(|key| reached(key))
+    };
+    let turned_off: BTreeSet<String> = of_status(SyncStatus::Disabled)
+        .map(|key| row_folder(ScopeKind::Global, key))
+        .collect();
+    let failed = of_status(SyncStatus::Error)
+        .filter(|key| !turned_off.contains(&row_folder(ScopeKind::Global, key)))
+        .map(str::to_string)
+        .collect();
+    Ok((take_disabled(store, &skill.id, reached)?, failed))
 }
 
 /// Take every `disabled` global row of the skill whose key `wanted`
@@ -530,6 +549,7 @@ fn first_sync_plan(taken: &[SkillTargetRecord]) -> Vec<FirstSyncRow> {
             skill_id: row.skill_id.clone(),
             key: row.tool.clone(),
             id: row.id.clone(),
+            path: row.target_path.clone().into(),
         })
         .collect()
 }
@@ -628,9 +648,9 @@ fn first_sync_global(
     // answer (its asked path is no longer the row's destination) or a name
     // that is not one folder name, both refused before anything was touched —
     // is restored exactly as it was taken: still `disabled`, same id, same
-    // path. So is one the batch found off after all, and one that waits: its harness has the skill in the other of its
-    // two folders until the redeploy moves it (`core::live_places`). Any other
-    // failure is the batch's own `error` row.
+    // path. So is one the batch found off after all, and one that waits: deployed, it
+    // would double a Deployment the redeploy has yet to move (`core::live_places`). Any
+    // other failure is the batch's own `error` row.
     //
     // A row that was there and was not taken (a failed removal's, still `error`) is
     // not this Enable's to turn off: a question leaves it as it was, its claim
