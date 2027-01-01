@@ -23,7 +23,6 @@ use crate::core::content_identity::{self, Source};
 use crate::core::environment::HostRoots;
 use crate::core::errors::{CommandError, DestinationRefusal};
 use crate::core::global_sync::OverrideDecision;
-use crate::core::placement::PlacementSettings;
 use crate::core::redeploy::{
     finish_journal, preview, recorders, redeploy, redeploy_unlocked, take_finished_journal,
     test_seams, EditedCopy, EditedCopyDecision, JournalStatus, Recorders, RedeployAnswer,
@@ -31,6 +30,7 @@ use crate::core::redeploy::{
     RedeployRequest, RedeploySkip, RedeployStatus, Row,
 };
 use crate::core::removal_fence::{central_repo_of, EntryId};
+use crate::core::settings::test_placement::own_folders;
 use crate::core::shown_copies;
 use crate::core::skill_store::{RowTable, SkillRecord, SkillStore, SkillTargetRecord};
 use crate::core::sync_status::{SyncMode, SyncStatus};
@@ -90,7 +90,7 @@ impl Fixture {
         .expect("redeploy runs")
     }
     pub(super) fn preview(&self) -> RedeployPreview {
-        preview(&self.store, &self.roots, &PlacementSettings::default()).expect("preview")
+        preview(&self.store, &self.roots, &own_folders()).expect("preview")
     }
     pub(super) fn rows(&self) -> Vec<SkillTargetRecord> {
         self.store.list_skill_targets("alpha").expect("rows")
@@ -296,7 +296,7 @@ fn the_old_artifact_is_present_until_the_new_one_is_recorded() {
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(&[]),
             NOW,
             |_| {},
@@ -1671,7 +1671,7 @@ fn crash(f: &Fixture, arm: fn()) {
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(&[]),
             NOW,
             |_| {},
@@ -2264,7 +2264,7 @@ fn an_overwrite_interrupted_after_the_swap_is_finished_under_the_answer() {
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(&[occupied(&f, OverrideDecision::Overwrite)]),
             NOW,
             |_| {},
@@ -2305,7 +2305,7 @@ fn xum_overwrite_interrupted(arm: fn()) -> (Fixture, PathBuf, PathBuf, RedeployA
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(std::slice::from_ref(&answer)),
             NOW,
             |_| {},
@@ -2487,7 +2487,7 @@ fn an_overwrite_with_no_old_copy_interrupted_before_the_swap_keeps_the_only_copy
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(&[occupied(&f, OverrideDecision::Overwrite)]),
             NOW,
             |_| {},
@@ -2542,7 +2542,7 @@ fn r5_pre_swap_missing_old_unusable_destination_keeps_recovery() {
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(std::slice::from_ref(&answer)),
             NOW,
             |_| {},
@@ -2794,7 +2794,7 @@ fn f12_a_cut_replacement_never_forgets_an_unserved_skill() {
                 &f.store,
                 &f.roots,
                 &f.central_dir(),
-                &PlacementSettings::default(),
+                &own_folders(),
                 &f.request(std::slice::from_ref(&answer)),
                 NOW,
                 |_| {},

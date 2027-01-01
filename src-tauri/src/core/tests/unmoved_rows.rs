@@ -1,0 +1,776 @@
+//! Every mutation on a row placement would move: the shared-folder preference
+//! is on, Pi is served by `~/.agents/skills`, and its row is still the one a
+//! deploy wrote to `~/.pi/agent/skills` before (round 20 ticket 12). "Which
+//! folder is this row in" and "which folder serves this harness" then have
+//! different answers, and ADR-0007 rule 2 holds: until the redeploy moves it, a
+//! row keeps its meaning where it is.
+//!
+//! Production cannot load the preference yet (`settings::placement_settings`);
+//! these tests store it through `settings::test_placement`.
+//!
+//! Every case runs against a temp home, a temp database and a central repo
+//! beside it. Nothing touches the operator's home.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::core::artifact_removal::RemovalReport;
+use crate::core::content_identity::{self, Source};
+use crate::core::environment::HostRoots;
+use crate::core::errors::{CommandError, DestinationRefusal, SignalError};
+use crate::core::global_sync::{
+    sync_skills_to_tools, BatchOverride, BatchPolicy, BatchSkill, BatchTargetOutcome,
+    BatchTargetStatus, OverrideDecision,
+};
+use crate::core::installer::InstallerPaths;
+use crate::core::project_sync::{assign_skill_to_project_tools, ProjectSyncOutcomeStatus};
+use crate::core::propagation::{propagate_unlocked, PropagationSkip, PropagationStatus};
+use crate::core::redeploy::{
+    pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployPreview,
+    RedeployReport, RedeployRequest, RedeployStatus,
+};
+use crate::core::settings::{placement_settings, test_placement};
+use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope, EnableReport};
+use crate::core::skill_store::{
+    ProjectRecord, ProjectToolRecord, SkillRecord, SkillStore, SkillTargetRecord,
+};
+use crate::core::sync_status::{SyncMode, SyncStatus};
+use crate::core::tool_adapters::{adapter_by_key, installed_set_in, mark_installed_in};
+
+const NOW: i64 = 6000;
+const PI: &str = ".pi/agent/skills/alpha";
+const CODEX: &str = ".codex/skills/alpha";
+const AGENTS: &str = ".agents/skills/alpha";
+const CLAUDE: &str = ".claude/skills/alpha";
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    paths: InstallerPaths,
+    store: SkillStore,
+}
+
+impl Fixture {
+    fn at(&self, rel: &str) -> PathBuf {
+        let mut path = self.paths.roots.home.clone();
+        path.extend(rel.split('/'));
+        path
+    }
+    fn present(&self, rel: &str) -> bool {
+        self.at(rel).symlink_metadata().is_ok()
+    }
+    fn central(&self) -> PathBuf {
+        self.paths.central_dir.join("alpha")
+    }
+    fn prefer_shared_folders(&self) {
+        test_placement::prefer_shared_folders(&self.store);
+    }
+    /// Every row of the skill, as (key, place, status), in key order.
+    fn rows(&self) -> Vec<(String, PathBuf, SyncStatus)> {
+        let mut rows: Vec<_> = self
+            .store
+            .list_skill_targets("alpha")
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.tool, PathBuf::from(row.target_path), row.status))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    }
+    fn row(&self, tool: &str) -> SkillTargetRecord {
+        let row = self.store.get_skill_target("alpha", tool).unwrap();
+        row.unwrap_or_else(|| panic!("a row keyed {tool}: {:?}", self.rows()))
+    }
+    fn at_rows(&self, rows: &[(&str, &str, SyncStatus)]) -> Vec<(String, PathBuf, SyncStatus)> {
+        rows.iter()
+            .map(|(key, rel, status)| (key.to_string(), self.at(rel), *status))
+            .collect()
+    }
+    fn sync(&self, tools: &[&str]) -> Vec<BatchTargetOutcome> {
+        self.sync_answering(tools, Vec::new())
+    }
+    fn sync_answering(
+        &self,
+        tools: &[&str],
+        overrides: Vec<BatchOverride>,
+    ) -> Vec<BatchTargetOutcome> {
+        sync_skills_to_tools(
+            &self.paths.roots,
+            &self.store,
+            &self.paths.central_dir,
+            &[BatchSkill {
+                skill_id: "alpha".into(),
+                skill_name: "alpha".into(),
+                source_path: self.central(),
+            }],
+            &tools.iter().map(|t| t.to_string()).collect::<Vec<_>>(),
+            &BatchPolicy {
+                overwrite: false,
+                overwrite_if_same_content: true,
+                overrides,
+            },
+            NOW,
+            |_| {},
+        )
+    }
+    fn disable(&self, scope: DisableScope) -> RemovalReport {
+        let (central, roots) = (&self.paths.central_dir, &self.paths.roots);
+        disable_targets(&self.store, central, roots, &scope, NOW).expect("disable")
+    }
+    fn enable(&self, scope: DisableScope) -> EnableReport {
+        let (central, roots) = (&self.paths.central_dir, &self.paths.roots);
+        enable_targets(&self.store, central, roots, &scope, NOW).expect("enable")
+    }
+    fn preview(&self) -> RedeployPreview {
+        let settings = placement_settings(&self.store).unwrap();
+        preview(&self.store, &self.paths.roots, &settings).expect("preview")
+    }
+    fn redeploy(&self, request: &RedeployRequest) -> anyhow::Result<RedeployReport> {
+        let (central, roots) = (&self.paths.central_dir, &self.paths.roots);
+        redeploy(&self.store, roots, central, request, NOW, |_| {})
+    }
+    /// Run the work offered now.
+    fn run(&self) -> RedeployReport {
+        self.redeploy(&RedeployRequest::Offered {
+            fingerprint: self.preview().fingerprint,
+        })
+        .expect("redeploy")
+    }
+    fn answer(&self, answer: RedeployAnswer) -> RedeployReport {
+        let answers = vec![answer];
+        self.redeploy(&RedeployRequest::Answered { answers })
+            .expect("redeploy")
+    }
+}
+
+/// One managed skill `alpha`, added from no folder, with `installed` harnesses.
+fn fixture(installed: &[&str]) -> Fixture {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let paths = InstallerPaths {
+        roots: HostRoots::under_home(&dir.path().join("home")),
+        central_dir: dir.path().join("central"),
+        cache_dir: dir.path().join("cache"),
+    };
+    for key in installed {
+        mark_installed_in(&paths.roots, adapter_by_key(key).expect("adapter"));
+    }
+    let store = SkillStore::new(dir.path().join("test.db"));
+    store.ensure_schema().expect("schema");
+    let central = paths.central_dir.join("alpha");
+    fs::create_dir_all(&central).unwrap();
+    fs::write(central.join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
+    store
+        .upsert_skill(&SkillRecord {
+            id: "alpha".into(),
+            name: "alpha".into(),
+            description: None,
+            source_type: "imported".into(),
+            source_ref: None,
+            source_subpath: None,
+            source_revision: None,
+            central_path: central.to_string_lossy().into_owned(),
+            content_hash: content_identity::read(Source::Directory(&central)),
+            created_at: 1,
+            updated_at: 1,
+            last_sync_at: None,
+            last_seen_at: 1,
+            status: "ok".into(),
+            imported_from_tool: None,
+        })
+        .expect("seed skill");
+    Fixture {
+        _dir: dir,
+        paths,
+        store,
+    }
+}
+
+/// `installed` harnesses, the skill deployed to `deployed` while each harness was
+/// served by its own folder, and the preference switched on since.
+fn unmoved(installed: &[&str], deployed: &[&str]) -> Fixture {
+    let f = fixture(installed);
+    for outcome in f.sync(deployed) {
+        assert!(
+            matches!(outcome.status, BatchTargetStatus::Synced { .. }),
+            "{outcome:?}"
+        );
+    }
+    f.prefer_shared_folders();
+    f
+}
+
+fn pair(tool: &str) -> DisableScope {
+    DisableScope::SkillTool {
+        skill_id: "alpha".into(),
+        tool: tool.into(),
+    }
+}
+
+fn whole_skill() -> DisableScope {
+    DisableScope::Skill {
+        skill_id: "alpha".into(),
+    }
+}
+
+/// Each outcome as its row key and what became of it; a pending move with the
+/// place it names.
+fn told(outcomes: &[BatchTargetOutcome]) -> Vec<(&str, String)> {
+    outcomes
+        .iter()
+        .map(|outcome| {
+            let told = match &outcome.status {
+                BatchTargetStatus::Synced { .. } => "synced".to_string(),
+                BatchTargetStatus::Overwritten { .. } => "overwritten".to_string(),
+                BatchTargetStatus::Skipped {
+                    error: CommandError::TargetDisabled { .. },
+                } => "disabled".to_string(),
+                BatchTargetStatus::Skipped {
+                    error: CommandError::RedeployPending { path, .. },
+                } => format!("pending at {path}"),
+                other => format!("{other:?}"),
+            };
+            (outcome.tool_key.as_str(), told)
+        })
+        .collect()
+}
+
+fn pending_at(path: &Path) -> String {
+    format!("pending at {}", path.display())
+}
+
+/// Bytes the app never wrote, at `path`.
+fn foreign_folder(path: &Path) {
+    fs::create_dir_all(path).unwrap();
+    fs::write(path.join("SKILL.md"), "someone else's").unwrap();
+}
+
+/// Take a deployed artifact away by hand, whatever a deploy makes here: a link,
+/// a junction or a copy.
+fn remove_entry(path: &Path) {
+    fs::remove_file(path)
+        .or_else(|_| fs::remove_dir(path))
+        .or_else(|_| fs::remove_dir_all(path))
+        .expect("remove the artifact");
+}
+
+// ---------------------------------------------------------------------------
+// The global batch
+// ---------------------------------------------------------------------------
+
+/// A first deploy has no row to find anywhere: one Deployment in each folder
+/// that serves a requested harness, however many of them it serves (Q15).
+#[test]
+fn a_first_deploy_goes_to_the_folders_serving_the_harnesses() {
+    let f = unmoved(&["claude_code", "codex", "pi"], &[]);
+
+    let outcomes = f.sync(&["claude_code", "codex", "pi"]);
+
+    let synced = || "synced".to_string();
+    assert_eq!(
+        told(&outcomes),
+        [("claude_code", synced()), ("agents_skills", synced())]
+    );
+    assert_eq!(
+        f.rows(),
+        f.at_rows(&[
+            ("agents_skills", AGENTS, SyncStatus::Synced),
+            ("claude_code", CLAUDE, SyncStatus::Synced),
+        ])
+    );
+    assert!(!f.present(PI) && !f.present(CODEX));
+}
+
+/// A Deployment still at its old place waits for the redeploy: no second copy in
+/// the serving folder, whichever harness that folder serves was asked for.
+#[test]
+fn a_deploy_waits_for_a_deployment_the_redeploy_has_to_move() {
+    for asked in [&["pi"][..], &["agents_skills"], &["codex", "pi"]] {
+        let f = unmoved(&["codex", "pi"], &["pi"]);
+
+        let outcomes = f.sync(asked);
+
+        assert_eq!(
+            told(&outcomes),
+            [("pi", pending_at(&f.at(PI)))],
+            "{asked:?}"
+        );
+        assert_eq!(outcomes[0].folder_key, "pi", "the folder the row is in");
+        assert!(!f.present(AGENTS), "{asked:?}: no second copy");
+        assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
+    }
+}
+
+/// With the folder's own Deployment in place, a deploy refreshes that and still
+/// says the other one waits. Without one, a row that deployed nothing there does
+/// not make room for a second copy either.
+#[test]
+fn the_serving_folders_own_row_is_deployed_only_where_it_already_is() {
+    let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+    assert_eq!(
+        told(&f.sync(&["pi"])),
+        [
+            ("agents_skills", "synced".to_string()),
+            ("pi", pending_at(&f.at(PI))),
+        ]
+    );
+
+    let f = unmoved(&["agents_skills", "pi"], &["pi"]);
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "failed".into(),
+            skill_id: "alpha".into(),
+            tool: "agents_skills".into(),
+            target_path: f.at(AGENTS).to_string_lossy().into_owned(),
+            mode: SyncMode::Symlink,
+            status: SyncStatus::Error,
+            last_error: Some("an earlier first sync failed".into()),
+            synced_at: None,
+            content_hash: None,
+        })
+        .unwrap();
+    assert_eq!(
+        told(&f.sync(&["pi"])),
+        [
+            ("agents_skills", pending_at(&f.at(PI))),
+            ("pi", pending_at(&f.at(PI))),
+        ]
+    );
+    assert!(!f.present(AGENTS));
+    assert_eq!(f.row("agents_skills").status, SyncStatus::Error);
+}
+
+/// A recorded place with nothing there holds nothing back, as for a row a
+/// registry correction moved; nor does the row of a harness that is gone, which
+/// the redeploy leaves as recorded.
+#[test]
+fn a_row_the_redeploy_has_nothing_to_move_for_holds_no_deploy_back() {
+    let f = unmoved(&["pi"], &["pi"]);
+    remove_entry(&f.at(PI));
+    let synced = [("agents_skills", "synced".to_string())];
+    assert_eq!(told(&f.sync(&["pi"])), synced);
+
+    let f = unmoved(&["codex", "pi"], &["pi"]);
+    fs::remove_file(f.at(".pi/installed.marker")).unwrap();
+    assert_eq!(told(&f.sync(&["codex"])), synced);
+    assert!(f.present(PI), "left as recorded");
+}
+
+/// Off stays off: every row the folder would take over is disabled, so the
+/// folder is (Q24), and no deploy brings the skill back where Pi reads it.
+#[test]
+fn a_disabled_row_still_at_its_old_place_keeps_the_pair_off() {
+    let f = unmoved(&["pi"], &["pi"]);
+    f.disable(pair("pi"));
+
+    for asked in ["pi", "agents_skills"] {
+        let outcomes = f.sync(&[asked]);
+        assert_eq!(told(&outcomes), [("pi", "disabled".to_string())]);
+    }
+    assert!(!f.present(AGENTS) && !f.present(PI));
+    assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Disabled)]));
+
+    // Off with its whole skill, whose Disable left the artifact (ADR-0002): off,
+    // not waiting for a move no run would make.
+    let f = unmoved(&["pi"], &["pi"]);
+    let mut row = f.row("pi");
+    row.status = SyncStatus::Error;
+    f.store.upsert_skill_target(&row).unwrap();
+    f.store.set_skill_disabled_at("alpha", Some(NOW)).unwrap();
+    assert_eq!(told(&f.sync(&["pi"])), [("pi", "disabled".to_string())]);
+    assert!(!f.present(AGENTS));
+}
+
+/// Q24: a folder keeps the skill when any harness it serves had it live, so
+/// Pi's Disable neither stops a deploy of the folder's own row nor hides that
+/// Codex's Deployment waits.
+#[test]
+fn a_disabled_row_does_not_hold_a_folder_another_row_keeps_live() {
+    let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+    f.disable(pair("pi"));
+    let outcomes = f.sync(&["agents_skills"]);
+    assert_eq!(told(&outcomes), [("agents_skills", "synced".to_string())]);
+
+    let f = unmoved(&["codex", "pi"], &["codex", "pi"]);
+    f.disable(pair("pi"));
+    let outcomes = f.sync(&["codex", "pi"]);
+    assert_eq!(told(&outcomes), [("codex", pending_at(&f.at(CODEX)))]);
+    assert!(!f.present(AGENTS));
+}
+
+/// An answer taken before any ask (the Add flow's) names a harness; it reaches
+/// the folder that serves it.
+#[test]
+fn an_answer_naming_a_harness_reaches_the_folder_serving_it() {
+    let f = unmoved(&["pi"], &[]);
+    foreign_folder(&f.at(AGENTS));
+
+    let outcomes = f.sync_answering(
+        &["pi"],
+        vec![BatchOverride {
+            skill_id: "alpha".into(),
+            tool_key: "pi".into(),
+            decision: OverrideDecision::Overwrite,
+            path: None,
+        }],
+    );
+
+    assert_eq!(
+        told(&outcomes),
+        [("agents_skills", "overwritten".to_string())]
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Disable and Enable
+// ---------------------------------------------------------------------------
+
+/// A harness key names the row that exists: Pi's own while it has one, then the
+/// one of the folder serving it. With neither, the marker goes where a deploy
+/// would.
+#[test]
+fn disabling_a_harness_settles_the_row_that_exists() {
+    let f = unmoved(&["pi"], &["pi"]);
+    let report = f.disable(pair("pi"));
+    assert_eq!((report.removed_rows(), report.failed_rows()), (1, 0));
+    assert!(report.disabled_markers.is_empty(), "{report:?}");
+    assert!(!f.present(PI));
+    assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Disabled)]));
+
+    let f = unmoved(&["pi"], &["pi"]);
+    f.run();
+    let report = f.disable(pair("pi"));
+    assert_eq!((report.removed_rows(), report.failed_rows()), (1, 0));
+    assert!(!f.present(AGENTS));
+    assert_eq!(f.rows(), off_at(&f));
+
+    let f = unmoved(&["pi"], &[]);
+    let report = f.disable(pair("pi"));
+    assert_eq!(report.disabled_markers.len(), 1);
+    assert_eq!(f.rows(), off_at(&f));
+    assert_eq!(
+        told(&f.sync(&["pi"])),
+        [("agents_skills", "disabled".to_string())]
+    );
+}
+
+fn off_at(f: &Fixture) -> Vec<(String, PathBuf, SyncStatus)> {
+    f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Disabled)])
+}
+
+/// Enable brings a row back where it is, at either grain, and keeps the row: the
+/// place it moves to is the redeploy's business.
+#[test]
+fn enabling_deploys_an_unmoved_row_where_it_is() {
+    for scope in [whole_skill(), pair("pi")] {
+        let f = unmoved(&["pi"], &["pi"]);
+        let id = f.row("pi").id;
+        f.disable(scope.clone());
+        assert!(!f.present(PI));
+
+        let report = f.enable(scope.clone());
+
+        assert_eq!(
+            told(&report.global),
+            [("pi", "synced".to_string())],
+            "{scope:?}"
+        );
+        assert!(f.present(PI) && !f.present(AGENTS), "{scope:?}");
+        let rows = f.at_rows(&[("pi", PI, SyncStatus::Synced)]);
+        assert_eq!(f.rows(), rows, "{scope:?}");
+        assert_eq!(f.row("pi").id, id, "{scope:?}");
+    }
+}
+
+/// A folder in the way of the unmoved row leaves it disabled, as anywhere; and
+/// Enable of a pair whose row failed retries that row.
+#[test]
+fn an_unmoved_row_that_could_not_be_enabled_is_kept() {
+    for scope in [whole_skill(), pair("pi")] {
+        let f = unmoved(&["pi"], &["pi"]);
+        f.disable(scope.clone());
+        foreign_folder(&f.at(PI));
+
+        let report = f.enable(scope.clone());
+
+        assert!(
+            matches!(
+                &report.global[..],
+                [BatchTargetOutcome { tool_key, status: BatchTargetStatus::Failed {
+                    error: CommandError::TargetExists { .. },
+                }, .. }] if tool_key == "pi"
+            ),
+            "{scope:?}: {report:?}"
+        );
+        let off = f.at_rows(&[("pi", PI, SyncStatus::Disabled)]);
+        assert_eq!(f.rows(), off, "{scope:?}");
+    }
+
+    let f = unmoved(&["pi"], &["pi"]);
+    f.disable(pair("pi"));
+    let mut failed = f.row("pi");
+    failed.status = SyncStatus::Error;
+    f.store.upsert_skill_target(&failed).unwrap();
+    let report = f.enable(pair("pi"));
+    assert_eq!(told(&report.global), [("pi", "synced".to_string())]);
+    assert!(f.present(PI) && !f.present(AGENTS));
+}
+
+/// Enable of the serving folder writes no second copy beside a Deployment that
+/// waits for the redeploy either, and its row is still there, disabled, when it
+/// says so. The move then brings the folder back (Q24).
+#[test]
+fn enabling_the_serving_folder_waits_for_the_move_and_keeps_its_row() {
+    let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+    let id = f.row("agents_skills").id;
+    f.disable(pair("agents_skills"));
+
+    let report = f.enable(pair("agents_skills"));
+
+    assert_eq!(
+        told(&report.global),
+        [
+            ("agents_skills", pending_at(&f.at(PI))),
+            ("pi", pending_at(&f.at(PI))),
+        ]
+    );
+    assert!(!f.present(AGENTS));
+    assert_eq!(f.row("agents_skills").status, SyncStatus::Disabled);
+    assert_eq!(f.row("agents_skills").id, id);
+
+    f.run();
+    assert!(f.present(AGENTS) && !f.present(PI));
+    let moved = f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Synced)]);
+    assert_eq!(f.rows(), moved);
+}
+
+// ---------------------------------------------------------------------------
+// Propagation
+// ---------------------------------------------------------------------------
+
+/// An Update reaches the row where it is: the folder serves nobody now, but it
+/// is an installed harness's own.
+#[test]
+fn propagation_updates_an_unmoved_copy_in_place() {
+    let f = unmoved(&["pi"], &[]);
+    let old = f.at(PI);
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("SKILL.md"), "an earlier version").unwrap();
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "copy".into(),
+            skill_id: "alpha".into(),
+            tool: "pi".into(),
+            target_path: old.to_string_lossy().into_owned(),
+            mode: SyncMode::Copy,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: content_identity::read(Source::Directory(&old)),
+        })
+        .unwrap();
+
+    let report = propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap();
+
+    assert_eq!(report.targets.len(), 1);
+    assert!(
+        matches!(report.targets[0].status, PropagationStatus::Synced { .. }),
+        "{report:?}"
+    );
+    assert_eq!(
+        fs::read(old.join("SKILL.md")).unwrap(),
+        fs::read(f.central().join("SKILL.md")).unwrap()
+    );
+    assert!(!f.present(AGENTS));
+    assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
+
+    // With Pi gone nothing owns the folder and nothing is served by it.
+    fs::remove_file(f.at(".pi/installed.marker")).unwrap();
+    let report = propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap();
+    assert!(matches!(
+        report.targets[0].status,
+        PropagationStatus::Skipped {
+            reason: PropagationSkip::ToolNotInstalled { .. }
+        }
+    ));
+}
+
+// ---------------------------------------------------------------------------
+// The redeploy
+// ---------------------------------------------------------------------------
+
+/// The move the preference asks for, under the redeploy's own rules: deployed in
+/// the serving folder, or ours there adopted, the rows collapsed into its one, the
+/// old artifact removed. Its offer names it, and one shown before the preference was on is
+/// other work.
+#[test]
+fn the_redeploy_moves_an_unmoved_row_to_the_folder_serving_it() {
+    for (deployed, adopts) in [(&["pi"][..], false), (&["agents_skills", "pi"], true)] {
+        let f = fixture(&["agents_skills", "pi"]);
+        f.sync(deployed);
+        let before = f.preview();
+        assert_eq!(before, RedeployPreview::default(), "nothing to move");
+        f.prefer_shared_folders();
+
+        let offer = f.preview();
+        assert_eq!((offer.global.moves, offer.projects.moves), (1, 0));
+        assert_ne!(offer.fingerprint, before.fingerprint);
+        let stale = f.redeploy(&RedeployRequest::Offered {
+            fingerprint: before.fingerprint,
+        });
+        assert!(matches!(
+            stale.unwrap_err().downcast_ref::<SignalError>(),
+            Some(SignalError::RedeployPreviewChanged)
+        ));
+        assert!(f.present(PI), "refused whole");
+
+        let report = f.run();
+
+        assert_eq!(report.moves.len(), 1, "{report:#?}");
+        match report.moves[0].status {
+            RedeployStatus::Moved => assert!(!adopts),
+            RedeployStatus::Adopted => assert!(adopts),
+            ref other => panic!("{other:?}"),
+        }
+        assert!(report.left_behind.is_empty(), "{report:#?}");
+        assert!(f.present(AGENTS) && !f.present(PI));
+        let moved = f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Synced)]);
+        assert_eq!(f.rows(), moved);
+        assert_eq!(f.preview(), RedeployPreview::default());
+    }
+}
+
+/// The local-source rule at the serving folder: a folder a skill was added from
+/// is never adopted, and the row stays where it is.
+#[test]
+fn the_move_to_the_serving_folder_never_takes_a_local_source() {
+    let f = unmoved(&["pi"], &["pi"]);
+    let source = f.at(AGENTS);
+    fs::create_dir_all(&source).unwrap();
+    fs::copy(f.central().join("SKILL.md"), source.join("SKILL.md")).unwrap();
+    let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+    skill.source_type = "local".into();
+    skill.source_ref = Some(source.to_string_lossy().into_owned());
+    f.store.upsert_skill(&skill).unwrap();
+
+    let report = f.run();
+
+    assert!(
+        matches!(
+            &report.moves[0].status,
+            RedeployStatus::Failed {
+                error: CommandError::DestinationRefused {
+                    reason: DestinationRefusal::LocalSource,
+                    ..
+                }
+            }
+        ),
+        "{report:#?}"
+    );
+    assert!(f.present(PI));
+    assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
+}
+
+/// The chain rule: `~/.agents/skills` leads through Pi's own folder, so the old
+/// link is how the new place is reached and nothing of it is removed.
+#[cfg(unix)]
+#[test]
+fn the_move_removes_nothing_the_serving_folder_is_reached_through() {
+    let f = unmoved(&["pi"], &["pi"]);
+    fs::create_dir_all(f.at(".agents")).unwrap();
+    std::os::unix::fs::symlink(f.at(".pi/agent/skills"), f.at(".agents/skills")).unwrap();
+
+    f.run();
+
+    assert!(f.at(AGENTS).join("SKILL.md").is_file());
+    assert!(f.present(PI), "the one artifact");
+    let moved = f.at_rows(&[("agents_skills", AGENTS, SyncStatus::Synced)]);
+    assert_eq!(f.rows(), moved);
+}
+
+/// An edited copy left in Pi's own folder names Pi as its reader: a harness goes
+/// on reading its own folder whichever folder serves it. Its answer needs the
+/// question's token, as any.
+#[test]
+fn an_edited_copy_left_in_its_own_folder_names_the_harness() {
+    let f = unmoved(&["pi"], &[]);
+    let old = f.at(PI);
+    fs::create_dir_all(&old).unwrap();
+    fs::copy(f.central().join("SKILL.md"), old.join("SKILL.md")).unwrap();
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "copy".into(),
+            skill_id: "alpha".into(),
+            tool: "pi".into(),
+            target_path: old.to_string_lossy().into_owned(),
+            mode: SyncMode::Copy,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: content_identity::read(Source::Directory(&old)),
+        })
+        .unwrap();
+    fs::write(old.join("local.txt"), "only here").unwrap();
+
+    let asked = f.run();
+
+    assert_eq!(asked.edited_copies.len(), 1, "{asked:#?}");
+    let copy = &asked.edited_copies[0];
+    assert_eq!(copy.readers, ["pi"]);
+    let leave = |identity: Option<String>| RedeployAnswer::EditedCopy {
+        project_id: None,
+        entry_id: copy.entry_id.clone(),
+        path: copy.path.clone(),
+        identity,
+        decision: EditedCopyDecision::Leave,
+    };
+    let refused = f.answer(leave(None));
+    assert_eq!(refused.refused_answers.len(), 1, "{refused:#?}");
+    let left = f.answer(leave(copy.identity.clone()));
+    assert_eq!(left.left_behind.len(), 1, "{left:#?}");
+    assert_eq!(left.left_behind[0].readers, ["pi"]);
+    assert!(old.join("local.txt").is_file());
+}
+
+// ---------------------------------------------------------------------------
+// Projects
+// ---------------------------------------------------------------------------
+
+/// The preference is global scope's: a project deploys to the harness's own
+/// project folder whatever it says (ticket 15 gives projects theirs), and
+/// nothing there waits for a move.
+#[test]
+fn a_project_is_untouched_by_the_global_preference() {
+    let f = unmoved(&["pi"], &[]);
+    let root = f._dir.path().join("proj");
+    fs::create_dir_all(&root).unwrap();
+    f.store
+        .register_project(&ProjectRecord {
+            id: "p1".into(),
+            path: root.to_string_lossy().into_owned(),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+    f.store
+        .add_project_tool(&ProjectToolRecord {
+            id: "pt".into(),
+            project_id: "p1".into(),
+            tool: "pi".into(),
+        })
+        .unwrap();
+    let installed = installed_set_in(&f.paths.roots);
+
+    let central = &f.paths.central_dir;
+    let report =
+        assign_skill_to_project_tools(&f.store, central, &installed, "p1", "alpha", NOW).unwrap();
+
+    assert_eq!(report.items.len(), 1);
+    assert!(matches!(
+        report.items[0].status,
+        ProjectSyncOutcomeStatus::Synced
+    ));
+    assert_eq!(report.items[0].tool, "pi");
+    assert!(root.join(".pi").join("skills").join("alpha").exists());
+    let pending = pending_in_project(&f.store, &installed, "p1").unwrap();
+    assert!(pending.places.is_empty(), "{pending:?}");
+    assert_eq!(f.preview(), RedeployPreview::default());
+}

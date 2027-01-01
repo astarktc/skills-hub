@@ -409,6 +409,7 @@ fn planned(adapter: &'static ToolAdapter, root: &Path, installed: bool) -> Plann
         detected: crate::core::placement::InstalledSet::from_keys(
             installed.then_some(adapter.key()),
         ),
+        arrivals: Vec::new(),
     }
 }
 
@@ -812,7 +813,12 @@ fn plan_resolves_each_key_to_its_folder_root_and_installedness_from_home() {
         .iter()
         .map(|k| k.to_string())
         .collect::<Vec<_>>();
-    let plans = plan_batch_tool_targets(&HostRoots::under_home(home.path()), &keys);
+    let layout = crate::core::settings::global_placement(
+        &make_store(home.path()),
+        &HostRoots::under_home(home.path()),
+    )
+    .expect("layout");
+    let plans = plan_batch_tool_targets(&layout, &keys);
     assert_eq!(plans.len(), 5);
 
     let claude = plans[0].as_ref().expect("claude plan");

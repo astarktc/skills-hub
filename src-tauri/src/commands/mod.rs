@@ -41,8 +41,8 @@ use crate::core::refresh::{
 };
 use crate::core::repoint::RepointTarget;
 use crate::core::settings::{
-    apply_setting, load_settings, onboarding_scan_selection, record_installed_tools, AppSettings,
-    SettingUpdate,
+    apply_setting, load_settings, onboarding_scan_selection, placement_settings,
+    record_installed_tools, AppSettings, SettingUpdate,
 };
 use crate::core::skill_catalog::{managed_skill_catalog, ManagedSkillEntry};
 use crate::core::skill_disable::{DisableScope, EnableReport};
@@ -267,7 +267,7 @@ pub async fn get_tool_status(store: State<'_, SkillStore>) -> Result<ToolStatusD
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         let roots = HostRoots::resolve()?;
-        let entries = global_tool_entries(&roots);
+        let entries = global_tool_entries(&roots, &placement_settings(&store)?);
         let installed = installed_keys(&entries);
         let newly_installed = record_installed_tools(&store, &installed)?;
         Ok::<_, anyhow::Error>(ToolStatusDto {
@@ -559,7 +559,7 @@ pub async fn get_redeploy_launch_check(
         let preview = crate::core::redeploy::preview(
             &store,
             &HostRoots::resolve()?,
-            &crate::core::placement::PlacementSettings::default(),
+            &placement_settings(&store)?,
         )?;
         Ok::<_, anyhow::Error>(RedeployLaunchCheck { finished, preview })
     })
@@ -603,11 +603,8 @@ pub async fn redeploy_deployments(
                 let _ = on_progress.send(progress);
             },
         )?;
-        let preview = crate::core::redeploy::preview(
-            &store,
-            &paths.roots,
-            &crate::core::placement::PlacementSettings::default(),
-        )?;
+        let preview =
+            crate::core::redeploy::preview(&store, &paths.roots, &placement_settings(&store)?)?;
         Ok::<_, anyhow::Error>(RedeployResultDto {
             report,
             skills: managed_skill_dtos(&store)?,

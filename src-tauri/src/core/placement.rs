@@ -3,9 +3,21 @@
 //! One pure answer, per scope, over the registry (its rows, their read facts
 //! and capabilities), the settings and the installed set. Nothing here reads
 //! the store or the filesystem: the caller hands in the [`InstalledSet`]
-//! (`tool_adapters::installed_set_in` detects it) and the
-//! [`PlacementSettings`], and every write path asks here instead of
-//! re-deriving a folder from a harness.
+//! (`tool_adapters::installed_set_in` detects it) and, at global scope, the
+//! [`PlacementSettings`] (`settings::placement_settings` loads them), and every
+//! write path asks here instead of re-deriving a folder from a harness.
+//!
+//! **Two questions, two doors.** They have different answers once the
+//! shared-folder preference is on, and a caller that asks the wrong one loses or
+//! duplicates a Deployment:
+//!
+//! - **Identity** — "which folder is this row in?": [`own_folder`] /
+//!   [`row_folder`], from the registry alone. What acts on a stored row asks
+//!   this. (Where its artifact is, is the row's recorded path.)
+//! - **Policy** — "which folder should serve this harness?": a [`Placement`],
+//!   built once per operation ([`place`]; `settings::global_placement`). What
+//!   decides where a new Deployment goes, or which row has to move, asks this,
+//!   and only through the layout: nothing outside this module runs the rule.
 //!
 //! - A **Deployment folder** is one distinct skills dir at one scope. Its
 //!   **folder key** is a registry entry key: `agents_skills` for `.agents`,
@@ -13,9 +25,9 @@
 //!   entries share takes the virtual group entry that owns it, else the first
 //!   entry in registry order ([`own_folder`]). Rows, the saved selection and the
 //!   catalogs carry folder keys; the frontend never derives one from a path.
-//! - **Which folder serves a harness** ([`serving_folder`]). Today every harness
-//!   is served by its own folder, as the registry has it; the shared-folder
-//!   rule (spec Q15) lands here, behind the same interface.
+//! - **Which folder serves a harness** is the serving rule ([`serving_folder`],
+//!   spec Q15/Q16): with the shared-folder preference on, a shared folder the
+//!   harness reads by default; otherwise, and always in a project, its own.
 //! - **Per folder** ([`place`]): its path, its deploy mode (today the registry
 //!   capability) and who sees it — the detected harnesses it serves, the other
 //!   detected harnesses that read it by default, the detected reader-only
@@ -25,7 +37,8 @@
 //! Stored rows are read through [`row_folder`] (a row describes the folder of
 //! the dir it was written to) and one rule, [`is_folder_row`]: a row keyed by
 //! its own folder key is a **folder row** (reachable through any installed
-//! harness its folder serves); a row with any other key is a **legacy row**
+//! harness its folder serves or belongs to, [`Placement::row_reachable`]); a row
+//! with any other key is a **legacy row**
 //! and keeps 1.3.4's meaning in every mutation — its own harness's
 //! installedness, Enable's lifecycle, project-tool removal — until the
 //! redeploy converts it (ADR-0007). For display and counting only, the rows
@@ -42,6 +55,7 @@ use std::path::{Component, Path, PathBuf};
 use super::assignment_paths::{dir_in_1_3_6, dirs_in_1_3_6};
 use super::environment::HostRoots;
 use super::errors::SignalError;
+use super::settings::{PlacementSettings, SharedFolder};
 use super::skill_store::{
     ProjectSkillAssignmentRecord, SkillProjectDeploymentRecord, SkillTargetRecord,
 };
@@ -63,19 +77,25 @@ pub enum ScopeKind {
     Project,
 }
 
-/// A scope with the root its folder paths resolve under.
+/// A scope with the root its folder paths resolve under and the settings that
+/// apply there.
 #[derive(Clone, Copy, Debug)]
 pub enum PlacementScope<'a> {
-    /// Under the operator's host roots.
-    Global(&'a HostRoots),
-    /// Under one project's root folder.
+    /// Under the operator's host roots, by the global settings.
+    Global {
+        roots: &'a HostRoots,
+        settings: &'a PlacementSettings,
+    },
+    /// Under one project's root folder. It takes no settings: a project deploys
+    /// to each harness's own project folder whatever the global preference says,
+    /// until ticket 15 gives projects settings of their own.
     Project(&'a Path),
 }
 
 impl PlacementScope<'_> {
     pub fn kind(&self) -> ScopeKind {
         match self {
-            PlacementScope::Global(_) => ScopeKind::Global,
+            PlacementScope::Global { .. } => ScopeKind::Global,
             PlacementScope::Project(_) => ScopeKind::Project,
         }
     }
@@ -117,12 +137,6 @@ pub fn waits_for_successor(key: &str, installed: &InstalledSet) -> bool {
     is_retired_key(key) && !installed.contains(key)
 }
 
-/// The settings placement reads. Empty today: every harness is served by its
-/// own folder. The shared-folder preference and the both-folders choice
-/// (ticket 12) and the deploy-mode levels (ticket 14) arrive as fields here.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PlacementSettings {}
-
 /// How a folder is deployed into: a link into the Library (symlink, junction on
 /// Windows, copy as the last fallback) or a copy.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -142,12 +156,17 @@ impl DeployMode {
     }
 }
 
-/// One harness's answer: the folder that serves it.
+/// One harness's answer: the folder that serves it, and its own.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HarnessPlacement {
     pub key: &'static str,
+    /// The folder serving it.
     pub folder_key: &'static str,
     pub path: PathBuf,
+    /// Its own folder ([`own_folder`]): where its rows are until the redeploy
+    /// moves them, when another folder serves it.
+    pub own_key: &'static str,
+    pub own_path: PathBuf,
 }
 
 /// One Deployment folder at one scope, with everyone who sees it.
@@ -174,8 +193,11 @@ pub struct Placement {
     pub scope: ScopeKind,
     /// Every registry entry the scope admits, in registry order.
     pub harnesses: Vec<HarnessPlacement>,
-    /// Every folder serving at least one of them, in order of first use.
+    /// Every folder serving at least one of them, in order of first use. A
+    /// harness's own folder is not among them while it serves nobody.
     pub folders: Vec<DeploymentFolder>,
+    /// The detected set it was computed over.
+    installed: InstalledSet,
 }
 
 impl Placement {
@@ -189,33 +211,88 @@ impl Placement {
     pub fn folder(&self, key: &str) -> Option<&DeploymentFolder> {
         self.folders.iter().find(|folder| folder.key == key)
     }
+
+    /// The detected set it was computed over.
+    pub fn installed(&self) -> &InstalledSet {
+        &self.installed
+    }
+
+    /// Where the folder keyed `key` is, whether it serves anyone or is only a
+    /// harness's own; `None` for a key that is no folder of this scope.
+    pub fn folder_path(&self, key: &str) -> Option<&Path> {
+        self.harnesses.iter().find_map(|harness| {
+            if harness.folder_key == key {
+                Some(harness.path.as_path())
+            } else {
+                (harness.own_key == key).then_some(harness.own_path.as_path())
+            }
+        })
+    }
+
+    /// Whether the folder keyed `folder` is reachable on this machine: an
+    /// installed harness is served by it, **or** it is an installed harness's own
+    /// folder. The second half is what reaches a row another folder should be
+    /// serving by now: with the first alone no mutation would touch it and the
+    /// redeploy would never move it. What a **folder row** is gated on.
+    pub fn folder_reachable(&self, folder: &str) -> bool {
+        self.harnesses.iter().any(|harness| {
+            (harness.folder_key == folder || harness.own_key == folder)
+                && self.installed.contains(harness.key)
+        })
+    }
+
+    /// Whether the stored row keyed `key` is reachable for a mutation: a folder
+    /// row through its folder ([`Self::folder_reachable`]), a legacy row through
+    /// its own harness — exactly as before rows were per folder. A global rule in
+    /// use: a project deploys to its configured harnesses, detected or not, so
+    /// nothing asks it at project scope.
+    pub fn row_reachable(&self, key: &str) -> bool {
+        if is_folder_row(self.scope, key) {
+            self.folder_reachable(key)
+        } else {
+            self.installed.contains(key)
+        }
+    }
+
+    /// The harnesses whose reachable rows belong in `folder` while they are in
+    /// another one: served by it, with an own folder elsewhere. A Deployment
+    /// recorded under one of these keys is one the redeploy moves into `folder`.
+    /// Empty where every harness is served by its own folder.
+    pub fn arrivals(&self, folder: &str) -> Vec<&'static str> {
+        self.harnesses
+            .iter()
+            .filter(|harness| harness.folder_key == folder && harness.own_key != folder)
+            .filter(|harness| self.row_reachable(harness.key))
+            .map(|harness| harness.key)
+            .collect()
+    }
 }
 
 /// Placement for one scope: each harness → its folder, each folder → its path,
 /// mode and who sees it.
-pub fn place(
-    scope: PlacementScope<'_>,
-    installed: &InstalledSet,
-    settings: &PlacementSettings,
-) -> Placement {
+pub fn place(scope: PlacementScope<'_>, installed: &InstalledSet) -> Placement {
     let kind = scope.kind();
     let rows = scope_rows(kind);
     let mut harnesses = Vec::new();
     let mut folders: Vec<DeploymentFolder> = Vec::new();
+    let folder_at = |key: &'static str| {
+        let path = adapter_by_key(key).and_then(|entry| folder_path(&scope, entry))?;
+        Some((key, path))
+    };
     for adapter in &rows {
-        let Some(folder_key) = serving_folder(kind, adapter.key(), settings) else {
+        let Some((folder_key, path)) = serving_folder(&scope, adapter.key()).and_then(folder_at)
+        else {
             continue;
         };
-        let Some(entry) = adapter_by_key(folder_key) else {
-            continue;
-        };
-        let Some(path) = folder_path(&scope, entry) else {
+        let Some((own_key, own_path)) = own_folder(kind, adapter.key()).and_then(folder_at) else {
             continue;
         };
         harnesses.push(HarnessPlacement {
             key: adapter.key(),
             folder_key,
             path: path.clone(),
+            own_key,
+            own_path,
         });
         let index = match folders.iter().position(|f| f.key == folder_key) {
             Some(index) => index,
@@ -243,7 +320,7 @@ pub fn place(
     let readers = reader_only_harnesses();
     for reader in &readers {
         let group_entry = reader.group.entry_id().as_key();
-        let Some(folder_key) = serving_folder(kind, group_entry, settings) else {
+        let Some(folder_key) = serving_folder(&scope, group_entry) else {
             continue;
         };
         if let Some(folder) = folders.iter_mut().find(|f| f.key == folder_key) {
@@ -255,32 +332,29 @@ pub fn place(
         }
     }
 
+    // Who reads a folder follows from each harness's read facts and its **own**
+    // dir, whichever folder serves it.
     for folder in &mut folders {
         let Some(entry) = adapter_by_key(folder.key) else {
             continue;
         };
         for adapter in &rows {
-            let own_key = serving_folder(kind, adapter.key(), settings);
-            if !installed.contains(adapter.key()) || own_key == Some(folder.key) {
-                continue;
-            }
-            let Some(own) = own_key.and_then(adapter_by_key) else {
-                continue;
-            };
-            if reads_folder(kind, &adapter.reads, entry, own) {
+            if installed.contains(adapter.key())
+                && serving_folder(&scope, adapter.key()) != Some(folder.key)
+                && reads_folder(kind, &adapter.reads, entry, adapter)
+            {
                 folder.readers.push(adapter.key());
             }
         }
         for reader in &readers {
             let group_entry = reader.group.entry_id().as_key();
-            let own_key = serving_folder(kind, group_entry, settings);
-            if !installed.contains(reader.key) || own_key == Some(folder.key) {
-                continue;
-            }
-            let Some(own) = own_key.and_then(adapter_by_key) else {
+            let Some(group) = adapter_by_key(group_entry) else {
                 continue;
             };
-            if reads_folder(kind, &reader.reads, entry, own) {
+            if installed.contains(reader.key)
+                && serving_folder(&scope, group_entry) != Some(folder.key)
+                && reads_folder(kind, &reader.reads, entry, group)
+            {
                 folder.readers.push(reader.key);
             }
         }
@@ -290,18 +364,49 @@ pub fn place(
         scope: kind,
         harnesses,
         folders,
+        installed: installed.clone(),
     }
 }
 
-/// The folder serving `harness` at `scope`: `None` for a key the registry does
-/// not know, or a harness with no skills dir at that scope. Today the harness's
-/// own folder ([`own_folder`]); the shared-folder rule replaces this body.
-pub fn serving_folder(
-    scope: ScopeKind,
-    harness: &str,
-    _settings: &PlacementSettings,
-) -> Option<&'static str> {
-    own_folder(scope, harness)
+/// The serving rule (spec Q15/Q16): the folder that serves `harness` in `scope`.
+/// `None` for a key the registry does not know, or a harness with no skills dir
+/// at that scope.
+///
+/// With the shared-folder preference on, a harness is served by the shared folder
+/// it reads **by default**: `.agents`, `.claude`, or the both-folders choice when
+/// it reads both. A conditional, opt-in, absent or unknown read is not one
+/// (`SharedRead::Yes` alone is), so with neither it keeps its own folder, as every
+/// harness does with the preference off and in every project.
+///
+/// A copy-only harness (`supports_symlink: false`) is not served by a shared
+/// folder that is deployed into as links, which it could not read: it keeps its
+/// own folder (spec Q21).
+///
+/// Private: callers read the answer from a [`Placement`].
+fn serving_folder(scope: &PlacementScope<'_>, harness: &str) -> Option<&'static str> {
+    let own = own_folder(scope.kind(), harness)?;
+    let settings = match scope {
+        PlacementScope::Global { settings, .. } if settings.prefers_shared_folders() => settings,
+        PlacementScope::Global { .. } | PlacementScope::Project(_) => return Some(own),
+    };
+    let adapter = adapter_by_key(harness)?;
+    let reads = adapter.reads.global;
+    let shared = match (
+        reads.agents == SharedRead::Yes,
+        reads.claude == SharedRead::Yes,
+    ) {
+        (true, true) => settings.both_folders(),
+        (true, false) => SharedFolder::Agents,
+        (false, true) => SharedFolder::Claude,
+        (false, false) => return Some(own),
+    };
+    let shared = match shared {
+        SharedFolder::Agents => ToolId::AgentsStandard.as_key(),
+        SharedFolder::Claude => ToolId::ClaudeCode.as_key(),
+    };
+    let readable =
+        adapter.supports_symlink || folder_mode(ScopeKind::Global, shared) == DeployMode::Copy;
+    Some(if readable { shared } else { own })
 }
 
 /// The folder key of `key`'s own skills dir at `scope` — the identity of the
@@ -528,13 +633,13 @@ fn is_claude_dir(scope: ScopeKind, adapter: &ToolAdapter) -> bool {
 
 fn folder_path(scope: &PlacementScope<'_>, entry: &ToolAdapter) -> Option<PathBuf> {
     match scope {
-        PlacementScope::Global(roots) => Some(entry.skills_dir.resolve(roots)),
+        PlacementScope::Global { roots, .. } => Some(entry.skills_dir.resolve(roots)),
         PlacementScope::Project(root) => project_skills_dir_in(root, entry),
     }
 }
 
-/// Whether a harness with read facts `facts`, served by `own`, reads the folder
-/// of `entry` by default at `scope`. Globally the registry's read rule
+/// Whether a harness with read facts `facts`, whose own folder is `own`'s, reads
+/// the folder of `entry` by default at `scope`. Globally the registry's read rule
 /// (`ReadFacts::reads_by_default`); in a project only the two shared folders
 /// are read facts (a project has no `also_reads`).
 fn reads_folder(
@@ -558,8 +663,8 @@ fn reads_folder(
 }
 
 /// The detected harnesses that read the global folder `dir` by default
-/// (`ReadFacts::reads_by_default`, each against the folder serving it): who
-/// sees a skill left there. `dir` is found among the registry's own folders —
+/// (`ReadFacts::reads_by_default`, each against its **own** folder, which it goes
+/// on reading whichever one serves it): who sees a skill left there. `dir` is found among the registry's own folders —
 /// a current, former or also-read skills dir, resolved under `roots`; a dir
 /// the registry does not name has no known readers. Registry order, adapters
 /// before reader-only harnesses. What the redeploy's report names for a
@@ -625,28 +730,20 @@ fn global_dir_readers(
     let Some(dir) = registry_dir else {
         return Vec::new();
     };
-    let own_dir = |key: &str| {
-        serving_folder(ScopeKind::Global, key, &PlacementSettings::default())
-            .and_then(adapter_by_key)
-            .map(|entry| entry.skills_dir)
-    };
     let mut keys: Vec<(&'static str, DuplicateBehaviour)> = Vec::new();
     for adapter in &rows {
-        if !installed.contains(adapter.key()) {
-            continue;
-        }
-        if let Some(own) = own_dir(adapter.key()) {
-            if adapter.reads.reads_by_default(&dir, &own) {
-                keys.push((adapter.key(), adapter.reads.duplicates));
-            }
+        if installed.contains(adapter.key())
+            && adapter.reads.reads_by_default(&dir, &adapter.skills_dir)
+        {
+            keys.push((adapter.key(), adapter.reads.duplicates));
         }
     }
     for reader in &readers {
         if !installed.contains(reader.key) {
             continue;
         }
-        if let Some(own) = own_dir(reader.group.entry_id().as_key()) {
-            if reader.reads.reads_by_default(&dir, &own) {
+        if let Some(group) = adapter_by_key(reader.group.entry_id().as_key()) {
+            if reader.reads.reads_by_default(&dir, &group.skills_dir) {
                 keys.push((reader.key, reader.reads.duplicates));
             }
         }
@@ -732,37 +829,11 @@ fn project_dir_readers(
 /// registry no longer knows — is a **legacy row**, and keeps its old meaning in
 /// every mutation until the redeploy converts it (ADR-0007 rule 2): its
 /// destination, its own harness's installedness, Enable's lifecycle and the
-/// project-tool removal all read as on 1.3.4. A folder row is reachable when
-/// any installed harness is served by its folder ([`folder_reachable`]); both
-/// kinds take their capability through placement.
+/// project-tool removal all read as on 1.3.4. A folder row is reachable through
+/// its folder ([`Placement::row_reachable`]); both kinds take their capability
+/// through placement.
 pub fn is_folder_row(scope: ScopeKind, key: &str) -> bool {
     own_folder(scope, key) == Some(key)
-}
-
-/// Whether the global folder `folder` is reachable on this machine: any
-/// harness it serves is installed (`installed` is the caller's detected set).
-/// What a **folder row** is gated on; a legacy row is gated on its own
-/// harness ([`is_folder_row`]).
-pub fn folder_reachable(scope: ScopeKind, folder: &str, installed: &InstalledSet) -> bool {
-    scope_rows(scope)
-        .into_iter()
-        .filter(|adapter| {
-            serving_folder(scope, adapter.key(), &PlacementSettings::default()) == Some(folder)
-        })
-        .any(|adapter| installed.contains(adapter.key()))
-}
-
-/// Whether the stored row keyed `key` is reachable for a mutation at
-/// `scope`: a folder row through its folder ([`folder_reachable`]), a legacy
-/// row through its own harness — exactly as before rows were per folder. A
-/// global rule in use: a project deploys to its configured harnesses, detected
-/// or not, so nothing asks it at project scope.
-pub fn row_reachable(scope: ScopeKind, key: &str, installed: &InstalledSet) -> bool {
-    if is_folder_row(scope, key) {
-        folder_reachable(scope, key, installed)
-    } else {
-        installed.contains(key)
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -969,3 +1040,7 @@ impl FolderRow for SkillProjectDeploymentRecord {
 #[cfg(test)]
 #[path = "tests/placement.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/unmoved_rows.rs"]
+mod unmoved_rows_tests;

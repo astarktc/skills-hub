@@ -1005,9 +1005,12 @@ fn a_harness_without_a_project_dir_has_no_project_scope() {
         "absent from the project catalog"
     );
     assert!(
-        crate::core::tool_adapters::global_tool_entries(&roots)
-            .iter()
-            .any(|entry| entry.key == "hermes-agent" && entry.installed),
+        crate::core::tool_adapters::global_tool_entries(
+            &roots,
+            &crate::core::settings::test_placement::own_folders(),
+        )
+        .iter()
+        .any(|entry| entry.key == "hermes-agent" && entry.installed),
         "still listed and detected globally"
     );
     assert!(crate::core::gitignore::patterns_for_tools([globally_only]).is_empty());
@@ -1311,11 +1314,20 @@ fn the_deferred_detect_dirs_landed_with_their_corrections() {
 #[test]
 fn a_retired_key_names_the_harness_it_became() {
     use crate::core::placement::{
-        is_folder_row, managed_global_dirs, managed_project_dirs, row_folder, row_reachable,
-        ScopeKind,
+        is_folder_row, managed_global_dirs, managed_project_dirs, place, row_folder,
+        PlacementScope, ScopeKind,
     };
     let home = tempfile::tempdir().unwrap();
     let roots = HostRoots::under_home(home.path());
+    let settings = crate::core::settings::test_placement::own_folders();
+    let reachable = |key: &str| {
+        let (roots, settings) = (&roots, &settings);
+        place(
+            PlacementScope::Global { roots, settings },
+            &installed_set_in(roots),
+        )
+        .row_reachable(key)
+    };
     for (key, dir) in [
         ("clawdbot", ".clawdbot/skills"),
         ("moltbot", ".moltbot/skills"),
@@ -1328,16 +1340,12 @@ fn a_retired_key_names_the_harness_it_became() {
         }
         let old_root = home.path().join(dir).parent().unwrap().to_path_buf();
         fs::create_dir_all(old_root.join("state")).unwrap();
-        assert!(
-            !row_reachable(ScopeKind::Global, key, &installed_set_in(&roots)),
-            "{key}: its old root detects nothing"
-        );
+        assert!(!reachable(key), "{key}: its old root detects nothing");
         assert!(managed_global_dirs(&roots, key).contains(&home.path().join(dir)));
         assert!(managed_project_dirs(home.path(), key).contains(&home.path().join(dir)));
     }
     mark_installed_in(&roots, adapter_by_key("openclaw").unwrap());
-    let installed = installed_set_in(&roots);
-    assert!(row_reachable(ScopeKind::Global, "clawdbot", &installed));
+    assert!(reachable("clawdbot"));
     assert_eq!(
         adapter_by_key("no_such_harness").map(ToolAdapter::key),
         None

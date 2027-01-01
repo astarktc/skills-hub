@@ -2,9 +2,10 @@
 //!
 //! **Disabled** (see `CONTEXT.md`) is a Sync-target state at two grains:
 //!
-//! * **per (skill, folder)**, global scope only: the Deployment folder serving
-//!   the named harness (`core::placement`) has its artifact removed and its
-//!   row kept with Sync status `disabled` — a folder with no row yet gets a
+//! * **per (skill, folder)**, global scope only: the Deployment folder the named
+//!   harness's row is in, else the one serving it ([`folder_named`]), has its
+//!   artifact removed and its row kept with Sync status `disabled` — a folder
+//!   with no row yet gets a
 //!   `disabled` marker row keyed by the folder, so a Tool the skill was never
 //!   on can be switched off before a Deploy reaches it. A marker, like every
 //!   row a Disable settled, has no claim on its path
@@ -40,7 +41,9 @@
 //!    through the existing batches — `global_sync` for global targets (the
 //!    disabled rows in scope are deleted and carried to the batch as an
 //!    in-memory first-sync plan of their own keys, so it records each afresh
-//!    under its own key and touches no other row of their folders) and
+//!    under its own key, in the folder that row is in — not the one serving its
+//!    harness, which only the redeploy moves it to — and touches no other row of
+//!    their folders) and
 //!    `project_sync::first_sync_assignments_unlocked` for assignments — with
 //!    overwrite off, so `TARGET_EXISTS` can occur and is report data. A
 //!    global pair whose folder is in the way stays `disabled` until the
@@ -71,13 +74,14 @@ use super::artifact_removal::{self, RemovalPlan, RemovalReport, RemovalScope, Ro
 use super::environment::HostRoots;
 use super::errors::{CommandError, SignalError};
 use super::global_sync::{
-    first_sync_rows_unlocked, sync_skills_to_tools_unlocked, BatchOverride, BatchPolicy,
+    first_sync_rows_unlocked, sync_skills_to_folder_unlocked, BatchOverride, BatchPolicy,
     BatchSkill, BatchTargetOutcome, BatchTargetStatus, FirstSyncGrain, FirstSyncRow,
     GlobalSyncError,
 };
 use super::mutation_guard;
-use super::placement::{self, row_folder, PlacementSettings, ScopeKind};
+use super::placement::{self, row_folder, Placement, ScopeKind};
 use super::project_sync::{first_sync_assignments_unlocked, ProjectSyncReport};
+use super::settings;
 use super::skill_store::{SkillRecord, SkillStore, SkillTargetRecord, TargetTransition};
 use super::sync_status::SyncStatus;
 use super::tool_adapters::{adapter_by_key, skills_dir_in};
@@ -191,13 +195,23 @@ fn disable_unlocked(
     }
 }
 
-/// The global folder `tool` names: the folder serving it when the registry
-/// knows it as a harness (`placement::serving_folder`), else the folder its
-/// rows describe (an unknown key stands for itself).
-fn global_folder(tool: &str) -> String {
-    placement::serving_folder(ScopeKind::Global, tool, &PlacementSettings::default())
-        .map(str::to_string)
-        .unwrap_or_else(|| row_folder(ScopeKind::Global, tool))
+/// The global folder `tool` names for this skill: the harness's own while the
+/// skill has a row there — the redeploy has not moved it, so that row is the
+/// harness's Deployment — else the one serving it, where its row is once moved and
+/// where a deploy would reach it. An unknown key stands for itself.
+fn folder_named(
+    store: &SkillStore,
+    layout: &Placement,
+    skill_id: &str,
+    tool: &str,
+) -> Result<String> {
+    let own = row_folder(ScopeKind::Global, tool);
+    if has_folder_row(store, skill_id, &own)? {
+        return Ok(own);
+    }
+    Ok(layout
+        .folder_of(tool)
+        .map_or(own, |serving| serving.key.to_string()))
 }
 
 /// Whether the skill has any row describing the global folder `folder`.
@@ -208,9 +222,9 @@ fn has_folder_row(store: &SkillStore, skill_id: &str, folder: &str) -> Result<bo
         .any(|row| row_folder(ScopeKind::Global, &row.tool) == folder))
 }
 
-/// One pair: plan the `SkillTool` scope over the folder serving `tool`,
-/// settle removed rows `disabled`, and record a marker row for the folder
-/// when it had none.
+/// One pair: plan the `SkillTool` scope over the folder `tool` names
+/// ([`folder_named`]), settle removed rows `disabled`, and record a marker row
+/// for the folder when it had none.
 fn disable_pair(
     store: &SkillStore,
     central_dir: &Path,
@@ -218,7 +232,8 @@ fn disable_pair(
     skill: &SkillRecord,
     tool: &str,
 ) -> Result<RemovalReport> {
-    let folder = global_folder(tool);
+    let layout = settings::global_placement(store, roots)?;
+    let folder = folder_named(store, &layout, &skill.id, tool)?;
     let entry = adapter_by_key(&folder);
     let has_row = has_folder_row(store, &skill.id, &folder)?;
     // A marker needs the registry to say where the target would be; a stored
@@ -229,13 +244,14 @@ fn disable_pair(
         });
     }
 
-    let plan = artifact_removal::plan(
+    let plan = artifact_removal::plan_under(
         store,
         &RemovalScope::SkillTool {
             skill_id: skill.id.clone(),
             tool_key: folder.clone(),
             roots: roots.clone(),
         },
+        Some(&layout),
     )?;
     let mut report = execute_disable(store, central_dir, plan)?;
 
@@ -361,20 +377,21 @@ fn enable_unlocked(
     overrides: &[BatchOverride],
     now: i64,
 ) -> Result<EnableReport> {
+    let layout = settings::global_placement(store, roots)?;
     match scope {
         DisableScope::SkillTool { skill_id, tool } => {
             let skill = require_skill(store, skill_id)?;
-            enable_pair(store, central_dir, roots, &skill, tool, overrides, now)
+            enable_pair(store, central_dir, &layout, &skill, tool, overrides, now)
         }
         DisableScope::Skill { skill_id } => {
             let skill = require_skill(store, skill_id)?;
-            enable_skill(store, central_dir, roots, &skill, overrides, now)
+            enable_skill(store, central_dir, &layout, &skill, overrides, now)
         }
         DisableScope::Skills { skill_ids } => {
             let mut report = EnableReport::default();
             for skill_id in skill_ids {
                 if let Some(skill) = store.get_skill_by_id(skill_id)? {
-                    let one = enable_skill(store, central_dir, roots, &skill, overrides, now)?;
+                    let one = enable_skill(store, central_dir, &layout, &skill, overrides, now)?;
                     report.global.extend(one.global);
                     report.projects.absorb(one.projects);
                 }
@@ -386,20 +403,20 @@ fn enable_unlocked(
 
 /// One pair. A skill disabled at skill grain stays off: only a skill-grain
 /// Enable lifts that, so the pair is reported skipped and nothing changes.
-/// Otherwise every `disabled` row of the folder serving `tool` is taken out
-/// of the store and planned for a first sync under its own key
+/// Otherwise every `disabled` row of the folder `tool` names ([`folder_named`])
+/// is taken out of the store and planned for a first sync under its own key
 /// ([`take_disabled`]), as Enable always cleared and re-synced them; a folder
 /// with no disabled row is synced as an ordinary first sync.
 fn enable_pair(
     store: &SkillStore,
     central_dir: &Path,
-    roots: &HostRoots,
+    layout: &Placement,
     skill: &SkillRecord,
     tool: &str,
     overrides: &[BatchOverride],
     now: i64,
 ) -> Result<EnableReport> {
-    let folder = global_folder(tool);
+    let folder = folder_named(store, layout, &skill.id, tool)?;
     if store.skill_disabled_at(&skill.id)?.is_some() {
         return Ok(EnableReport {
             global: vec![BatchTargetOutcome {
@@ -422,7 +439,7 @@ fn enable_pair(
         global: first_sync_global(
             store,
             central_dir,
-            roots,
+            layout,
             skill,
             FirstSync::Pair {
                 folder: &folder,
@@ -478,7 +495,7 @@ fn first_sync_plan(taken: &[SkillTargetRecord]) -> Vec<FirstSyncRow> {
 fn enable_skill(
     store: &SkillStore,
     central_dir: &Path,
-    roots: &HostRoots,
+    layout: &Placement,
     skill: &SkillRecord,
     overrides: &[BatchOverride],
     now: i64,
@@ -500,7 +517,7 @@ fn enable_skill(
             first_sync_global(
                 store,
                 central_dir,
-                roots,
+                layout,
                 skill,
                 FirstSync::Rows(&plan),
                 &taken,
@@ -534,7 +551,7 @@ enum FirstSync<'a> {
 fn first_sync_global(
     store: &SkillStore,
     central_dir: &Path,
-    roots: &HostRoots,
+    layout: &Placement,
     skill: &SkillRecord,
     what: FirstSync<'_>,
     taken: &[SkillTargetRecord],
@@ -557,7 +574,7 @@ fn first_sync_global(
     };
     let outcomes = match what {
         FirstSync::Rows(plan) if !plan.is_empty() => first_sync_rows_unlocked(
-            roots,
+            layout,
             store,
             central_dir,
             &skills,
@@ -567,7 +584,7 @@ fn first_sync_global(
             now,
         ),
         FirstSync::Pair { plan, .. } if !plan.is_empty() => first_sync_rows_unlocked(
-            roots,
+            layout,
             store,
             central_dir,
             &skills,
@@ -577,15 +594,14 @@ fn first_sync_global(
             now,
         ),
         FirstSync::Rows(_) => Vec::new(),
-        FirstSync::Pair { folder, .. } => sync_skills_to_tools_unlocked(
-            roots,
+        FirstSync::Pair { folder, .. } => sync_skills_to_folder_unlocked(
+            layout,
             store,
             central_dir,
             &skills,
-            &[folder.to_string()],
+            folder,
             &policy,
             now,
-            |_| {},
         ),
     };
     // A folder in the way is asked about, never recorded as a failure (D9);
@@ -596,10 +612,16 @@ fn first_sync_global(
     // answer (its asked path is no longer the row's destination) or a name
     // that is not one folder name, both refused before anything was touched —
     // is restored exactly as it was taken: still `disabled`, same id, same
-    // path. Any other failure is the batch's own `error` row.
+    // path. So is one that waits: a Deployment the redeploy moves into the
+    // folder would have been its second copy. Any other failure is the batch's
+    // own `error` row.
     for outcome in &outcomes {
-        let BatchTargetStatus::Failed { error } = &outcome.status else {
-            continue;
+        let error = match &outcome.status {
+            BatchTargetStatus::Failed { error }
+            | BatchTargetStatus::Skipped {
+                error: error @ CommandError::RedeployPending { .. },
+            } => error,
+            _ => continue,
         };
         let taken_row = taken
             .iter()

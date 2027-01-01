@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use super::{
-    capability_entry, fold_folder_rows, fold_status, folder_mode, folder_reachable, is_folder_row,
-    own_folder, place, row_folder, row_reachable, serving_folder, DeployMode, FolderFacts,
-    InstalledSet, PlacementScope, PlacementSettings, RowState, ScopeKind,
+    capability_entry, duplicate_readers_of_global_dirs, fold_folder_rows, fold_status, folder_mode,
+    is_folder_row, own_folder, place, readers_of_global_dir, row_folder, DeployMode, FolderFacts,
+    InstalledSet, Placement, PlacementScope, RowState, ScopeKind,
 };
 use crate::core::environment::HostRoots;
+use crate::core::settings::test_placement::{own_folders, shared_folders};
+use crate::core::settings::SharedFolder;
 use crate::core::skill_store::SkillTargetRecord;
 use crate::core::sync_status::{SyncMode, SyncStatus};
 use crate::core::tool_adapters::{
@@ -18,8 +20,10 @@ use crate::core::tool_adapters::{
     VirtualGroup,
 };
 
-fn settings() -> PlacementSettings {
-    PlacementSettings::default()
+/// The global layout production builds: the preference off.
+fn global(roots: &HostRoots, installed: &InstalledSet) -> Placement {
+    let settings = &own_folders();
+    place(PlacementScope::Global { roots, settings }, installed)
 }
 
 fn roots() -> HostRoots {
@@ -125,19 +129,30 @@ fn the_two_shared_folders_take_their_convention_keys() {
     );
 }
 
-/// Today every harness is served by its own folder, at both scopes.
+/// With the preference off every harness is served by its own folder, as it is in
+/// every project.
 #[test]
 fn every_harness_is_served_by_its_own_folder() {
-    for adapter in default_tool_adapters() {
-        for scope in [ScopeKind::Global, ScopeKind::Project] {
+    let installed = InstalledSet::default();
+    let roots = roots();
+    let root = PathBuf::from("/work/app");
+    for layout in [
+        global(&roots, &installed),
+        place(PlacementScope::Project(&root), &installed),
+    ] {
+        let scope = layout.scope;
+        for adapter in default_tool_adapters() {
             assert_eq!(
-                serving_folder(scope, adapter.key(), &settings()),
+                layout.folder_of(adapter.key()).map(|folder| folder.key),
                 own_folder(scope, adapter.key()),
                 "{scope:?} {}",
                 adapter.key()
             );
+            if scope == ScopeKind::Global {
+                assert!(layout.folder_of(adapter.key()).is_some());
+                assert!(layout.arrivals(adapter.key()).is_empty());
+            }
         }
-        assert!(serving_folder(ScopeKind::Global, adapter.key(), &settings()).is_some());
     }
 }
 
@@ -156,13 +171,205 @@ fn unknown_keys_and_project_less_harnesses_have_no_folder() {
     assert_eq!(row_folder(ScopeKind::Project, "trae_cn"), "trae");
 }
 
+/// The serving rule (spec Q15/Q16) over what a harness is known to read: its
+/// own folder unless it reads a shared one **by default**, the both-folders choice
+/// only when it reads both that way. Run on Pi's row with each pair of facts, so a
+/// registry correction never rewrites the table.
+#[test]
+fn a_harness_is_served_by_the_shared_folder_it_reads_by_default() {
+    use crate::core::tool_adapters::reads::{ReadFacts, ScopeReads, SharedRead};
+    use SharedFolder::{Agents, Claude};
+    use SharedRead::{Conditional, No, OptIn, Unknown, Yes};
+    let roots = roots();
+    let pi = adapter_by_key("pi").unwrap().clone();
+    let sometimes = Conditional("only when asked");
+    for (agents, claude, by_choice) in [
+        (Yes, No, ["agents_skills", "agents_skills"]),
+        (Yes, sometimes, ["agents_skills", "agents_skills"]),
+        (Yes, OptIn, ["agents_skills", "agents_skills"]),
+        (Yes, Unknown, ["agents_skills", "agents_skills"]),
+        (No, Yes, ["claude_code", "claude_code"]),
+        (sometimes, Yes, ["claude_code", "claude_code"]),
+        (Unknown, Yes, ["claude_code", "claude_code"]),
+        (Yes, Yes, ["agents_skills", "claude_code"]),
+        (No, No, ["pi", "pi"]),
+        (sometimes, No, ["pi", "pi"]),
+        (OptIn, OptIn, ["pi", "pi"]),
+        (Unknown, Unknown, ["pi", "pi"]),
+    ] {
+        test_overrides::shadow(ToolAdapter {
+            reads: ReadFacts {
+                global: ScopeReads { agents, claude },
+                ..pi.reads
+            },
+            ..pi.clone()
+        });
+        let served_by = |settings| {
+            let (roots, settings) = (&roots, &settings);
+            let layout = place(
+                PlacementScope::Global { roots, settings },
+                &InstalledSet::from_keys(["pi"]),
+            );
+            layout.folder_of("pi").expect("placed").key
+        };
+        assert_eq!(
+            [Agents, Claude].map(|choice| served_by(shared_folders(choice))),
+            by_choice,
+            "{agents:?} / {claude:?}"
+        );
+        assert_eq!(
+            served_by(own_folders()),
+            "pi",
+            "off: {agents:?} / {claude:?}"
+        );
+    }
+}
+
+/// A folder key names the folder itself under any settings: what serves a harness
+/// is served by itself, so a key already translated is never moved on.
+#[test]
+fn a_folder_that_serves_harnesses_is_served_by_itself() {
+    let roots = roots();
+    for choice in [SharedFolder::Agents, SharedFolder::Claude] {
+        let (roots, settings) = (&roots, &shared_folders(choice));
+        let layout = place(
+            PlacementScope::Global { roots, settings },
+            &InstalledSet::default(),
+        );
+        for folder in &layout.folders {
+            assert_eq!(layout.folder_of(folder.key).unwrap().key, folder.key);
+        }
+        for shared in ["agents_skills", "claude_code"] {
+            assert_eq!(layout.folder_of(shared).unwrap().key, shared, "{choice:?}");
+        }
+    }
+}
+
+/// Deep Agents Code reads both shared folders but follows no link out of them, so
+/// a shared folder deployed into as links would serve it nothing: it keeps its own
+/// (spec Q21). Were the folder deployed into as copies, that would serve it.
+#[test]
+fn a_copy_only_harness_is_not_served_by_a_folder_of_links() {
+    let roots = roots();
+    let served_by = |choice| {
+        let (roots, settings) = (&roots, &shared_folders(choice));
+        let layout = place(
+            PlacementScope::Global { roots, settings },
+            &InstalledSet::from_keys(["deep_agents_code"]),
+        );
+        let folder = layout.folder_of("deep_agents_code").unwrap();
+        (folder.key, folder.mode)
+    };
+    for choice in [SharedFolder::Agents, SharedFolder::Claude] {
+        assert_eq!(served_by(choice), ("deep_agents_code", DeployMode::Copy));
+    }
+    let mut agents = adapter_by_key("agents_skills").unwrap().clone();
+    agents.supports_symlink = false;
+    test_overrides::shadow(agents);
+    assert_eq!(
+        served_by(SharedFolder::Agents),
+        ("agents_skills", DeployMode::Copy)
+    );
+}
+
+/// The operator's machine with the preference on: two folders. Codex's own folder
+/// is still `~/.codex/skills`, as the registry has it; ticket 12's pull request 2
+/// makes it `~/.agents/skills`, after which Codex no longer arrives there.
+#[test]
+fn the_operators_machine_is_served_by_two_folders_with_the_preference_on() {
+    let (roots, settings) = (&roots(), &shared_folders(SharedFolder::Agents));
+    let installed = InstalledSet::from_keys(["claude_code", "codex", "pi"]);
+
+    let layout = place(PlacementScope::Global { roots, settings }, &installed);
+
+    let serving: Vec<_> = layout
+        .folders
+        .iter()
+        .filter(|folder| !folder.served.is_empty())
+        .map(|folder| (folder.key, folder.served.clone()))
+        .collect();
+    assert_eq!(
+        serving,
+        [
+            ("agents_skills", vec!["codex", "pi"]),
+            ("claude_code", vec!["claude_code"]),
+        ]
+    );
+    let agents = layout.folder("agents_skills").unwrap();
+    assert!(
+        agents.readers.is_empty(),
+        "whoever reads it is served by it"
+    );
+    assert_eq!(agents.path, roots.home.join(".agents").join("skills"));
+    assert!(layout.folder("pi").is_none(), "its own serves nobody");
+    assert_eq!(layout.arrivals("agents_skills"), ["codex", "pi"]);
+    assert!(layout.arrivals("claude_code").is_empty());
+}
+
+/// Served **or** owned: a folder that serves nobody is still reached through the
+/// installed harness whose own it is, and the serving one through those it serves.
+/// A harness that only could be served reaches neither.
+#[test]
+fn a_folder_is_reached_through_the_harnesses_it_serves_and_those_it_belongs_to() {
+    let (roots, settings) = (&roots(), &shared_folders(SharedFolder::Agents));
+    let with_pi = place(
+        PlacementScope::Global { roots, settings },
+        &InstalledSet::from_keys(["pi"]),
+    );
+    for (key, reachable) in [("pi", true), ("agents_skills", true), ("codex", false)] {
+        assert_eq!(with_pi.folder_reachable(key), reachable, "{key}");
+        assert_eq!(with_pi.row_reachable(key), reachable, "{key}");
+    }
+    assert_eq!(with_pi.arrivals("agents_skills"), ["pi"]);
+}
+
+/// Who reads a folder follows from a harness's own dir and read facts, whatever
+/// serves it: Pi goes on reading its own folder, and Codex, which lists every
+/// copy, shows a skill left in its own beside the one it is served.
+#[test]
+fn a_harness_goes_on_reading_its_own_folder() {
+    let roots = roots();
+    let installed = InstalledSet::from_keys(["claude_code", "codex", "pi"]);
+    let dir = |key: &str| adapter_by_key(key).unwrap().skills_dir.resolve(&roots);
+    let readers = |key: &str| readers_of_global_dir(&roots, &installed, &dir(key));
+    assert_eq!(readers("pi"), ["pi"]);
+    assert_eq!(readers("codex"), ["codex"]);
+    assert_eq!(readers("agents_skills"), ["codex", "pi"]);
+    let twice = |left: &str| {
+        duplicate_readers_of_global_dirs(&roots, &installed, &dir(left), &dir("agents_skills"))
+    };
+    assert_eq!(twice("codex"), ["codex"]);
+    assert!(twice("pi").is_empty(), "Pi shows one of the two");
+
+    // The layout's readers say the same: Pi, served by `.agents`, still reads its
+    // own folder when that serves a harness sharing it.
+    test_overrides::shadow(ToolAdapter {
+        skills_dir: adapter_by_key("pi").unwrap().skills_dir,
+        reads: crate::core::tool_adapters::reads::ReadFacts::UNKNOWN,
+        ..adapter_by_key("kimi_cli").unwrap().clone()
+    });
+    let settings = &shared_folders(SharedFolder::Agents);
+    let layout = place(
+        PlacementScope::Global {
+            roots: &roots,
+            settings,
+        },
+        &InstalledSet::from_keys(["kimi_cli", "pi"]),
+    );
+    let shared = layout.folder("kimi_cli").expect("it serves Kimi Code");
+    assert_eq!(
+        (&shared.served[..], &shared.readers[..]),
+        (&["kimi_cli"][..], &["pi"][..])
+    );
+}
+
 /// The operator's machine (Claude Code, Codex and Pi installed): every
 /// harness its own folder; the `.agents` folder is read by Codex and Pi.
 #[test]
 fn the_operators_machine_places_three_own_folders() {
     let roots = roots();
     let installed = InstalledSet::from_keys(["claude_code", "codex", "pi"]);
-    let layout = place(PlacementScope::Global(&roots), &installed, &settings());
+    let layout = global(&roots, &installed);
 
     for key in ["claude_code", "codex", "pi"] {
         let folder = layout.folder_of(key).expect("placed");
@@ -203,20 +410,12 @@ fn the_operators_machine_places_three_own_folders() {
 fn amp_and_kimi_are_served_by_one_folder() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
     let roots = roots();
-    let both = place(
-        PlacementScope::Global(&roots),
-        &InstalledSet::from_keys(["amp", "kimi_cli"]),
-        &settings(),
-    );
+    let both = global(&roots, &InstalledSet::from_keys(["amp", "kimi_cli"]));
     assert_eq!(both.folder_of("kimi_cli").unwrap().key, "amp");
     assert_eq!(both.folder("amp").unwrap().served, vec!["amp", "kimi_cli"]);
     assert!(both.folder("kimi_cli").is_none(), "no folder of its own");
 
-    let kimi_only = place(
-        PlacementScope::Global(&roots),
-        &InstalledSet::from_keys(["kimi_cli"]),
-        &settings(),
-    );
+    let kimi_only = global(&roots, &InstalledSet::from_keys(["kimi_cli"]));
     let folder = kimi_only.folder("amp").unwrap();
     assert_eq!(folder.served, vec!["kimi_cli"]);
     assert_eq!(folder.undetected, vec!["amp"]);
@@ -225,10 +424,9 @@ fn amp_and_kimi_are_served_by_one_folder() {
 #[test]
 fn a_detected_reader_only_harness_is_listed_under_the_folder_serving_it() {
     let roots = roots();
-    let layout = place(
-        PlacementScope::Global(&roots),
+    let layout = global(
+        &roots,
         &InstalledSet::from_keys(["zed", "fx", "claude_code"]),
-        &settings(),
     );
     let agents = layout.folder("agents_skills").unwrap();
     assert_eq!(agents.reader_only, vec!["zed", "fx"]);
@@ -281,7 +479,6 @@ fn project_scope_places_folders_under_the_project_root() {
     let layout = place(
         PlacementScope::Project(&root),
         &InstalledSet::from_keys(["cursor", "codex", "trae_cn", "claude_code"]),
-        &settings(),
     );
     let agents = layout.folder_of("cursor").unwrap();
     assert_eq!(agents.key, "agents_skills");
@@ -463,18 +660,14 @@ fn a_row_keyed_by_its_folder_is_a_folder_row_and_any_other_is_legacy() {
 #[test]
 fn a_folder_row_is_reached_through_its_folder_and_a_legacy_row_through_its_harness() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
-    let amp_only = InstalledSet::from_keys(["amp"]);
-    let kimi_only = InstalledSet::from_keys(["kimi_cli"]);
-    assert!(folder_reachable(ScopeKind::Global, "amp", &kimi_only));
-    assert!(row_reachable(ScopeKind::Global, "amp", &kimi_only));
-    assert!(row_reachable(ScopeKind::Global, "amp", &amp_only));
-    assert!(!row_reachable(ScopeKind::Global, "kimi_cli", &amp_only));
-    assert!(row_reachable(ScopeKind::Global, "kimi_cli", &kimi_only));
-    assert!(!folder_reachable(
-        ScopeKind::Global,
-        "amp",
-        &InstalledSet::from_keys(["claude_code"])
-    ));
+    let with = |key: &str| global(&roots(), &InstalledSet::from_keys([key]));
+    let (amp_only, kimi_only) = (with("amp"), with("kimi_cli"));
+    assert!(kimi_only.folder_reachable("amp"));
+    assert!(kimi_only.row_reachable("amp"));
+    assert!(amp_only.row_reachable("amp"));
+    assert!(!amp_only.row_reachable("kimi_cli"));
+    assert!(kimi_only.row_reachable("kimi_cli"));
+    assert!(!with("claude_code").folder_reachable("amp"));
 }
 
 /// The fold reads every row of the folder, whatever path it records: a row

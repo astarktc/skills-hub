@@ -19,7 +19,6 @@ use super::tests::{copy_of, fixture, occupied_answer, only_move, present, Fixtur
 use crate::core::content_identity::{self, Source};
 use crate::core::errors::{CommandError, DestinationRefusal};
 use crate::core::global_sync::OverrideDecision;
-use crate::core::placement::PlacementSettings;
 use crate::core::project_sync::{ProjectSkipReason, ProjectSkipped};
 use crate::core::redeploy::{
     finish_journal, pending_in_project, redeploy, redeploy_unlocked, take_finished_journal,
@@ -27,6 +26,7 @@ use crate::core::redeploy::{
     RedeployKept, RedeployLeftReason, RedeployPreview, RedeployReport, RedeployRequest,
     RedeploySkip, RedeployStatus, RekeyWait, RekeyedHarness,
 };
+use crate::core::settings::test_placement::own_folders;
 use crate::core::skill_store::{
     ProjectRecord, ProjectSkillAssignmentRecord, ProjectToolRecord, SkillTargetRecord,
 };
@@ -1416,7 +1416,7 @@ fn interrupt_with(f: &Fixture, arm: fn(), answers: &[RedeployAnswer]) {
             &f.store,
             &f.roots,
             &f.central_dir(),
-            &PlacementSettings::default(),
+            &own_folders(),
             &f.request(answers),
             NOW,
             |_| {},

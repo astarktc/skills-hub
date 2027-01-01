@@ -8,7 +8,7 @@ use crate::core::{
     errors::{CommandError, SignalError},
     mutation_guard,
     ownership::{self, Deployed, Occupancy},
-    placement::{self, row_folder, InstalledSet, PlacementSettings, ScopeKind},
+    placement::{self, row_folder, InstalledSet, ScopeKind},
     project_ops, redeploy,
     removal_fence::ProtectedLibrary,
     skill_store::{
@@ -208,14 +208,14 @@ pub(crate) fn sync_assignment_target(
     Ok(outcome)
 }
 
-/// The project folder `tool_key` names: the folder serving it when the
-/// registry knows it as a harness with a project skills dir
-/// (`placement::serving_folder`), else the folder its rows describe (an
-/// unknown key stands for itself and is refused where a row would be made).
+/// The project folder `tool_key` names: the one its rows are in, which is also
+/// the one serving it — a project deploys to each harness's own project folder,
+/// whatever the global placement settings say (`PlacementScope::Project`). An
+/// unknown key stands for itself and is refused where a row would be made. When
+/// projects get settings of their own (ticket 15) the two answers part, and each
+/// caller has to ask for the one it means.
 pub(crate) fn project_folder(tool_key: &str) -> String {
-    placement::serving_folder(ScopeKind::Project, tool_key, &PlacementSettings::default())
-        .map(str::to_string)
-        .unwrap_or_else(|| row_folder(ScopeKind::Project, tool_key))
+    row_folder(ScopeKind::Project, tool_key)
 }
 
 /// Every stored assignment row of `skill_id` in `project_id` describing the
