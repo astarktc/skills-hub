@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use crate::core::environment::{HostOs, HostRoot, HostRoots};
+use crate::core::settings::test_placement::own_folders;
 use crate::core::tool_adapters::catalog::{DuplicateReads, ReaderEntry};
 use crate::core::tool_adapters::reads::DuplicateBehaviour;
 use crate::core::tool_adapters::{
@@ -24,7 +25,7 @@ fn entry<'a>(entries: &'a [ToolCatalogEntry], key: &str) -> &'a ToolCatalogEntry
 #[test]
 fn global_catalog_lists_the_virtual_group_alongside_its_constituents() {
     let home = tempfile::tempdir().unwrap();
-    let entries = global_tool_entries(&HostRoots::under_home(home.path()));
+    let entries = global_tool_entries(&HostRoots::under_home(home.path()), &own_folders());
 
     let agents_key = ToolId::AgentsStandard.as_key();
     // `~/.agents/skills` is a real global location, so it is selectable
@@ -53,7 +54,7 @@ fn the_group_roster_is_carried_at_project_scope_only() {
     let roots = HostRoots::under_home(home.path());
     let agents_key = ToolId::AgentsStandard.as_key();
 
-    let global = global_tool_entries(&roots);
+    let global = global_tool_entries(&roots, &own_folders());
     let project = project_tool_entries(&roots);
     let global = entry(&global, agents_key);
     let project = entry(&project, agents_key);
@@ -105,7 +106,7 @@ fn global_group_installedness_is_its_own_detect_dir() {
     let agents_key = ToolId::AgentsStandard.as_key();
     assert!(
         !entry(
-            &global_tool_entries(&HostRoots::under_home(home.path())),
+            &global_tool_entries(&HostRoots::under_home(home.path()), &own_folders()),
             agents_key
         )
         .installed
@@ -115,14 +116,14 @@ fn global_group_installedness_is_its_own_detect_dir() {
     install(home.path(), "codex");
     assert!(
         !entry(
-            &global_tool_entries(&HostRoots::under_home(home.path())),
+            &global_tool_entries(&HostRoots::under_home(home.path()), &own_folders()),
             agents_key
         )
         .installed
     );
 
     install(home.path(), agents_key);
-    let entries = global_tool_entries(&HostRoots::under_home(home.path()));
+    let entries = global_tool_entries(&HostRoots::under_home(home.path()), &own_folders());
     assert!(entry(&entries, agents_key).installed);
     assert!(installed_keys(&entries).contains(&agents_key.to_string()));
 }
@@ -131,7 +132,7 @@ fn global_group_installedness_is_its_own_detect_dir() {
 fn global_catalog_groups_shared_skills_dirs_and_resolves_paths_under_home() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
     let home = tempfile::tempdir().unwrap();
-    let entries = global_tool_entries(&HostRoots::under_home(home.path()));
+    let entries = global_tool_entries(&HostRoots::under_home(home.path()), &own_folders());
 
     let amp = entry(&entries, "amp");
     let kimi = entry(&entries, "kimi_cli");
@@ -179,11 +180,15 @@ fn global_catalog_groups_shared_skills_dirs_and_resolves_paths_under_home() {
 #[test]
 fn global_catalog_installedness_comes_from_home() {
     let home = tempfile::tempdir().unwrap();
-    assert!(installed_keys(&global_tool_entries(&HostRoots::under_home(home.path()))).is_empty());
+    assert!(installed_keys(&global_tool_entries(
+        &HostRoots::under_home(home.path()),
+        &own_folders()
+    ))
+    .is_empty());
 
     install(home.path(), "claude_code");
     install(home.path(), "amp");
-    let entries = global_tool_entries(&HostRoots::under_home(home.path()));
+    let entries = global_tool_entries(&HostRoots::under_home(home.path()), &own_folders());
     assert!(entry(&entries, "claude_code").installed);
     assert!(entry(&entries, "amp").installed);
     // A shared skills dir does not make kimi_cli installed: it has its own root.
@@ -281,7 +286,7 @@ fn only_the_global_catalog_carries_placement_straight_from_the_registry() {
             HostRoot::LocalAppData => format!("~/AppData/Local/{rel}"),
         }
     };
-    for entry in global_tool_entries(&HostRoots::under_home(home.path())) {
+    for entry in global_tool_entries(&HostRoots::under_home(home.path()), &own_folders()) {
         let adapter = adapter_by_key(entry.key).unwrap();
         let placement = entry.placement.expect("every global entry is placed");
         assert_eq!(placement.skills_dir, shown(&adapter.skills_dir));
@@ -315,7 +320,7 @@ fn a_reader_only_harness_is_listed_under_the_agents_entry_never_as_a_target() {
     let reader = test_overrides::sample_reader();
     let agents_key = ToolId::AgentsStandard.as_key();
 
-    let entries = global_tool_entries(&roots);
+    let entries = global_tool_entries(&roots, &own_folders());
     assert!(entries.iter().all(|e| e.key != reader.key), "not an entry");
     assert_eq!(
         entry(&entries, agents_key).readers.last(),
@@ -340,7 +345,7 @@ fn a_reader_only_harness_is_listed_under_the_agents_entry_never_as_a_target() {
         "no reader, no `~/.agents`"
     );
     mark_reader_installed_in(&roots, reader);
-    let entries = global_tool_entries(&roots);
+    let entries = global_tool_entries(&roots, &own_folders());
     assert!(
         entry(&entries, agents_key)
             .readers
@@ -395,7 +400,7 @@ fn the_project_agents_group_absorbs_reader_only_harnesses() {
 // ---------------------------------------------------------------------------
 
 fn duplicate_readers_of(roots: &HostRoots, key: &str) -> Option<DuplicateReads> {
-    entry(&global_tool_entries(roots), key)
+    entry(&global_tool_entries(roots, &own_folders()), key)
         .duplicate_readers
         .clone()
 }
@@ -526,12 +531,15 @@ fn the_project_catalog_carries_no_pairs() {
 // ---------------------------------------------------------------------------
 
 fn reader_entry_of(roots: &HostRoots, key: &str) -> ReaderEntry {
-    entry(&global_tool_entries(roots), ToolId::AgentsStandard.as_key())
-        .readers
-        .iter()
-        .find(|reader| reader.key == key)
-        .cloned()
-        .unwrap_or_else(|| panic!("reader {key}"))
+    entry(
+        &global_tool_entries(roots, &own_folders()),
+        ToolId::AgentsStandard.as_key(),
+    )
+    .readers
+    .iter()
+    .find(|reader| reader.key == key)
+    .cloned()
+    .unwrap_or_else(|| panic!("reader {key}"))
 }
 
 fn install_reader(roots: &HostRoots, key: &str) {
@@ -704,7 +712,7 @@ fn every_catalog_entry_carries_its_folder_key() {
     let home = tempfile::tempdir().unwrap();
     let roots = HostRoots::under_home(home.path());
 
-    let global = global_tool_entries(&roots);
+    let global = global_tool_entries(&roots, &own_folders());
     // Kimi Code left Amp's folder (#108): each is its own folder.
     assert_eq!(entry(&global, "kimi_cli").folder_key, "kimi_cli");
     assert_eq!(entry(&global, "amp").folder_key, "amp");
@@ -724,4 +732,20 @@ fn every_catalog_entry_carries_its_folder_key() {
     assert_eq!(entry(&project, "qoder_cn_cli").folder_key, "qoder");
     assert_eq!(entry(&project, "agents_skills").folder_key, "agents_skills");
     assert_eq!(entry(&project, "claude_code").folder_key, "claude_code");
+}
+
+/// The catalog's `folder_key` is the folder serving the entry, `shared_with` the
+/// entries whose own folder is the same: with the shared-folder preference on, Pi
+/// is served by `~/.agents/skills` and still shares its own folder with nobody.
+#[test]
+fn a_harness_served_by_a_shared_folder_says_so() {
+    use crate::core::settings::{test_placement::shared_folders, SharedFolder};
+    let home = tempfile::tempdir().unwrap();
+    install(home.path(), "pi");
+    let settings = shared_folders(SharedFolder::Agents);
+    let entries = global_tool_entries(&HostRoots::under_home(home.path()), &settings);
+    let pi = entry(&entries, "pi");
+    assert_eq!(pi.folder_key, "agents_skills");
+    assert_eq!(pi.shared_with, ["pi"]);
+    assert_eq!(entry(&entries, "claude_code").folder_key, "claude_code");
 }

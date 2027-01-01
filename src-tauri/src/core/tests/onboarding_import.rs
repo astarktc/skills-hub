@@ -422,6 +422,97 @@ fn auto_sync_on_takes_over_every_identical_original_in_the_group() {
     assert!(f.paths.central_dir.join("alpha").join("SKILL.md").is_file());
 }
 
+/// Detection is read once the group is finalized: here that creates the Library
+/// beside Cursor's config, which is what makes Cursor detected.
+#[test]
+fn an_import_deploys_to_a_harness_its_own_finalize_made_detected() {
+    let mut f = fixture();
+    f.paths.central_dir = f.paths.roots.home.join(".cursor").join("library");
+    install_tool(&f, "claude_code");
+    let original = seed_skill_dir(&f, "claude_code", "alpha", "v1");
+
+    let report = run(
+        &f,
+        &[selection("alpha", &original)],
+        ImportPolicy {
+            auto_sync: true,
+            remove_originals: true,
+            tools: Some(vec!["cursor".to_string()]),
+            scan_scope: OnboardingScanScope::Installed,
+        },
+    );
+
+    let ImportGroupStatus::Imported { targets, .. } = imported(&report, "alpha") else {
+        panic!("alpha should import: {report:?}");
+    };
+    let cursor = targets.iter().find(|target| target.tool_key == "cursor");
+    assert!(
+        matches!(
+            cursor.expect("cursor was asked for").status,
+            crate::core::global_sync::BatchTargetStatus::Synced { .. }
+        ),
+        "{targets:?}"
+    );
+}
+
+/// With the shared-folder preference on, Pi is served by `~/.agents/skills`: that
+/// is where the import deploys for it, so Pi counts as covered by a policy naming
+/// that folder, and as included beyond one that does not. Its original, in Pi's own
+/// folder, is not where the deploy lands: it stays, and the report says so.
+#[test]
+fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() {
+    for (policy, forced) in [
+        ("agents_skills", Vec::new()),
+        ("claude_code", vec!["pi".to_string()]),
+    ] {
+        let f = fixture();
+        crate::core::settings::test_placement::prefer_shared_folders(&f.store);
+        install_tool(&f, "pi");
+        install_tool(&f, "claude_code");
+        let original = seed_skill_dir(&f, "pi", "alpha", "v1");
+
+        let report = run(
+            &f,
+            &[selection("alpha", &original)],
+            ImportPolicy {
+                auto_sync: true,
+                remove_originals: true,
+                tools: Some(vec![policy.to_string()]),
+                scan_scope: OnboardingScanScope::Installed,
+            },
+        );
+
+        let ImportGroupStatus::Imported {
+            targets,
+            originals,
+            forced_tools,
+            ..
+        } = imported(&report, "alpha")
+        else {
+            panic!("alpha should import: {report:?}");
+        };
+        assert_eq!(*forced_tools, forced, "{policy}");
+        let agents = targets.iter().find(|t| t.tool_key == "agents_skills");
+        assert!(
+            matches!(
+                agents.expect("deployed for Pi").status,
+                crate::core::global_sync::BatchTargetStatus::Synced { .. }
+            ),
+            "{targets:?}"
+        );
+        assert!(
+            matches!(
+                &originals[..],
+                [left] if left.path == original
+                    && left.tool == "pi"
+                    && matches!(left.status, OriginalStatus::LeftInPlace)
+            ),
+            "{policy}: {originals:?}"
+        );
+        assert!(original.join("SKILL.md").is_file());
+    }
+}
+
 #[test]
 fn auto_sync_on_leaves_a_divergent_sibling_in_place_and_reports_it() {
     // pi (real dir) and claude_code (link to it) are identical; cursor holds

@@ -7,10 +7,12 @@
 
 use super::reads::{DuplicateBehaviour, ReadFacts};
 use super::{
-    catalog_rows, constituents_of, is_installed_in, reader_installed_in, readers_of, HostRoots,
-    RegistryPath, ToolAdapter,
+    catalog_rows, constituents_of, installed_set_in, is_installed_in, reader_installed_in,
+    readers_of, RegistryPath, ToolAdapter,
 };
-use crate::core::placement::{own_folder, serving_folder, PlacementSettings, ScopeKind};
+use crate::core::environment::HostRoots;
+use crate::core::placement::{own_folder, place, PlacementScope, ScopeKind};
+use crate::core::settings::PlacementSettings;
 
 /// One row of a tool list, with every backend-owned fact already resolved.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,7 +21,7 @@ pub struct ToolCatalogEntry {
     pub label: &'static str,
     pub installed: bool,
     /// The folder key of the Deployment folder serving this entry at the
-    /// catalog's scope (`core::placement::serving_folder`): its rows, the
+    /// catalog's scope (`core::placement::Placement::folder_of`): its rows, the
     /// saved selection and the project matrix are keyed by it, and the
     /// frontend matches a harness to its rows through it, never through a path.
     pub folder_key: &'static str,
@@ -105,7 +107,17 @@ pub struct GlobalPlacement {
 /// covers those tools — its label is the plain `display_name`, and its
 /// installedness is its own detect dir like any other entry, or any detected
 /// reader-only harness of it (`is_installed_in`).
-pub fn global_tool_entries(roots: &HostRoots) -> Vec<ToolCatalogEntry> {
+///
+/// `folder_key` is placement's answer under `settings`; every other field is a
+/// registry fact or a detection.
+pub fn global_tool_entries(
+    roots: &HostRoots,
+    settings: &PlacementSettings,
+) -> Vec<ToolCatalogEntry> {
+    let layout = place(
+        PlacementScope::Global { roots, settings },
+        &installed_set_in(roots),
+    );
     let installed_rows: Vec<&'static ToolAdapter> = catalog_rows()
         .filter(|adapter| is_installed_in(roots, adapter))
         .collect();
@@ -114,7 +126,9 @@ pub fn global_tool_entries(roots: &HostRoots) -> Vec<ToolCatalogEntry> {
             key: adapter.key(),
             label: adapter.display_name,
             installed: is_installed_in(roots, adapter),
-            folder_key: folder_key_of(ScopeKind::Global, adapter),
+            folder_key: layout
+                .folder_of(adapter.key())
+                .map_or(adapter.key(), |folder| folder.key),
             shared_with: catalog_rows()
                 .filter(|other| {
                     own_folder(ScopeKind::Global, other.key())
@@ -229,7 +243,7 @@ pub fn project_tool_entries(roots: &HostRoots) -> Vec<ToolCatalogEntry> {
                 key: adapter.key(),
                 label: adapter.display_name,
                 installed,
-                folder_key: folder_key_of(ScopeKind::Project, adapter),
+                folder_key: own_folder(ScopeKind::Project, adapter.key()).unwrap_or(adapter.key()),
                 shared_with: listed
                     .iter()
                     .filter(|a| a.project_skills_dir == adapter.project_skills_dir)
@@ -242,12 +256,6 @@ pub fn project_tool_entries(roots: &HostRoots) -> Vec<ToolCatalogEntry> {
             }
         })
         .collect()
-}
-
-/// The folder serving `adapter` at `scope` (an entry the scope lists always
-/// has one; its own key is the fallback the registry tests rule out).
-fn folder_key_of(scope: ScopeKind, adapter: &ToolAdapter) -> &'static str {
-    serving_folder(scope, adapter.key(), &PlacementSettings::default()).unwrap_or(adapter.key())
 }
 
 /// Keys of the installed entries, in catalog order.

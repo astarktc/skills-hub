@@ -112,6 +112,7 @@ fn planned(adapter: &'static ToolAdapter, root: &Path) -> PlannedToolTarget {
         installed: true,
         folder_key: adapter.key().to_string(),
         detected: crate::core::placement::InstalledSet::from_keys([adapter.key()]),
+        arrivals: Vec::new(),
     }
 }
 

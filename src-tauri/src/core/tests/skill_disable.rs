@@ -2594,6 +2594,145 @@ fn enabling_a_pair_whose_harness_is_gone_leaves_no_row() {
     assert!(f.store.list_skill_targets(&f.skill_id).unwrap().is_empty());
 }
 
+/// A second managed skill `beta`, and for each of `skills` a row of `tool` at
+/// `rel` a Disable settled.
+fn beta_with_disabled_rows(f: &Fixture, skills: &[&str], tool: &str, rel: &str) -> String {
+    let source = f._dir.path().join("beta-source");
+    fs::create_dir_all(&source).unwrap();
+    fs::write(source.join("SKILL.md"), "---\nname: beta\n---\n").unwrap();
+    let beta = install_local_skill(&f.paths, &f.store, &source, Some("beta".into())).unwrap();
+    for name in skills {
+        let skill_id = match *name {
+            "alpha" => f.skill_id.clone(),
+            _ => beta.skill_id.clone(),
+        };
+        f.store
+            .upsert_skill_target(&crate::core::skill_store::SkillTargetRecord {
+                id: format!("{name}-{tool}"),
+                skill_id,
+                tool: tool.into(),
+                target_path: f.home().join(rel).join(name).to_string_lossy().into(),
+                mode: crate::core::sync_status::SyncMode::Symlink,
+                status: SyncStatus::Disabled,
+                last_error: None,
+                synced_at: None,
+                content_hash: None,
+            })
+            .unwrap();
+    }
+    beta.skill_id
+}
+
+/// Detection is read for each skill of a bulk Enable, after what the one before it
+/// wrote. Pi left an empty `~/.pi`, which counts as detected until the first skill's
+/// own folder is all it holds: the second is skipped like any pair whose harness is
+/// gone, its row taken and nothing written.
+#[test]
+fn a_bulk_enable_sees_a_harness_its_first_skill_made_a_footprint() {
+    let f = fixture(&[]);
+    fs::create_dir_all(f.home().join(".pi")).unwrap();
+    let beta = beta_with_disabled_rows(&f, &["alpha", "beta"], "pi", ".pi/agent/skills");
+
+    let enabled = enable_targets(
+        &f.store,
+        &central_repo_of(&f.store),
+        &HostRoots::under_home(f.home()),
+        &DisableScope::Skills {
+            skill_ids: vec![f.skill_id.clone(), beta.clone()],
+        },
+        NOW,
+    )
+    .unwrap();
+
+    assert!(
+        matches!(
+            enabled.global.as_slice(),
+            [
+                BatchTargetOutcome { status: BatchTargetStatus::Synced { .. }, .. },
+                BatchTargetOutcome {
+                    tool_key,
+                    status: BatchTargetStatus::Skipped {
+                        error: CommandError::ToolNotInstalled { .. }
+                    },
+                    ..
+                },
+            ] if tool_key == "pi"
+        ),
+        "{:?}",
+        enabled.global
+    );
+    assert_eq!(f.status("pi"), Some(SyncStatus::Synced));
+    assert!(f.store.list_skill_targets(&beta).unwrap().is_empty());
+    assert!(!exists_any(&f.home().join(".pi/agent/skills/beta")));
+}
+
+/// The reverse: the home folder is a project, so the first skill's assignment
+/// creates `~/.agents`, which is what detects that global folder. The second skill's
+/// row there is deployed, not taken and dropped.
+#[test]
+fn a_bulk_enable_sees_a_folder_its_first_skills_project_created() {
+    let f = fixture(&[]);
+    f.store
+        .register_project(&ProjectRecord {
+            id: "home".into(),
+            path: f.home().to_string_lossy().into_owned(),
+            created_at: 1,
+            updated_at: 1,
+        })
+        .unwrap();
+    f.store
+        .add_project_tool(&ProjectToolRecord {
+            id: "pt".into(),
+            project_id: "home".into(),
+            tool: "agents_skills".into(),
+        })
+        .unwrap();
+    let (central, roots) = (central_repo_of(&f.store), HostRoots::under_home(f.home()));
+    disable_targets(&f.store, &central, &roots, &f.skill(), NOW).unwrap();
+    // Recorded disabled, as the skill is: nothing is written before the Enable.
+    assign_skill_to_project_tools(
+        &f.store,
+        &central,
+        &Default::default(),
+        "home",
+        &f.skill_id,
+        NOW,
+    )
+    .unwrap();
+    let beta = beta_with_disabled_rows(&f, &["beta"], "agents_skills", ".agents/skills");
+    assert!(!exists_any(&f.home().join(".agents")));
+
+    let enabled = enable_targets(
+        &f.store,
+        &central,
+        &roots,
+        &DisableScope::Skills {
+            skill_ids: vec![f.skill_id.clone(), beta.clone()],
+        },
+        NOW,
+    )
+    .unwrap();
+
+    assert!(exists_any(&f.global_path(".agents/skills")));
+    assert!(
+        matches!(
+            enabled.global.as_slice(),
+            [BatchTargetOutcome {
+                status: BatchTargetStatus::Synced { .. },
+                ..
+            }]
+        ),
+        "{:?}",
+        enabled.global
+    );
+    let row = f.store.get_skill_target(&beta, "agents_skills").unwrap();
+    assert_eq!(
+        row.map(|row| (row.id, row.status)),
+        Some(("beta-agents_skills".to_string(), SyncStatus::Synced))
+    );
+    assert!(exists_any(&f.home().join(".agents/skills/beta")));
+}
+
 /// Astra 202, a legacy row: a disabled Kimi Code row (its own harness gone,
 /// Amp still reading the folder) is taken by a skill-grain Enable and skipped
 /// `ToolNotInstalled` under its own key, as before rows were per folder — no
@@ -2896,7 +3035,12 @@ fn a_pair_disable_of_amp_keeps_the_link_kimis_live_row_records() {
 fn after_the_redeploy_each_pair_disable_removes_its_own_artifact() {
     let (f, shared) = legacy_amp_kimi_pair();
     let roots = HostRoots::under_home(f.home());
-    let offered = crate::core::redeploy::preview(&f.store, &roots, &Default::default()).unwrap();
+    let offered = crate::core::redeploy::preview(
+        &f.store,
+        &roots,
+        &crate::core::settings::test_placement::own_folders(),
+    )
+    .unwrap();
     crate::core::redeploy::redeploy(
         &f.store,
         &roots,

@@ -46,6 +46,7 @@ use super::global_sync::{
 use super::install_finalize::InstallResult;
 use super::installer::{stage_git_selection, stage_local_selection, InstallerPaths, StagedInstall};
 use super::mutation_guard;
+use super::settings;
 use super::skill_store::SkillStore;
 
 /// Where the candidates come from. Crosses the wire as itself:
@@ -283,6 +284,9 @@ fn settle_unlocked(
     staged: StagedInstall,
     now: i64,
 ) -> anyhow::Result<(InstallResult, Vec<BatchTargetOutcome>)> {
+    // Read before anything is finalized: a candidate fails whole, or is installed.
+    // What is detected is read after, as finalize writes.
+    let placing = settings::placement_settings(store)?;
     let skill = staged.finalize(store)?;
     let targets = if request.deploy && !request.tools.is_empty() {
         let policy = BatchPolicy {
@@ -302,7 +306,7 @@ fn settle_unlocked(
                 .collect(),
         };
         sync_skills_to_tools_unlocked(
-            &paths.roots,
+            &settings::global_layout(&placing, &paths.roots),
             store,
             &paths.central_dir,
             &[BatchSkill {

@@ -128,15 +128,14 @@ use super::ownership::{self, Deployed, Occupancy};
 use super::placement::{
     self, capability_entry, duplicate_readers_of_global_dirs, duplicate_readers_of_project_dirs,
     managed_global_dirs, managed_project_dirs, readers_of_global_dir, readers_of_project_dir,
-    row_reachable, waits_for_successor, DeployMode, InstalledSet, Placement, PlacementScope,
-    PlacementSettings, ScopeKind,
+    waits_for_successor, DeployMode, InstalledSet, Placement, PlacementScope, ScopeKind,
 };
 use super::project_ops;
 use super::project_sync::{ProjectSkipReason, ProjectSkipped};
 use super::removal_fence::{
     self, resolves_through, Claim, EntryId, Fence, Place, ProtectedLibrary,
 };
-use super::settings;
+use super::settings::{self, PlacementSettings};
 use super::shown_copies::{self, ShownCopy};
 use super::skill_store::{
     AssignmentTransition, ProjectRecord, ProjectSkillAssignmentRecord, RedeployJournalRecord,
@@ -570,7 +569,9 @@ pub enum EditedCopyDecision {
 // Entry points
 // ---------------------------------------------------------------------------
 
-/// What a redeploy under `settings` would do now. Read-only.
+/// What a redeploy under `settings` would do now. Read-only. The settings are the
+/// caller's: the ones in force (`settings::placement_settings`), or the ones a
+/// change would put in force.
 pub fn preview(
     store: &SkillStore,
     roots: &HostRoots,
@@ -635,7 +636,7 @@ pub fn redeploy(
             store,
             roots,
             central_dir,
-            &PlacementSettings::default(),
+            &settings::placement_settings(store)?,
             request,
             now,
             on_progress,
@@ -1278,8 +1279,9 @@ struct Planned {
 ///
 /// Which rows are asked about follows how each scope deploys. **Globally** only
 /// to a detected harness, so a row that is not reachable
-/// (`placement::row_reachable` — a legacy row through its own harness, a folder
-/// row through its folder) stays as recorded. **In a project** to the harnesses
+/// (`Placement::row_reachable` — a legacy row through its own harness, a folder
+/// row through its folder, the own folder of a harness another one serves
+/// included) stays as recorded. **In a project** to the harnesses
 /// the operator configured, here or not (`core::project_sync` never asks), so
 /// every row is planned: one held back would stay in the old folder while new
 /// assignments go to the current one. **At either scope** a row under a retired
@@ -1296,13 +1298,13 @@ fn plan(
         missing_projects: Vec::new(),
         stale_tools: Vec::new(),
     };
-    let layout = placement::place(PlacementScope::Global(roots), installed, settings);
+    let layout = placement::place(PlacementScope::Global { roots, settings }, installed);
     let skills = store.list_skills()?;
     for skill in &skills {
         let rows = store
             .list_skill_targets(&skill.id)?
             .into_iter()
-            .filter(|row| row_reachable(ScopeKind::Global, &row.tool, installed))
+            .filter(|row| layout.row_reachable(&row.tool))
             .map(Row::of_target)
             .collect();
         plan.moves.extend(plan_rows(
@@ -1315,7 +1317,7 @@ fn plan(
         ));
     }
     for project in store.list_projects()? {
-        let moves = plan_project(store, &project, &skills, installed, settings)?;
+        let moves = plan_project(store, &project, &skills, installed)?;
         if project_ops::project_folder_exists(&project) {
             plan.moves.extend(moves);
             plan.stale_tools
@@ -1328,20 +1330,19 @@ fn plan(
 }
 
 /// The moves of one project's assignments ([`plan`]), whether or not its folder
-/// is there.
+/// is there. The global settings have no say in them (`PlacementScope::Project`).
 fn plan_project(
     store: &SkillStore,
     project: &ProjectRecord,
     skills: &[SkillRecord],
     installed: &InstalledSet,
-    settings: &PlacementSettings,
 ) -> Result<Vec<Planned>> {
     let root = Path::new(&project.path);
     let scope = Scope::Project(ProjectScope {
         id: project.id.clone(),
         root: root.to_path_buf(),
     });
-    let layout = placement::place(PlacementScope::Project(root), installed, settings);
+    let layout = placement::place(PlacementScope::Project(root), installed);
     let mut assignments = store.list_project_skill_assignments(&project.id)?;
     assignments.retain(|row| !waits_for_successor(&row.tool, installed));
     let mut moves = Vec::new();
@@ -1415,13 +1416,7 @@ pub fn pending_in_project(
     let Some(project) = store.get_project_by_id(project_id)? else {
         return Ok(PendingInProject::default());
     };
-    let moves = plan_project(
-        store,
-        &project,
-        &store.list_skills()?,
-        installed,
-        &PlacementSettings::default(),
-    )?;
+    let moves = plan_project(store, &project, &store.list_skills()?, installed)?;
     let places = moves
         .iter()
         .filter(|planned| !planned.blocked)

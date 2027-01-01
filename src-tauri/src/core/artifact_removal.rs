@@ -99,9 +99,10 @@ use crate::core::{
     errors::{CommandError, SignalError},
     mutation_guard,
     ownership::{self, Deployed, Occupancy},
-    placement::{self, row_folder, ScopeKind},
+    placement::{self, row_folder, Placement, ScopeKind},
     project_sync::resolve_assignment_artifact,
     removal_fence::{Claim, EntryId, Fence, ProtectedLibrary},
+    settings,
     skill_health::{self, SkillOutcomeKind},
     skill_store::{
         AssignmentTransition, ProjectRecord, ProjectSkillAssignmentRecord, SkillRecord, SkillStore,
@@ -109,7 +110,7 @@ use crate::core::{
     },
     sync_engine::{remove_central_copy, remove_path_any, typed_removal_failure},
     sync_status::SyncStatus,
-    tool_adapters::{adapter_by_key, ensure_path_within_tool_dirs, installed_set_in},
+    tool_adapters::{adapter_by_key, ensure_path_within_tool_dirs},
 };
 
 /// What an operator asked to remove. Planning input.
@@ -507,6 +508,16 @@ impl fmt::Display for RemovalReport {
 /// decide Tool installedness), so planning takes no ambient roots.
 /// Unlocked internal seam.
 pub(crate) fn plan(store: &SkillStore, scope: &RemovalScope) -> Result<RemovalPlan> {
+    plan_under(store, scope, None)
+}
+
+/// [`plan`] under the global `layout` the operation already read
+/// (`settings::global_placement`); with `None`, a scope that needs it reads it.
+pub(crate) fn plan_under(
+    store: &SkillStore,
+    scope: &RemovalScope,
+    layout: Option<&Placement>,
+) -> Result<RemovalPlan> {
     let mut builder = TargetBuilder::new(store);
     let mut skill: Option<SkillRecord> = None;
 
@@ -535,7 +546,11 @@ pub(crate) fn plan(store: &SkillStore, scope: &RemovalScope) -> Result<RemovalPl
                 .into_iter()
                 .filter(|row| row_folder(ScopeKind::Global, &row.tool) == folder)
                 .collect();
-            if folder_locatable(roots, &folder) {
+            let locatable = match layout {
+                Some(layout) => folder_locatable(layout, &folder),
+                None => folder_locatable(&settings::global_placement(store, roots)?, &folder),
+            };
+            if locatable {
                 for row in &rows {
                     builder.push_global(row, roots)?;
                 }
@@ -657,15 +672,12 @@ pub(crate) fn recorded_artifacts(
 }
 
 /// Whether the registry can still locate the global folder `folder`: some
-/// harness whose own folder it is, is installed for this operator. When none
-/// is, no path may be *derived* for it and the rows' own recorded paths are
-/// planned instead, fenced. An unknown key stands for itself: its rows still
-/// carry their own paths.
-fn folder_locatable(roots: &HostRoots, folder: &str) -> bool {
-    if adapter_by_key(folder).is_none() {
-        return true;
-    }
-    placement::folder_reachable(ScopeKind::Global, folder, &installed_set_in(roots))
+/// harness it serves, or whose own folder it is, is installed for this operator
+/// (`Placement::folder_reachable`). When none is, no path may be *derived* for it
+/// and the rows' own recorded paths are planned instead, fenced. An unknown key
+/// stands for itself: its rows still carry their own paths.
+fn folder_locatable(layout: &Placement, folder: &str) -> bool {
+    adapter_by_key(folder).is_none() || layout.folder_reachable(folder)
 }
 
 /// Accumulates rows into targets deduped by path — a shared skills dir means
@@ -845,7 +857,7 @@ impl<'a> TargetBuilder<'a> {
 /// also counts as present, because it does not prove absence — removal is
 /// attempted, fails, and the row is kept with Sync status `error` (ADR-0002)
 /// rather than deleted blind.
-fn is_present(path: &Path) -> bool {
+pub(crate) fn is_present(path: &Path) -> bool {
     match path.symlink_metadata() {
         Ok(_) => true,
         Err(err) => err.kind() != std::io::ErrorKind::NotFound,

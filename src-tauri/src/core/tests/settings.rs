@@ -1283,6 +1283,53 @@ fn legacy_row_cleanup_failure_fails_save_and_remove() {
 }
 
 // ---------------------------------------------------------------------------
+// The saved selection while another folder serves a selected harness
+// ---------------------------------------------------------------------------
+
+/// A stored key names a folder that exists, whatever serves its harness now: with
+/// the shared-folder preference on, Pi and Codex stay selected, shown, scanned and
+/// saved under the keys 1.3.5 and later stored. (Translating them is spec Q26.)
+#[test]
+fn a_selected_folder_stays_selected_when_another_one_serves_its_harness() {
+    let (dir, store) = make_store();
+    let home = dir.path().join("home");
+    crate::core::settings::test_placement::prefer_shared_folders(&store);
+    const STORED: &str = r#"["claude_code","codex","pi"]"#;
+    let selected: Vec<String> = ["claude_code", "codex", "pi"].map(String::from).into();
+    raw(&store, "global_selected_folders_v2", STORED);
+
+    let shown = load_settings(&store, &MemoryStore::new(), &home).unwrap();
+    assert_eq!(shown.global_selected_tools.as_ref(), Some(&selected));
+    assert_eq!(
+        onboarding_scan_selection(&store).unwrap().as_ref(),
+        Some(&selected)
+    );
+    assert_eq!(
+        effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
+        selected
+    );
+
+    // Saved back as shown, as a save for any other reason does.
+    apply_setting(
+        &store,
+        &MemoryStore::new(),
+        &home,
+        SettingUpdate::GlobalToolConfig {
+            selected_tools: selected,
+            scan_selected_only: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        store
+            .get_setting("global_selected_folders_v2")
+            .unwrap()
+            .as_deref(),
+        Some(STORED)
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Onboarding scan selection (reads only the settings table)
 // ---------------------------------------------------------------------------
 

@@ -77,8 +77,9 @@ use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
     ProjectDeployments,
 };
-use super::placement::{deployment_path, row_folder, ScopeKind};
+use super::placement::{deployment_path, row_folder, Placement, ScopeKind};
 use super::removal_fence::{Claim, Fence, ProtectedLibrary};
+use super::settings;
 use super::skill_discovery::require_skill_md;
 use super::skill_store::SkillStore;
 use super::sync_engine::remove_path_any;
@@ -188,6 +189,11 @@ pub enum ImportGroupStatus {
         /// auto-sync is off (removed, left in place or kept divergent); only
         /// the divergent siblings (kept in place) when auto-sync is on — the
         /// identical ones are the `targets`.
+        // With auto-sync on it also holds an identical original (`LeftInPlace`)
+        // whose folder is not the one serving its Tool: no target took it over
+        // (`sync_imported_unlocked`). Not in the exported comment above, which the
+        // bindings carry: nothing reachable produces it until the shared-folder
+        // preference can be on.
         originals: Vec<OriginalOutcome>,
     },
     /// A managed-name group the operator chose to replace: the Managed
@@ -381,7 +387,16 @@ fn replace_with_managed_unlocked(
             tools.push(variant.tool.clone());
         }
     }
-    let spared = spare_project_deployments(paths, store, &record.id, &record.name, &mut tools);
+    let layout = match settings::global_placement(store, &paths.roots) {
+        Ok(layout) => layout,
+        Err(error) => {
+            return ImportGroupStatus::Failed {
+                error: CommandError::from_anyhow(error),
+            }
+        }
+    };
+    let spared =
+        spare_project_deployments(paths, &layout, store, &record.id, &record.name, &mut tools);
     let skills = [BatchSkill {
         skill_id: record.id.clone(),
         skill_name: record.name.clone(),
@@ -393,7 +408,7 @@ fn replace_with_managed_unlocked(
         overrides: Vec::new(),
     };
     let mut targets = sync_skills_to_tools_unlocked(
-        &paths.roots,
+        &layout,
         store,
         &paths.central_dir,
         &skills,
@@ -421,6 +436,16 @@ fn apply_one_unlocked(
     policy: &ImportPolicy,
     now: i64,
 ) -> ImportGroupStatus {
+    // Read before anything is finalized: a group fails whole, or is imported.
+    // What is detected is read after, as finalize writes.
+    let placing = match settings::placement_settings(store) {
+        Ok(placing) => placing,
+        Err(error) => {
+            return ImportGroupStatus::Failed {
+                error: CommandError::from_anyhow(error),
+            }
+        }
+    };
     let name = selection.name.clone().unwrap_or_else(|| group.name.clone());
     let found_in_tool = chosen_variant(group, selection).map(|variant| variant.tool.as_str());
     let installed = match install_imported_skill(
@@ -457,7 +482,10 @@ fn apply_one_unlocked(
             .any(|original| original.path == variant.path)
     };
     let (targets, forced_tools, mut originals) = if policy.auto_sync {
-        sync_imported_unlocked(paths, store, &installed, group, policy, now, &settled)
+        let layout = &settings::global_layout(&placing, &paths.roots);
+        sync_imported_unlocked(
+            paths, layout, store, &installed, group, policy, now, &settled,
+        )
     } else {
         (
             Vec::new(),
@@ -521,11 +549,18 @@ fn apply_one_unlocked(
 /// reports it. Returns the outcomes, the Tools included beyond the policy,
 /// and the divergent originals.
 ///
-/// The identical Tools are appended *after* the policy's Tools; a Tool whose
-/// Deployment folder a policy Tool already names is covered by it (one folder,
-/// one row — the batch dedupes by folder key) and is not "forced".
+/// The identical Tools are appended *after* the policy's Tools; a Tool served by
+/// a folder that already serves a policy Tool is covered by it (one folder,
+/// one row — the batch places both keys in `layout` and dedupes by folder key)
+/// and is not "forced".
+///
+/// An identical original in a folder that does not serve its Tool (the scan
+/// looks in each Tool's own) is not where the batch writes, so nothing takes it
+/// over: it stays, and is reported `LeftInPlace`.
+#[allow(clippy::too_many_arguments)]
 fn sync_imported_unlocked(
     paths: &InstallerPaths,
+    layout: &Placement,
     store: &SkillStore,
     installed: &super::installer::InstallResult,
     group: &OnboardingGroup,
@@ -543,12 +578,11 @@ fn sync_imported_unlocked(
     // reported as a bug.
     let mut tools = match policy.tools.clone() {
         Some(selected) => selected,
-        None => {
-            super::settings::effective_global_tool_targets(store, &paths.roots).unwrap_or_default()
-        }
+        None => settings::effective_global_tool_targets(store, &paths.roots).unwrap_or_default(),
     };
     let mut identical_tools: Vec<String> = Vec::new();
     let mut originals: Vec<OriginalOutcome> = Vec::new();
+    let serving = |tool: &str| layout.folder_of(tool).map(|folder| folder.key);
     for variant in group.variants.iter().filter(unsettled) {
         if content_identity::same_content(
             Source::Managed {
@@ -560,6 +594,14 @@ fn sync_imported_unlocked(
             if !identical_tools.contains(&variant.tool) {
                 identical_tools.push(variant.tool.clone());
             }
+            let own = row_folder(ScopeKind::Global, &variant.tool);
+            if serving(&variant.tool).is_some_and(|folder| folder != own) {
+                originals.push(OriginalOutcome {
+                    path: variant.path.clone(),
+                    tool: variant.tool.clone(),
+                    status: OriginalStatus::LeftInPlace,
+                });
+            }
         } else {
             originals.push(OriginalOutcome {
                 path: variant.path.clone(),
@@ -568,20 +610,20 @@ fn sync_imported_unlocked(
             });
         }
     }
-    // A harness is covered when its folder is already among the targets (the
-    // batch writes a folder once, whichever harness named it).
-    let requested_folders: Vec<String> = tools
-        .iter()
-        .map(|tool| row_folder(ScopeKind::Global, tool))
-        .collect();
+    // A harness is covered when the folder serving it is already among the
+    // targets (the batch writes a folder once, whichever harness named it).
+    let requested_folders: Vec<&str> = tools.iter().filter_map(|tool| serving(tool)).collect();
     let mut forced_tools: Vec<String> = identical_tools
         .iter()
-        .filter(|tool_key| !requested_folders.contains(&row_folder(ScopeKind::Global, tool_key)))
+        .filter(|tool_key| {
+            serving(tool_key).is_none_or(|folder| !requested_folders.contains(&folder))
+        })
         .cloned()
         .collect();
     tools.extend(forced_tools.iter().cloned());
     let spared = spare_project_deployments(
         paths,
+        layout,
         store,
         &installed.skill_id,
         &installed.name,
@@ -599,7 +641,7 @@ fn sync_imported_unlocked(
         overrides: Vec::new(),
     };
     let mut targets = sync_skills_to_tools_unlocked(
-        &paths.roots,
+        layout,
         store,
         &paths.central_dir,
         &skills,
@@ -632,6 +674,7 @@ fn sync_imported_unlocked(
 /// nothing is deployed.
 fn spare_project_deployments(
     paths: &InstallerPaths,
+    layout: &Placement,
     store: &SkillStore,
     skill_id: &str,
     name: &str,
@@ -646,7 +689,7 @@ fn spare_project_deployments(
     };
     let projects = ProjectDeployments::read(store, &paths.roots);
     let mut spared: Vec<BatchTargetOutcome> = Vec::new();
-    let planned = plan_batch_tool_targets(&paths.roots, tools);
+    let planned = plan_batch_tool_targets(layout, tools);
     let mut planned = planned.into_iter();
     tools.retain(|_| {
         let Some(Ok(target)) = planned.next() else {

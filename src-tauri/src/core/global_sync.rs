@@ -11,19 +11,19 @@ use anyhow::Result;
 use uuid::Uuid;
 
 use crate::core::{
+    artifact_removal::is_present,
     content_identity::{self, Source},
     environment::HostRoots,
     errors::{CommandError, SignalError},
     mutation_guard,
     ownership::Deployed,
-    placement::{
-        self, is_folder_row, row_folder, InstalledSet, PlacementScope, PlacementSettings, ScopeKind,
-    },
+    placement::{self, is_folder_row, row_folder, InstalledSet, Placement, ScopeKind},
     removal_fence::ProtectedLibrary,
+    settings,
     skill_store::{SkillRecord, SkillStore, SkillTargetRecord, TargetTransition},
     sync_engine::{self, Replace, SyncOutcome},
     sync_status::{SyncMode, SyncStatus},
-    tool_adapters::{adapter_by_key, installed_set_in, ToolAdapter},
+    tool_adapters::{current_key, ToolAdapter},
 };
 
 /// Typed sync failures, classified into `CommandError` at batch settlement.
@@ -37,9 +37,10 @@ pub enum GlobalSyncError {
     TargetDisabled {
         tool_key: String,
     },
-    /// The row owns an artifact at another place than the one it would be
-    /// written at now (`path`, as recorded): its move is the redeploy's
-    /// (`core::redeploy`) — a skip, never attempted.
+    /// A Deployment of the skill (`path`, as recorded) is at another place than
+    /// the one placement gives it now — this row's own, or one the redeploy moves
+    /// into this row's folder: the move is the redeploy's (`core::redeploy`) — a
+    /// skip, never attempted.
     RedeployPending {
         tool_key: String,
         path: PathBuf,
@@ -355,9 +356,10 @@ pub struct BatchPolicy {
 
 /// A probed Deployment folder: its folder key, the registry entry whose
 /// capability governs it, its resolved skills root, whether the folder is
-/// reachable (any harness it serves is installed) and the detected set a
-/// legacy row's own harness is looked up in (`placement::is_folder_row`).
-/// Produced by [`plan_batch_tool_targets`] (placement over the environment);
+/// reachable (`Placement::folder_reachable`), the detected set a
+/// legacy row's own harness is looked up in (`placement::is_folder_row`), and
+/// the harnesses whose rows belong here but may still be in another folder
+/// (`Placement::arrivals`). Produced by [`planned_target`] from the layout;
 /// consumed by the deterministic [`sync_skills_to_planned_tools`], which tests
 /// drive with fabricated roots.
 #[derive(Debug)]
@@ -367,6 +369,14 @@ pub struct PlannedToolTarget {
     pub root: PathBuf,
     pub installed: bool,
     pub detected: InstalledSet,
+    pub arrivals: Vec<&'static str>,
+}
+
+impl PlannedToolTarget {
+    /// Whether the harness `key` names is one of the [`Self::arrivals`].
+    fn takes_over(&self, key: &str) -> bool {
+        self.arrivals.contains(&current_key(key))
+    }
 }
 
 /// Per-(skill, tool) result. `Skipped` is the expected-and-ignorable class
@@ -425,44 +435,57 @@ pub struct BatchProgress<'a> {
     pub tool_key: &'a str,
 }
 
-/// Place each requested key under `roots`: the folder serving it
-/// (`placement::place`, the layout read once for the whole batch), that
-/// folder's root, the entry whose capability governs it, and whether any
-/// harness it serves is installed. A key may name a harness or a folder (a
-/// folder key is its own entry's key). Unknown keys become planning entries
-/// via `Err`, which the batch turns into `Failed` outcomes.
+/// Place each requested key by **policy**: the folder serving it in `layout`
+/// (read once for the whole batch), as a [`planned_target`]. A key may name a
+/// harness or a folder (a folder key is its own entry's key). Unknown keys become
+/// planning entries via `Err`, which the batch turns into `Failed` outcomes.
 pub fn plan_batch_tool_targets(
-    roots: &HostRoots,
+    layout: &Placement,
     tool_keys: &[String],
 ) -> Vec<Result<PlannedToolTarget, (String, GlobalSyncError)>> {
-    let detected = installed_set_in(roots);
-    let layout = placement::place(
-        PlacementScope::Global(roots),
-        &detected,
-        &PlacementSettings::default(),
-    );
     tool_keys
         .iter()
         .map(|key| {
-            let unknown = || {
-                (
-                    key.clone(),
-                    GlobalSyncError::Other(anyhow::anyhow!("unknown tool: {}", key)),
-                )
-            };
-            adapter_by_key(key).ok_or_else(unknown)?;
-            let folder = layout.folder_of(key).ok_or_else(unknown)?;
-            let adapter =
-                placement::capability_entry(ScopeKind::Global, folder.key).ok_or_else(unknown)?;
-            Ok(PlannedToolTarget {
-                adapter,
-                folder_key: folder.key.to_string(),
-                root: folder.path.clone(),
-                installed: !folder.served.is_empty(),
-                detected: detected.clone(),
-            })
+            layout
+                .folder_of(key)
+                .and_then(|folder| planned_target(layout, folder.key))
+                .ok_or_else(|| unknown_tool(key))
         })
         .collect()
+}
+
+/// The folders `folder_keys` as targets by **identity**: each one itself,
+/// whether or not it serves anyone. What acts on rows where they are (Enable)
+/// plans here; what decides where a harness is deployed to plans through
+/// [`plan_batch_tool_targets`].
+fn plan_folder_targets(
+    layout: &Placement,
+    folder_keys: &[String],
+) -> Vec<Result<PlannedToolTarget, (String, GlobalSyncError)>> {
+    folder_keys
+        .iter()
+        .map(|key| planned_target(layout, key).ok_or_else(|| unknown_tool(key)))
+        .collect()
+}
+
+fn unknown_tool(key: &str) -> (String, GlobalSyncError) {
+    (
+        key.to_string(),
+        GlobalSyncError::Other(anyhow::anyhow!("unknown tool: {}", key)),
+    )
+}
+
+/// The folder keyed `folder_key` as a target of `layout`; `None` for a key that
+/// is no folder.
+fn planned_target(layout: &Placement, folder_key: &str) -> Option<PlannedToolTarget> {
+    Some(PlannedToolTarget {
+        adapter: placement::capability_entry(ScopeKind::Global, folder_key)?,
+        folder_key: folder_key.to_string(),
+        root: layout.folder_path(folder_key)?.to_path_buf(),
+        installed: layout.folder_reachable(folder_key),
+        detected: layout.installed().clone(),
+        arrivals: layout.arrivals(folder_key),
+    })
 }
 
 /// One row of Enable's first-sync plan: a `disabled` row Enable deleted, by
@@ -601,7 +624,8 @@ fn batch_rows(
 /// registry places the skill now — the folder's root plus the skill's current
 /// name, whatever path the row recorded before. Nothing is lent or settled
 /// from one row to another; a folder with no row acted on gets one new row
-/// keyed by the folder. Failures are isolated per row — one bad row never
+/// keyed by the folder, unless a row the redeploy moves here holds its place
+/// ([`Arriving`]). Failures are isolated per row — one bad row never
 /// aborts the batch. Unlocked internal seam — callers reach it through an
 /// entry point that has already taken the mutation guard. Production reaches
 /// it through [`sync_skills_to_tools_unlocked`]; tests drive it directly.
@@ -740,6 +764,13 @@ fn run_planned(
             for row in &unreached {
                 outcomes.push(not_installed(skill, &row.key, &target.folder_key));
             }
+            let stored = rows.as_deref().unwrap_or_default();
+            let arriving = Arriving::read(stored, target);
+            // A folder with no row of its own to act on is not given one while
+            // the rows that belong in it hold its place: they answer for it.
+            let only_new = acted.iter().all(|row| is_new(stored, row));
+            let held = only_new && arriving.holds_place();
+            let acted = if held { Vec::new() } else { acted };
             for row in &acted {
                 let status = if folder_off {
                     BatchTargetStatus::Skipped {
@@ -756,6 +787,17 @@ fn run_planned(
                         error: CommandError::from(GlobalSyncError::RedeployPending {
                             tool_key: row.key.clone(),
                             path: recorded,
+                        }),
+                    }
+                } else if let Some(waiting) = arriving
+                    .deployed()
+                    .filter(|_| !deployed_here(stored, target, skill, row))
+                {
+                    // Writing here would be the second copy beside that one.
+                    BatchTargetStatus::Skipped {
+                        error: CommandError::from(GlobalSyncError::RedeployPending {
+                            tool_key: row.key.clone(),
+                            path: waiting,
                         }),
                     }
                 } else {
@@ -783,10 +825,123 @@ fn run_planned(
                     status,
                 });
             }
+            let skill_off = matches!(skill_disabled, Ok(true));
+            outcomes.extend(arriving.outcomes(skill, skill_off, held));
         }
     }
 
     outcomes
+}
+
+/// The stored rows that belong in a target's folder while they are in another
+/// one ([`PlannedToolTarget::arrivals`]): the redeploy moves them here, and until
+/// it has, each keeps its meaning where it is (ADR-0007 rule 2). The batch writes
+/// none of them. It answers what it would once they had moved, so that it neither
+/// leaves a harness two copies nor brings back a skill that is off.
+struct Arriving<'a> {
+    rows: Vec<&'a SkillTargetRecord>,
+}
+
+impl<'a> Arriving<'a> {
+    fn read(stored: &'a [SkillTargetRecord], target: &PlannedToolTarget) -> Self {
+        Self {
+            rows: stored
+                .iter()
+                .filter(|row| row_folder(ScopeKind::Global, &row.tool) != target.folder_key)
+                .filter(|row| target.takes_over(&row.tool) && acts_on(target, &row.tool))
+                .collect(),
+        }
+    }
+
+    /// Where `row` records a Deployment that may still be there. Only one proven
+    /// gone has nothing to wait for ([`is_present`]): a place that cannot be read
+    /// may hold it, and would show beside a copy written meanwhile.
+    fn place(row: &SkillTargetRecord) -> Option<PathBuf> {
+        is_live(row)
+            .then(|| PathBuf::from(&row.target_path))
+            .filter(|recorded| is_present(recorded))
+    }
+
+    /// The first Deployment that waits to be moved here.
+    fn deployed(&self) -> Option<PathBuf> {
+        self.rows.iter().find_map(|row| Self::place(row))
+    }
+
+    /// Every one of them is switched off, so the folder they collapse into is off
+    /// too (spec Q24): one that is not keeps it live.
+    fn all_disabled(&self) -> bool {
+        !self.rows.is_empty() && self.rows.iter().all(|r| r.status == SyncStatus::Disabled)
+    }
+
+    /// Whether they stand for a folder that has no row of its own.
+    fn holds_place(&self) -> bool {
+        self.deployed().is_some() || self.all_disabled()
+    }
+
+    /// What the batch says of them, each under its own key and folder: a
+    /// Deployment waits for the redeploy, or is off with its whole skill; rows
+    /// that `held` the folder by being switched off say that. Nothing is said of a
+    /// row that changes nothing here: a Disable another row outweighs, a row with
+    /// nothing deployed.
+    fn outcomes(
+        &self,
+        skill: &BatchSkill,
+        skill_disabled: bool,
+        held: bool,
+    ) -> Vec<BatchTargetOutcome> {
+        let off = held && self.all_disabled();
+        self.rows
+            .iter()
+            .filter_map(|row| {
+                let tool_key = row.tool.clone();
+                let waits = Self::place(row);
+                let error = if off || (skill_disabled && waits.is_some()) {
+                    GlobalSyncError::TargetDisabled { tool_key }
+                } else {
+                    GlobalSyncError::RedeployPending {
+                        tool_key,
+                        path: waits?,
+                    }
+                };
+                Some(BatchTargetOutcome {
+                    skill_id: skill.skill_id.clone(),
+                    skill_name: skill.skill_name.clone(),
+                    tool_key: row.tool.clone(),
+                    folder_key: row_folder(ScopeKind::Global, &row.tool),
+                    status: BatchTargetStatus::Skipped {
+                        error: CommandError::from(error),
+                    },
+                })
+            })
+            .collect()
+    }
+}
+
+/// Whether `row` claims a Deployment that is on.
+fn is_live(row: &SkillTargetRecord) -> bool {
+    row.owns_artifact() && row.status != SyncStatus::Disabled
+}
+
+/// Whether `row` is the folder's row-to-be: neither stored, nor one Enable took
+/// out of the store to record again.
+fn is_new(stored: &[SkillTargetRecord], row: &BatchRow) -> bool {
+    row.id.is_none() && stored.iter().all(|stored| stored.tool != row.key)
+}
+
+/// Whether the stored row keyed `row.key` has its Deployment at the skill's place
+/// in the folder now: writing it there again makes no second copy. A place that
+/// cannot be read proves none.
+fn deployed_here(
+    stored: &[SkillTargetRecord],
+    target: &PlannedToolTarget,
+    skill: &BatchSkill,
+    row: &BatchRow,
+) -> bool {
+    let destination = destination(target, skill);
+    stored
+        .iter()
+        .filter(|stored| stored.tool == row.key && Path::new(&stored.target_path) == destination)
+        .any(|stored| is_live(stored) && destination.symlink_metadata().is_ok())
 }
 
 /// Where the stored row keyed `row.key` owns an artifact still on disk, when
@@ -922,8 +1077,8 @@ fn destination(target: &PlannedToolTarget, skill: &BatchSkill) -> PathBuf {
 /// The operator's answer (D12) that applies to `row`: an override naming the
 /// row's own key — the key the ask's report row carried — so an answer reaches
 /// exactly the row, and the path, it was asked about. An override naming
-/// another key of the same folder (a harness rather than the folder key)
-/// applies only where that cannot be ambiguous: the folder has a single row
+/// another key of the same folder (a harness it serves rather than the folder
+/// key) applies only where that cannot be ambiguous: the folder has a single row
 /// and no override names it exactly.
 fn answer_for<'p>(
     policy: &'p BatchPolicy,
@@ -944,7 +1099,10 @@ fn answer_for<'p>(
     if rows.len() != 1 {
         return None;
     }
-    for_skill().find(|o| row_folder(ScopeKind::Global, &o.tool_key) == target.folder_key)
+    for_skill().find(|o| {
+        row_folder(ScopeKind::Global, &o.tool_key) == target.folder_key
+            || target.takes_over(&o.tool_key)
+    })
 }
 
 /// The mode a sync of `target`'s folder tries first — what a row that never
@@ -1016,10 +1174,12 @@ fn record_kept(
     }
 }
 
-/// Sync N skills to M tools in one call: environment probing under `roots`
-/// ([`plan_batch_tool_targets`]) composed with the deterministic engine
-/// ([`sync_skills_to_planned_tools`]). Planning failures surface as `Failed`
-/// outcomes per skill; the function itself never errors.
+/// Sync N skills to M tools in one call: the layout under `roots`
+/// (`settings::global_placement`) and each key's folder in it
+/// ([`plan_batch_tool_targets`]), composed with the deterministic engine
+/// ([`sync_skills_to_planned_tools`]). Planning failures, a layout that could not
+/// be read included, surface as `Failed` outcomes per skill; the function itself
+/// never errors.
 ///
 /// Mutation entry point: serialised against every other Sync-target mutation.
 #[allow(clippy::too_many_arguments)]
@@ -1034,8 +1194,18 @@ pub fn sync_skills_to_tools(
     on_progress: impl FnMut(BatchProgress),
 ) -> Vec<BatchTargetOutcome> {
     mutation_guard::serialized(|| {
+        let layout = match settings::global_placement(store, roots) {
+            Ok(layout) => layout,
+            Err(error) => {
+                let error = CommandError::from_anyhow(error);
+                return tool_keys
+                    .iter()
+                    .flat_map(|key| planning_failures(skills, key, &error))
+                    .collect();
+            }
+        };
         sync_skills_to_tools_unlocked(
-            roots,
+            &layout,
             store,
             central_dir,
             skills,
@@ -1047,9 +1217,11 @@ pub fn sync_skills_to_tools(
     })
 }
 
+/// [`sync_skills_to_tools`] over a layout the caller read, for a composite
+/// already holding the guard. Unlocked internal seam.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_skills_to_tools_unlocked(
-    roots: &HostRoots,
+    layout: &Placement,
     store: &SkillStore,
     central_dir: &Path,
     skills: &[BatchSkill],
@@ -1058,12 +1230,11 @@ pub(crate) fn sync_skills_to_tools_unlocked(
     now: i64,
     on_progress: impl FnMut(BatchProgress),
 ) -> Vec<BatchTargetOutcome> {
-    plan_and_run(
-        roots,
+    run_plans(
+        plan_batch_tool_targets(layout, tool_keys),
         store,
         central_dir,
         skills,
-        tool_keys,
         RowSelection::Stored,
         policy,
         now,
@@ -1071,15 +1242,42 @@ pub(crate) fn sync_skills_to_tools_unlocked(
     )
 }
 
+/// The batch over the one folder keyed `folder_key` **itself**, whichever folder
+/// serves its harnesses now: Enable of a pair whose row is there but not
+/// disabled. Unlocked internal seam.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_skills_to_folder_unlocked(
+    layout: &Placement,
+    store: &SkillStore,
+    central_dir: &Path,
+    skills: &[BatchSkill],
+    folder_key: &str,
+    policy: &BatchPolicy,
+    now: i64,
+) -> Vec<BatchTargetOutcome> {
+    run_plans(
+        plan_folder_targets(layout, &[folder_key.to_string()]),
+        store,
+        central_dir,
+        skills,
+        RowSelection::Stored,
+        policy,
+        now,
+        |_| {},
+    )
+}
+
 /// Enable's global first sync (`core::skill_disable`): the batch over the
-/// folders of `plan`'s rows, acting on exactly those rows — each recorded
-/// under its own key at the skill's place in its folder, a legacy one only
-/// where its own harness is installed, as before rows were per folder
-/// ([`FirstSyncGrain`] says what the Enable's grain adds). No other stored
-/// row of those folders is synced or settled. Unlocked internal seam.
+/// folders `plan`'s rows are in (`placement::row_folder`, never the ones serving
+/// their harnesses: an unmoved row is brought back where it is), acting on
+/// exactly those rows — each recorded under its own key at the skill's place in
+/// its folder, a legacy one only where its own harness is installed, as before
+/// rows were per folder ([`FirstSyncGrain`] says what the Enable's grain adds).
+/// No other stored row of those folders is synced or settled. Unlocked internal
+/// seam.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn first_sync_rows_unlocked(
-    roots: &HostRoots,
+    layout: &Placement,
     store: &SkillStore,
     central_dir: &Path,
     skills: &[BatchSkill],
@@ -1095,12 +1293,11 @@ pub(crate) fn first_sync_rows_unlocked(
             folders.push(folder);
         }
     }
-    plan_and_run(
-        roots,
+    run_plans(
+        plan_folder_targets(layout, &folders),
         store,
         central_dir,
         skills,
-        &folders,
         RowSelection::FirstSync(plan, grain),
         policy,
         now,
@@ -1108,13 +1305,13 @@ pub(crate) fn first_sync_rows_unlocked(
     )
 }
 
+/// Run the batch over `plans`, each planning failure reported per skill.
 #[allow(clippy::too_many_arguments)]
-fn plan_and_run(
-    roots: &HostRoots,
+fn run_plans(
+    plans: Vec<Result<PlannedToolTarget, (String, GlobalSyncError)>>,
     store: &SkillStore,
     central_dir: &Path,
     skills: &[BatchSkill],
-    tool_keys: &[String],
     selection: RowSelection<'_>,
     policy: &BatchPolicy,
     now: i64,
@@ -1122,23 +1319,12 @@ fn plan_and_run(
 ) -> Vec<BatchTargetOutcome> {
     let mut targets: Vec<PlannedToolTarget> = Vec::new();
     let mut outcomes: Vec<BatchTargetOutcome> = Vec::new();
-    for plan in plan_batch_tool_targets(roots, tool_keys) {
+    for plan in plans {
         match plan {
             Ok(target) => targets.push(target),
             Err((tool_key, error)) => {
-                // One planning failure per skill, mirroring attempted shape.
                 let error = CommandError::from(error);
-                for skill in skills {
-                    outcomes.push(BatchTargetOutcome {
-                        skill_id: skill.skill_id.clone(),
-                        skill_name: skill.skill_name.clone(),
-                        folder_key: row_folder(ScopeKind::Global, &tool_key),
-                        tool_key: tool_key.clone(),
-                        status: BatchTargetStatus::Failed {
-                            error: error.clone(),
-                        },
-                    });
-                }
+                outcomes.extend(planning_failures(skills, &tool_key, &error));
             }
         }
     }
@@ -1153,6 +1339,24 @@ fn plan_and_run(
         on_progress,
     ));
     outcomes
+}
+
+/// One failed row per skill for a key that could not be planned, mirroring the
+/// attempted shape.
+fn planning_failures<'a>(
+    skills: &'a [BatchSkill],
+    tool_key: &'a str,
+    error: &'a CommandError,
+) -> impl Iterator<Item = BatchTargetOutcome> + 'a {
+    skills.iter().map(move |skill| BatchTargetOutcome {
+        skill_id: skill.skill_id.clone(),
+        skill_name: skill.skill_name.clone(),
+        folder_key: row_folder(ScopeKind::Global, tool_key),
+        tool_key: tool_key.to_string(),
+        status: BatchTargetStatus::Failed {
+            error: error.clone(),
+        },
+    })
 }
 
 #[cfg(test)]

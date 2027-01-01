@@ -46,12 +46,13 @@ use super::ownership::{self, Deployed, Occupancy};
 use super::placement::{self, row_folder, ScopeKind};
 use super::project_sync::{deploy_adapter, resolve_assignment_artifact, AssignmentSyncContext};
 use super::removal_fence::ProtectedLibrary;
+use super::settings;
 use super::skill_store::{
     AssignmentTransition, ProjectSkillAssignmentRecord, SkillRecord, SkillStore, TargetTransition,
 };
 use super::sync_engine::{self, Replace};
 use super::sync_status::{SyncMode, SyncStatus};
-use super::tool_adapters::{installed_set_in, ToolAdapter};
+use super::tool_adapters::ToolAdapter;
 
 /// Which Sync target an outcome is about.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
@@ -233,8 +234,9 @@ fn missing_source(central_path: &Path) -> anyhow::Error {
 ///
 /// The capability a row is deployed with is its folder's
 /// (`placement::capability_entry` — a group's capability stays its own fact).
-/// Whether it is reachable is the row's own rule (`placement::row_reachable`):
-/// a folder row through any installed harness its folder serves, a legacy row
+/// Whether it is reachable is the row's own rule (`Placement::row_reachable`):
+/// a folder row through any installed harness its folder serves or belongs to (so
+/// one the redeploy has yet to move is still updated where it is), a legacy row
 /// through its own harness alone. And one disabled row of the folder keeps every row of it
 /// skipped, as on every Sync-target path: writing the shared artifact for one
 /// row would re-materialise it where the disabled harness reads. That rule
@@ -253,7 +255,7 @@ fn propagate_global_rows(
     if rows.is_empty() {
         return Ok(());
     }
-    let installed = installed_set_in(roots);
+    let layout = settings::global_placement(store, roots)?;
 
     for row in &rows {
         let folder = row_folder(ScopeKind::Global, &row.tool);
@@ -276,12 +278,12 @@ fn propagate_global_rows(
             ));
             continue;
         };
-        // Reachable by the row's own rule (`placement::row_reachable`): a
-        // folder row when any harness its folder serves is installed, a
+        // Reachable by the row's own rule (`Placement::row_reachable`): a
+        // folder row when any harness its folder serves or belongs to is, a
         // legacy row only when its own harness is — as before rows were per
         // folder, so an old row of an uninstalled harness is never written
         // because a sibling of its folder is installed.
-        if !placement::row_reachable(ScopeKind::Global, &row.tool, &installed) {
+        if !layout.row_reachable(&row.tool) {
             report.targets.push(skipped_global(
                 &row.tool,
                 PropagationSkip::ToolNotInstalled {
