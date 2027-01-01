@@ -812,6 +812,15 @@ struct Lineage {
     ids: Vec<Id>,
 }
 
+/// `path` resolved through every alias.
+fn resolve(path: &Path) -> std::io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(failure) = test_seams::resolution_failure(path) {
+        return Err(failure);
+    }
+    path.canonicalize()
+}
+
 impl Lineage {
     /// `path` resolved through every alias, as far as it resolves. A level
     /// that cannot be resolved for any reason (absent, or unreadable) is
@@ -821,7 +830,7 @@ impl Lineage {
         let mut existing = path;
         let mut complete = true;
         loop {
-            if let Ok(resolved) = existing.canonicalize() {
+            if let Ok(resolved) = resolve(existing) {
                 let mut lineage = Self::of_existing(&resolved)?;
                 lineage.complete = complete;
                 return Ok(lineage);
@@ -836,6 +845,29 @@ impl Lineage {
                     })
                 }
             }
+        }
+    }
+
+    /// [`Self::of`] for a decision that an unread level must not pass for an
+    /// absent one: only a level established not to be there gives way to the one
+    /// above it, and any other failure is an error. One resolution decides both
+    /// whether the path exists and where it is.
+    fn observed(path: &Path) -> Result<Self> {
+        let mut existing = path;
+        let mut complete = true;
+        loop {
+            match resolve(existing) {
+                Ok(resolved) => {
+                    let mut lineage = Self::of_existing(&resolved)?;
+                    lineage.complete = complete;
+                    return Ok(lineage);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => complete = false,
+                Err(err) => return Err(err).with_context(|| format!("resolve {existing:?}")),
+            }
+            existing = existing
+                .parent()
+                .with_context(|| format!("nothing above {path:?} exists"))?;
         }
     }
 
@@ -869,6 +901,17 @@ impl Place {
         Lineage::of(path).map(Self)
     }
 
+    /// Place `path` from one observation in which a failed read is never absence
+    /// ([`Lineage::observed`]): an error when where it is cannot be told.
+    pub(crate) fn observed(path: &Path) -> Result<Self> {
+        Lineage::observed(path).map(Self)
+    }
+
+    /// Whether the path was there.
+    pub(crate) fn exists(&self) -> bool {
+        self.0.complete
+    }
+
     /// Whether this is `other` or lies inside it (for a path that does not
     /// exist: would lie inside it). `other` must exist.
     pub(crate) fn within(&self, other: &Place) -> bool {
@@ -884,6 +927,70 @@ impl Place {
     pub(crate) fn overlaps(&self, other: &Place) -> bool {
         self.within(other) || other.within(self)
     }
+}
+
+/// Whether resolving `path` passes through the entry `through`: every hop is
+/// read — each folder on the way, each link met there or at the leaf, and
+/// everything each link's target passes in turn — not only where it ends up
+/// ([`Place`]). Removing such an entry takes `path` with it, though it may
+/// resolve to a place that stays. A path that stops resolving (a dangling
+/// link) depends on nothing beyond where it stops; a hop that cannot be read is
+/// an `Err`, never "no".
+pub(crate) fn resolves_through(path: &Path, through: EntryId) -> std::io::Result<bool> {
+    /// More links than any system follows: a loop.
+    const MAX_LINKS: usize = 64;
+    let mut ahead: Vec<std::ffi::OsString> = Vec::new();
+    let mut at = PathBuf::new();
+    let mut links = 0;
+    // Queue `path`'s components, restarting from its root when it has one.
+    let enter = |path: &Path, at: &mut PathBuf, ahead: &mut Vec<std::ffi::OsString>| {
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Prefix(_) => *at = PathBuf::from(component.as_os_str()),
+                // Pushing a root replaces everything before it (but a prefix).
+                Component::RootDir => at.push(component.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir | Component::Normal(_) => {
+                    names.push(component.as_os_str().to_os_string())
+                }
+            }
+        }
+        ahead.extend(names.into_iter().rev());
+    };
+    enter(path, &mut at, &mut ahead);
+    while let Some(name) = ahead.pop() {
+        if name == ".." {
+            at.pop();
+            continue;
+        }
+        let entry = at.join(&name);
+        let Some(id) = EntryId::of(&entry)? else {
+            return Ok(false);
+        };
+        if id == through {
+            return Ok(true);
+        }
+        match std::fs::read_link(&entry) {
+            Ok(target) => {
+                links += 1;
+                if links > MAX_LINKS {
+                    return Err(std::io::Error::other(format!(
+                        "too many links at {entry:?}"
+                    )));
+                }
+                enter(&target, &mut at, &mut ahead);
+            }
+            // Not a link (`InvalidInput` / Windows' not-a-reparse-point).
+            Err(_) if !is_link(&entry)? => at = entry,
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(false)
+}
+
+fn is_link(path: &Path) -> std::io::Result<bool> {
+    Ok(std::fs::symlink_metadata(path)?.file_type().is_symlink())
 }
 
 /// An entry's physical identity as it can be recorded and compared later —
@@ -977,6 +1084,35 @@ pub(crate) mod test_seams {
 
     thread_local! {
         static PRETENDED: RefCell<Vec<(PathBuf, Id)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    thread_local! {
+        static UNRESOLVABLE: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// Undoes one [`fail_resolution`] when dropped.
+    // Its one test needs links, made unprivileged on Unix alone.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) struct ResolutionGuard(PathBuf);
+
+    impl Drop for ResolutionGuard {
+        fn drop(&mut self) {
+            UNRESOLVABLE.with(|cell| cell.borrow_mut().retain(|path| path != &self.0));
+        }
+    }
+
+    /// Resolving `path`, spelled so, fails here as a transient I/O error does:
+    /// not "nothing is there". Whoever asked the OS itself before is not touched.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn fail_resolution(path: &Path) -> ResolutionGuard {
+        UNRESOLVABLE.with(|cell| cell.borrow_mut().push(path.to_path_buf()));
+        ResolutionGuard(path.to_path_buf())
+    }
+
+    pub(super) fn resolution_failure(path: &Path) -> Option<std::io::Error> {
+        UNRESOLVABLE
+            .with(|cell| cell.borrow().iter().any(|failing| failing == path))
+            .then(|| std::io::Error::other("pretended: the path could not be resolved"))
     }
 
     /// Undoes one pretended mount when dropped.

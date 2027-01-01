@@ -21,6 +21,7 @@ const COMMAND_ERROR_CODE_MAP = {
   TOOL_NOT_INSTALLED: true,
   TARGET_DISABLED: true,
   REDEPLOY_PENDING: true,
+  REDEPLOY_PREVIEW_CHANGED: true,
   TARGET_EXISTS: true,
   TOOL_NOT_WRITABLE: true,
   SKILL_INVALID: true,
@@ -110,6 +111,10 @@ const DESTINATION_REFUSAL_KEYS: Record<DestinationRefusal, string> = {
   outsideSkillsFolder: "errors.destinationRefused.outsideSkillsFolder",
   overlapsDeployment: "errors.destinationRefused.overlapsDeployment",
   cannotReplaceSafely: "errors.destinationRefused.cannotReplaceSafely",
+  localSource: "errors.destinationRefused.localSource",
+  usedByDeployment: "errors.destinationRefused.usedByDeployment",
+  useUnknown: "errors.destinationRefused.useUnknown",
+  projectDeployment: "errors.destinationRefused.projectDeployment",
 };
 
 // Exhaustive over the generated reason union: a new refusal fails the build
@@ -156,6 +161,9 @@ export function describeCommandError(
       // A skip reason, not a failure: the Deployment waits for Move
       // Deployments, which moves it without orphaning its old folder.
       return t("errors.redeployPending", { tool: toolLabel(t, e.tool), path: e.path });
+    case "REDEPLOY_PREVIEW_CHANGED":
+      // Refused whole: what there is now is offered again.
+      return t("errors.redeployPreviewChanged");
     case "TARGET_EXISTS":
       return t("errors.targetExists");
     case "TOOL_NOT_WRITABLE":
@@ -222,6 +230,10 @@ export function describeCommandError(
       // Library, outside the folder Skills Hub manages for the row, or into
       // (or around) another Deployment — or (the redeploy) the folder at the
       // new place could not be replaced without a moment the skill is missing.
+      // A source recorded by a path that is not absolute has its own remedy,
+      // and its own skill, which need not be the one that was moving.
+      if (e.relativeSourceOf)
+        return t("errors.destinationRefused.relativeSource", { path: e.path, resolved: e.resolved, name: e.relativeSourceOf });
       return t(DESTINATION_REFUSAL_KEYS[e.reason], { path: e.path, resolved: e.resolved });
     case "REMOVAL_PERMISSION_DENIED":
       // The OS refused for lack of permission: say what to check and that a

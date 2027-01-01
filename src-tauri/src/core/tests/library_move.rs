@@ -109,6 +109,7 @@ impl Fixture {
         assign_skill_to_project_tools(
             &self.store,
             &self.paths.central_dir,
+            &Default::default(),
             project_id,
             skill_id,
             NOW,
@@ -279,9 +280,13 @@ fn refuses_a_destination_inside_a_project_skills_dir() {
     let id = f.install("alpha");
     let before = f.central(&id);
     let project = f.project("p1", "claude_code");
-    let (reason, _) = f.refusal(&project.join(".claude/skills/library"));
-    assert_eq!(reason, LibraryDestinationRefusal::InsideProjectDir);
-    assert_untouched(&f, &id, &before);
+    // The dir deployed to now, and those an unmoved Deployment may still be in:
+    // Kilo's before its correction, a retired harness's.
+    for dir in [".claude/skills", ".kilocode/skills", ".moltbot/skills"] {
+        let (reason, _) = f.refusal(&project.join(dir).join("library"));
+        assert_eq!(reason, LibraryDestinationRefusal::InsideProjectDir, "{dir}");
+        assert_untouched(&f, &id, &before);
+    }
 }
 
 #[test]
@@ -814,9 +819,9 @@ fn a_relink_never_replaces_a_link_recorded_outside_the_managed_folders() {
     assert_eq!(row.status, SyncStatus::Error);
 }
 
-/// Round 20 t18 review round 2, Astra 11: a project row's path is derived
-/// from its stored name, and the relink never follows a name out of the
-/// project skills dir. An assignment named `../../Documents/alpha` whose link
+/// Round 20 t18 review round 2, Astra 11: a project row with no recorded
+/// place (what V13 leaves such a row) is derived from its stored name, and the
+/// relink never follows a name out of the project skills dir. An assignment named `../../Documents/alpha` whose link
 /// there still reaches the old copy is refused before anything at that path is
 /// read or written (`INVALID_PATH` `not_a_folder_name`): the link and the old
 /// copy it reaches are kept, and the row is kept `error`.
@@ -834,7 +839,8 @@ fn a_relink_never_follows_a_project_name_out_of_the_project_skills_dir() {
     fs::rename(&deployed, &stray).unwrap();
     let conn = rusqlite::Connection::open(f.store.db_path()).unwrap();
     conn.execute(
-        "UPDATE project_skill_assignments SET skill_name = '../../Documents/alpha'",
+        "UPDATE project_skill_assignments
+         SET skill_name = '../../Documents/alpha', target_path = NULL",
         [],
     )
     .unwrap();

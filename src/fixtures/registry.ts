@@ -59,6 +59,13 @@ export const READER_REGISTRY: readonly FixtureReader[] = [
   { key: "corust_agent", label: "Corust Agent", detected: false },
 ];
 
+/**
+ * Retired keys and the harness each became (Rust `tool_adapters::current_key`):
+ * no catalog lists one, and a row still stored under it is that harness's until
+ * the redeploy rewrites it.
+ */
+export const RETIRED_KEYS: Readonly<Record<string, string>> = { clawdbot: "openclaw", moltbot: "openclaw" };
+
 /** Registry key of the one virtual group entry (project scope). */
 export const VIRTUAL_GROUP_KEY = "agents_skills";
 
@@ -68,7 +75,7 @@ export const TOOL_REGISTRY: readonly FixtureTool[] = [
   { key: "claude_code", label: "Claude Code", globalDir: ".claude/skills", projectDir: ".claude/skills", grouped: false },
   { key: "codex", label: "Codex", globalDir: ".codex/skills", projectDir: ".agents/skills", grouped: true },
   { key: "opencode", label: "OpenCode", globalDir: ".config/opencode/skills", projectDir: ".agents/skills", grouped: true },
-  { key: "antigravity", label: "Antigravity", globalDir: ".gemini/antigravity/global_skills", projectDir: ".agents/skills", grouped: true },
+  { key: "antigravity", label: "Antigravity", globalDir: ".gemini/config/skills", projectDir: ".agents/skills", grouped: true },
   { key: "amp", label: "Amp", globalDir: ".config/agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "kimi_cli", label: "Kimi Code CLI", globalDir: ".config/agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "augment", label: "Augment", globalDir: ".augment/skills", projectDir: ".augment/skills", grouped: false },
@@ -85,28 +92,26 @@ export const TOOL_REGISTRY: readonly FixtureTool[] = [
   { key: "kode", label: "Kode", globalDir: ".kode/skills", projectDir: ".kode/skills", grouped: false },
   { key: "mcpjam", label: "MCPJam", globalDir: ".mcpjam/skills", projectDir: ".mcpjam/skills", grouped: false },
   { key: "mistral_vibe", label: "Mistral Vibe", globalDir: ".vibe/skills", projectDir: ".vibe/skills", grouped: false },
-  { key: "mux", label: "Xum", globalDir: ".mux/skills", projectDir: ".mux/skills", grouped: false },
+  { key: "mux", label: "Xum", globalDir: ".xum/skills", projectDir: ".xum/skills", grouped: false },
   { key: "openclaude", label: "OpenClaude IDE", globalDir: ".openclaude/skills", projectDir: ".openclaude/skills", grouped: false },
-  { key: "openhands", label: "OpenHands", globalDir: ".openhands/skills", projectDir: ".openhands/skills", grouped: false },
+  { key: "openhands", label: "OpenHands", globalDir: ".openhands/skills", projectDir: ".agents/skills", grouped: true },
   { key: "pi", label: "Pi", globalDir: ".pi/agent/skills", projectDir: ".pi/skills", grouped: false },
   { key: "qoder", label: "Qoder", globalDir: ".qoder/skills", projectDir: ".qoder/skills", grouped: false },
   { key: "qoderwork", label: "QoderWork", globalDir: ".qoderwork/skills", projectDir: ".qoderwork/skills", grouped: false },
   { key: "qwen_code", label: "Qwen Code", globalDir: ".qwen/skills", projectDir: ".qwen/skills", grouped: false },
   { key: "trae", label: "Trae", globalDir: ".trae/skills", projectDir: ".trae/skills", grouped: false },
   { key: "trae_cn", label: "Trae CN", globalDir: ".trae-cn/skills", projectDir: ".trae/skills", grouped: false },
-  { key: "zencoder", label: "Zencoder / Zenflow", globalDir: ".zencoder/skills", projectDir: ".zencoder/skills", grouped: false },
+  { key: "zencoder", label: "Zencoder / Zenflow", globalDir: ".zencoder/skills", projectDir: ".agents/skills", grouped: true },
   { key: "neovate", label: "Neovate", globalDir: ".neovate/skills", projectDir: ".neovate/skills", grouped: false },
   { key: "pochi", label: "Pochi", globalDir: ".pochi/skills", projectDir: ".pochi/skills", grouped: false },
   { key: "adal", label: "AdaL", globalDir: ".adal/skills", projectDir: ".adal/skills", grouped: false },
-  { key: "kilo_code", label: "Kilo Code", globalDir: ".kilocode/skills", projectDir: ".kilocode/skills", grouped: false },
+  { key: "kilo_code", label: "Kilo Code", globalDir: ".kilo/skills", projectDir: ".kilo/skills", grouped: false },
   { key: "roo_code", label: "Roo Code", globalDir: ".roo/skills", projectDir: ".roo/skills", grouped: false },
-  { key: "goose", label: "Goose", globalDir: ".config/goose/skills", projectDir: ".goose/skills", grouped: false },
+  { key: "goose", label: "Goose", globalDir: ".config/goose/skills", projectDir: ".agents/skills", grouped: true },
   { key: "gemini_cli", label: "Gemini CLI", globalDir: ".gemini/skills", projectDir: ".agents/skills", grouped: true },
   { key: "github_copilot", label: "GitHub Copilot", globalDir: ".copilot/skills", projectDir: ".agents/skills", grouped: true },
-  { key: "clawdbot", label: "Clawdbot", globalDir: ".clawdbot/skills", projectDir: ".clawdbot/skills", grouped: false },
   { key: "droid", label: "Droid", globalDir: ".factory/skills", projectDir: ".factory/skills", grouped: false },
-  { key: "windsurf", label: "Devin (Windsurf)", globalDir: ".codeium/windsurf/skills", projectDir: ".windsurf/skills", grouped: false },
-  { key: "moltbot", label: "MoltBot", globalDir: ".moltbot/skills", projectDir: ".moltbot/skills", grouped: false },
+  { key: "windsurf", label: "Devin (Windsurf)", globalDir: ".config/devin/skills", projectDir: ".devin/skills", grouped: false },
   { key: "hermes-agent", label: "Hermes Agent", globalDir: ".hermes/skills", projectDir: ".hermes/skills", grouped: false },
   // round 20 ticket 05 rows
   { key: "deepseek_harness", label: "DeepSeek Harness", globalDir: ".dsh/skills", projectDir: ".dsh/skills", grouped: false },

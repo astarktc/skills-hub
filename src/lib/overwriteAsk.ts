@@ -29,8 +29,11 @@ import type {
 export type OverwriteScope =
   | { kind: "global" }
   | { kind: "project"; projectId: string }
-  /** A redeploy's row, answered through the next redeploy run. */
-  | { kind: "redeploy" };
+  /**
+   * A redeploy's row, answered through the next redeploy run: a move of the
+   * project's (`null`: a global one).
+   */
+  | { kind: "redeploy"; projectId: string | null };
 
 /** One occupied sync target the operator decides about. */
 export type OverwriteRow = {
@@ -72,8 +75,13 @@ export type OverwriteRow = {
    * moved row.
    */
   ahead?: boolean;
-  /** The token issued for an edited copy's question, which its answer must name back. */
+  /**
+   * The token issued for this question (redeploy only), which an answer that
+   * replaces or removes must name back: it stands for what the ask showed.
+   */
   identity?: string;
+  /** The project a redeploy's row is in, by name (absent: a global one). */
+  projectLabel?: string;
   /** The harnesses in which a left edited copy stays visible (labels). */
   readers?: string[];
   /** Of `readers`, those that also read the new place: shown twice (labels, Sol 102). */
@@ -90,7 +98,7 @@ export const overwriteRowKey = (row: OverwriteRow): string =>
     : row.scope.kind === "redeploy"
       ? row.question === "editedCopy"
         ? `redeploy\neditedCopy\n${row.entryId ?? ""}`
-        : `redeploy\noccupied\n${row.skillId}\n${row.toolKey}\n${row.path}`
+        : `redeploy\noccupied\n${row.scope.projectId ?? ""}\n${row.skillId}\n${row.toolKey}\n${row.path}`
       : `global\n${row.skillId}\n${row.toolKey}`;
 
 type Labels = Readonly<Record<string, string>>;
@@ -441,10 +449,12 @@ export function mergeRefreshRetry(
  * The askable rows of a redeploy report: every move a different folder
  * stands in the way of (`TARGET_EXISTS`, keyed by the move's folder) and
  * every edited old copy awaiting its answer (keyed by its row's key) — one
- * ask, answered per row.
+ * ask, answered per row. A project's row names its project.
  */
-export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): OverwriteRow[] {
+export function redeployAskRows(report: RedeployReport, toolLabelById: Labels, projectLabelById: Labels = {}): OverwriteRow[] {
   const label = (key: string) => toolLabelById[key] ?? key;
+  const inProject = (projectId: string | null) =>
+    projectId === null ? {} : { projectLabel: projectLabelById[projectId] ?? projectId };
   const rows: OverwriteRow[] = [];
   for (const move of report.moves) {
     if (move.status.status !== "failed") continue;
@@ -456,9 +466,11 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
       toolKey: move.folder_key,
       toolLabel: label(move.folder_key),
       ...facts(error, toolLabelById),
-      scope: { kind: "redeploy" },
+      scope: { kind: "redeploy", projectId: move.project_id },
       question: "occupied",
       rowIds: move.rows.map((row) => row.id),
+      ...(move.identity === null ? {} : { identity: move.identity }),
+      ...inProject(move.project_id),
     });
   }
   for (const copy of report.edited_copies) {
@@ -472,11 +484,12 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
       sameContent: false,
       owner: null,
       ownerToolLabel: null,
-      scope: { kind: "redeploy" },
+      scope: { kind: "redeploy", projectId: copy.project_id },
       question: "editedCopy",
       entryId: copy.entry_id,
       ...(copy.ahead ? { ahead: true } : {}),
       ...(copy.identity === null ? {} : { identity: copy.identity }),
+      ...inProject(copy.project_id),
       readers: copy.readers.map(label),
       duplicateReaders: copy.duplicate_readers.map(label),
     });
@@ -486,8 +499,8 @@ export function redeployAskRows(report: RedeployReport, toolLabelById: Labels): 
 
 /**
  * The answers for the asked redeploy rows, each naming exactly the question
- * it answers — the move's rows, or the edited copy's journal entry (asked
- * ahead: its moved row) and the token issued for it — and the path it showed;
+ * it answers — the move's scope and rows, or the edited copy's journal entry (asked
+ * ahead: its moved row) — with the token issued for it and the path it showed;
  * the backend refuses one whose question changed since.
  */
 export function redeployAnswers(
@@ -501,6 +514,7 @@ export function redeployAnswers(
       ? [
           {
             question: "edited_copy",
+            project_id: row.scope.kind === "redeploy" ? row.scope.projectId : null,
             entry_id: row.entryId ?? "",
             path: row.path,
             identity: row.identity ?? null,
@@ -510,17 +524,20 @@ export function redeployAnswers(
       : [
           {
             question: "occupied",
+            project_id: row.scope.projectId,
             skill_id: row.skillId,
             folder_key: row.toolKey,
             row_ids: [...(row.rowIds ?? [])],
             path: row.path,
+            identity: row.identity ?? null,
             decision: choice,
           },
         ];
   });
 }
 
-const moveKey = (move: Pick<RedeployMove, "skill_id" | "folder_key">) => `${move.skill_id}\n${move.folder_key}`;
+const moveKey = (move: Pick<RedeployMove, "project_id" | "skill_id" | "folder_key">) =>
+  `${move.project_id ?? ""}\n${move.skill_id}\n${move.folder_key}`;
 
 /**
  * One operator action's redeploy report, after the answered retry: each
@@ -529,7 +546,9 @@ const moveKey = (move: Pick<RedeployMove, "skill_id" | "folder_key">) => `${move
  * deleted (`left_old` when it was left); a journal entry the first run left
  * unfinished reads as the retry settled it; everything else the retry found
  * (its journal, left-behind copies, lost disables, copies still awaiting,
- * answers it refused as stale) joins the report.
+ * answers it refused as stale, harness entries it re-keyed) joins the report. A
+ * project both runs skipped is reported once, and one the first run skipped is not
+ * reported skipped when the retry settled something in it: its folder was back.
  */
 export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport): RedeployReport {
   const retried = new Map(retry.moves.map((move) => [moveKey(move), move]));
@@ -559,6 +578,18 @@ export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport)
       .filter((move) => move.status.status !== "failed" && move.status.status !== "kept")
       .flatMap((move) => move.rows.map((row) => row.from)),
   );
+  const settledIn = new Set(
+    [
+      ...retry.moves.filter(
+        ({ status }) =>
+          status.status !== "failed" &&
+          status.status !== "kept" &&
+          !(status.status === "skipped" && status.reason === "disable_unfinished"),
+      ),
+      ...retry.journal.filter(({ status }) => status !== "awaiting_answer" && status !== "unfinished"),
+      ...retry.rekeyed,
+    ].map((item) => item.project_id),
+  );
   return {
     moves: [...moves, ...retry.moves.filter((move) => !firstKeys.has(moveKey(move)))],
     journal: [
@@ -572,6 +603,15 @@ export function mergeRedeployRetry(first: RedeployReport, retry: RedeployReport)
     edited_copies: retry.edited_copies,
     lost_disables: [...first.lost_disables, ...retry.lost_disables],
     refused_answers: [...first.refused_answers, ...retry.refused_answers],
+    skipped_projects: [
+      ...first.skipped_projects.filter((skip) => !settledIn.has(skip.project_id)),
+      ...retry.skipped_projects.filter(
+        (skip) =>
+          settledIn.has(skip.project_id) ||
+          !first.skipped_projects.some((earlier) => earlier.project_id === skip.project_id),
+      ),
+    ],
+    rekeyed: [...first.rekeyed, ...retry.rekeyed],
   };
 }
 
@@ -606,6 +646,10 @@ export type AskRowCopy = {
   voided: string | null;
 };
 
+/** Where a row's answer goes: its harness, and its project when it is a project's. */
+export const askRowWhere = (row: OverwriteRow, t: Translate): string =>
+  row.projectLabel === undefined ? row.toolLabel : t("overwriteAsk.inProject", { tool: row.toolLabel, project: row.projectLabel });
+
 const readerList = (readers: readonly string[], t: Translate) => readers.join(t("common.listSeparator"));
 
 /**
@@ -615,7 +659,7 @@ const readerList = (readers: readonly string[], t: Translate) => readers.join(t(
  * that is merely still visible (Sol 102).
  */
 export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: boolean } = {}): AskRowCopy {
-  const names = { name: row.skillName, tool: row.toolLabel };
+  const names = { name: row.skillName, tool: askRowWhere(row, t) };
   if (row.question === "editedCopy") {
     const duplicates = row.duplicateReaders ?? [];
     const visible = (row.readers ?? []).filter((reader) => !duplicates.includes(reader));
@@ -629,7 +673,11 @@ export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: b
       overwriteLabel: t("overwriteAsk.delete"),
       keep: t(row.ahead ? "overwriteAsk.consequence.leaveAhead" : "overwriteAsk.consequence.leave", {
         ...names,
-        where: leaveParts.length > 0 ? leaveParts.join("; ") : t("overwriteAsk.leaveNowhere"),
+        where:
+          leaveParts.length > 0
+            ? leaveParts.join("; ")
+            : // A project's old folder has no known readers, which is not "nobody" (Goose still reads its own).
+              t(row.scope.kind === "redeploy" && row.scope.projectId !== null ? "overwriteAsk.leaveUnknown" : "overwriteAsk.leaveNowhere"),
       }),
       overwrite: t(row.ahead ? "overwriteAsk.consequence.deleteAhead" : "overwriteAsk.consequence.delete", names),
       voided: row.ahead && opts.moveKept ? t("overwriteAsk.consequence.aheadKept", names) : null,
@@ -643,12 +691,14 @@ export function askRowCopy(row: OverwriteRow, t: Translate, opts: { moveKept?: b
           ownerTool: row.ownerToolLabel ?? owner.tool,
         })
       : t("overwriteAsk.owner.foreign");
+  // A redeploy never asks about another Deployment's folder: it refuses.
   const overwrite =
-    owner?.kind === "deployment"
-      ? t(
-          row.scope.kind === "redeploy" ? "overwriteAsk.consequence.moveOverOurs" : "overwriteAsk.consequence.replaceOurs",
-          { ...names, owner: owner.skillName, ownerTool: row.ownerToolLabel ?? owner.tool },
-        )
+    owner?.kind === "deployment" && row.scope.kind !== "redeploy"
+      ? t("overwriteAsk.consequence.replaceOurs", {
+          ...names,
+          owner: owner.skillName,
+          ownerTool: row.ownerToolLabel ?? owner.tool,
+        })
       : t(row.scope.kind === "redeploy" ? "overwriteAsk.consequence.moveOver" : "overwriteAsk.consequence.replace", names);
   const keep = t(
     row.scope.kind === "redeploy"
@@ -722,7 +772,7 @@ export function askRowLabels(rows: readonly OverwriteRow[], t: Translate): strin
   const base = rows.map((row) =>
     t(row.question === "editedCopy" ? "overwriteAsk.rowLabelEdited" : "overwriteAsk.rowLabel", {
       name: row.skillName,
-      tool: row.toolLabel,
+      tool: askRowWhere(row, t),
       path: row.path,
     }),
   );

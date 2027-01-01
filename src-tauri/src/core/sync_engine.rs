@@ -501,6 +501,7 @@ pub(crate) fn admit_destination(
             path: target.to_string_lossy().into_owned(),
             resolved: resolved.to_string_lossy().into_owned(),
             reason,
+            relative_source_of: None
         })
     };
     if library.holds_dir(folder)? {

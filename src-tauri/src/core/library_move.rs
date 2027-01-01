@@ -91,8 +91,7 @@ use super::sync_engine::{
 };
 use super::sync_status::{SyncMode, SyncStatus};
 use super::tool_adapters::{
-    adapter_by_key, default_tool_adapters, former_skills_dirs_in, project_skills_dir_in,
-    skills_dir_in, ToolAdapter,
+    adapter_by_key, default_tool_adapters, former_skills_dirs_in, skills_dir_in, ToolAdapter,
 };
 
 // ---------------------------------------------------------------------------
@@ -899,11 +898,7 @@ fn admit(
     }
 
     for project in store.list_projects()? {
-        let root = Path::new(&project.path);
-        for adapter in default_tool_adapters() {
-            let Some(dir) = project_skills_dir_in(root, adapter) else {
-                continue;
-            };
+        for dir in placement::every_project_dir(Path::new(&project.path)) {
             if physical_dest.starts_with(physical(&dir)) {
                 return Err(refuse(
                     LibraryDestinationRefusal::InsideProjectDir,
@@ -1034,11 +1029,7 @@ fn admit_physically(
         }
     }
     for project in store.list_projects()? {
-        let root = Path::new(&project.path);
-        for adapter in default_tool_adapters() {
-            let Some(dir) = project_skills_dir_in(root, adapter) else {
-                continue;
-            };
+        for dir in placement::every_project_dir(Path::new(&project.path)) {
             if at.within(&Place::of(&dir)?) {
                 return Err(refuse(
                     LibraryDestinationRefusal::InsideProjectDir,
@@ -2137,16 +2128,14 @@ fn deployments_of(store: &SkillStore, skill: &SkillRecord) -> Result<Vec<(PathBu
                 projects.entry(row.project_id.clone()).or_insert(project)
             }
         };
-        let (Some(project), Some(adapter)) = (project, adapter_by_key(&row.tool)) else {
+        let Some(project) = project else {
             continue;
         };
         let root = PathBuf::from(&project.path);
-        // A stored name that is not one folder name is listed at the place it
-        // names, for its report row only: the relink refuses it before
-        // anything there is read (`relink_one`).
-        let path = match resolve_assignment_artifact(&root, adapter, &row, || {
-            Ok(Some(skill.name.clone()))
-        }) {
+        // A row with no recorded place whose name is not one folder name is
+        // listed at the place it names, for its report row only: the relink
+        // refuses it before anything there is read (`relink_one`).
+        let path = match resolve_assignment_artifact(&root, &row, || Ok(Some(skill.name.clone()))) {
             Ok(Some(path)) => path,
             Ok(None) => continue,
             Err(err) => match placement::refused_place(&err) {
@@ -2184,16 +2173,12 @@ fn relink_one(
     now: i64,
 ) -> Result<RelinkStatus> {
     let attempt = (|| -> Result<Option<SyncOutcome>> {
-        // A project row's path is derived from its stored name: a name that is
-        // not one folder name is refused (`INVALID_PATH`) before anything at
-        // the path it names is read or written.
+        // A project row with no recorded place is located by its stored name:
+        // one that is not one folder name is refused (`INVALID_PATH`) before
+        // anything at the path it names is read or written.
         if let Rows::Assignment { project_root, rows } = rows {
-            if let Some(adapter) = adapter_by_key(tool) {
-                for row in rows {
-                    resolve_assignment_artifact(project_root, adapter, row, || {
-                        Ok(Some(m.skill.name.clone()))
-                    })?;
-                }
+            for row in rows {
+                resolve_assignment_artifact(project_root, row, || Ok(Some(m.skill.name.clone())))?;
             }
         }
         match occupant(path, &m.old_place, &Place::of(&m.new)?)? {
@@ -2214,8 +2199,8 @@ fn relink_one(
         // new copy), so its replacement is the relink's own decision — but
         // only physically inside a skills folder the row is managed in: a
         // global row's stored path inside its harness's and folder's
-        // (`placement::managed_global_dirs`), a project row's derived path
-        // inside its project's skills dir for that folder.
+        // (`placement::managed_global_dirs`), a project row's inside its
+        // project's (`placement::managed_project_dirs`).
         let outcome = match rows {
             Rows::Global(_) => {
                 let managed = placement::managed_global_dirs(roots, tool);
@@ -2229,9 +2214,7 @@ fn relink_one(
                 )?
             }
             Rows::Assignment { project_root, .. } => {
-                let managed: Vec<PathBuf> = project_skills_dir_in(project_root, adapter)
-                    .into_iter()
-                    .collect();
+                let managed = placement::managed_project_dirs(project_root, tool);
                 sync_dir_for_tool_within_root(
                     adapter,
                     &m.new,
@@ -2279,6 +2262,7 @@ fn relink_one(
                             &row.id,
                             AssignmentTransition::SyncCompleted {
                                 mode: outcome.mode_used,
+                                target_path: &target_path,
                                 synced_at: now,
                                 content_hash: hash.as_deref(),
                             },
@@ -2766,15 +2750,13 @@ fn deployment_places(store: &SkillStore) -> Result<Vec<Place>> {
                     projects.entry(row.project_id.clone()).or_insert(project)
                 }
             };
-            let (Some(project), Some(adapter)) = (project, adapter_by_key(&row.tool)) else {
+            let Some(project) = project else {
                 continue;
             };
             let name = skill.name.clone();
             // A stored name that is not one folder name still names a place a
             // link may reach from: kept in the set, the cautious side.
-            match resolve_assignment_artifact(Path::new(&project.path), adapter, &row, || {
-                Ok(Some(name))
-            }) {
+            match resolve_assignment_artifact(Path::new(&project.path), &row, || Ok(Some(name))) {
                 Ok(Some(path)) => paths.push(path),
                 Ok(None) => {}
                 Err(err) => match placement::refused_place(&err) {

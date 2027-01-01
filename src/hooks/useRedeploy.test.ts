@@ -38,20 +38,33 @@ vi.mock("../lib/platform", () => ({
 }));
 
 import { invokeTauri, type CommandName } from "../lib/tauri";
-import { redeployOfferSignature, redeployPendingCount, useRedeploy } from "./useRedeploy";
+import { redeployOfferSignature, useRedeploy } from "./useRedeploy";
 
 const mockInvoke = vi.mocked(
   invokeTauri as unknown as (command: CommandName, ...args: unknown[]) => Promise<unknown>,
 );
 
-const t = (key: string) => key;
+const t = (key: string, opts?: Record<string, unknown>) => (opts && "count" in opts ? `${key} ${opts.count}` : key);
 
 const PREVIEW: RedeployPreview = {
-  global: { correction: 2, migration: 1 },
+  global: { moves: 2, records: 0, blocked: 0 },
+  projects: { moves: 1, records: 0, blocked: 0 },
+  harness_entries: 0,
   journal: 0,
   harnesses: ["codex", "kilo_code"],
+  record_harnesses: [],
+  fingerprint: "work-shown",
 };
-const NONE: RedeployPreview = { global: { correction: 0, migration: 0 }, journal: 0, harnesses: [] };
+const MOVE_THREE = "redeploy.line.moves 3";
+const NONE: RedeployPreview = {
+  global: { moves: 0, records: 0, blocked: 0 },
+  projects: { moves: 0, records: 0, blocked: 0 },
+  harness_entries: 0,
+  journal: 0,
+  harnesses: [],
+  record_harnesses: [],
+  fingerprint: "",
+};
 
 const EMPTY_REPORT: RedeployReport = {
   moves: [],
@@ -60,9 +73,12 @@ const EMPTY_REPORT: RedeployReport = {
   edited_copies: [],
   lost_disables: [],
   refused_answers: [],
+  skipped_projects: [],
+  rekeyed: [],
 };
 
 const move = (skill: string, status: RedeployReport["moves"][number]["status"]) => ({
+  project_id: null,
   skill_id: skill,
   skill_name: skill,
   folder_key: "agents_skills",
@@ -70,6 +86,7 @@ const move = (skill: string, status: RedeployReport["moves"][number]["status"]) 
   cause: "correction" as const,
   rows: [{ id: `row-${skill}`, tool: "codex", from: `/home/op/.codex/skills/${skill}`, entry_id: null }],
   status,
+  identity: status.status === "failed" ? `token-${skill}` : null,
   overwritten: false,
 });
 
@@ -87,6 +104,7 @@ const ASKING: RedeployResultDto = {
     edited_copies: [
       {
         entry_id: "entry-beta",
+        project_id: null,
         skill_id: "beta",
         skill_name: "beta",
         tool: "codex",
@@ -100,7 +118,7 @@ const ASKING: RedeployResultDto = {
     ],
   },
   skills: [],
-  preview: { ...NONE, global: { correction: 1, migration: 0 }, journal: 1 },
+  preview: { ...NONE, global: { moves: 1, records: 0, blocked: 0 }, journal: 1 },
 };
 
 const ANSWERED: RedeployResultDto = {
@@ -110,11 +128,13 @@ const ANSWERED: RedeployResultDto = {
     journal: [
       {
         entry_id: "entry-beta",
+        project_id: null,
         skill_id: "beta",
         skill_name: "beta",
         tool: "codex",
         path: "/home/op/.codex/skills/beta",
         status: "finished",
+        error: null,
       },
     ],
   },
@@ -145,9 +165,11 @@ function stubBackend(backend: Backend) {
 function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () => "dismissed") {
   const offerDialog = vi.fn();
   const dismissDialog = vi.fn();
+  const pushDialog = vi.fn();
   const ask = vi.fn(async (request: { kind: "overwrite"; rows: OverwriteRow[] }) => answer(request.rows));
   const replaceCatalog = vi.fn();
   const loadManagedSkills = vi.fn(async () => {});
+  const reloadProjectViews = vi.fn(async () => {});
   const rendered = renderHook(() => {
     const reporter = useStatusReporter(t);
     const redeploy = useRedeploy({
@@ -156,14 +178,17 @@ function render(answer: (rows: OverwriteRow[]) => AskAnswer | RowChoices = () =>
       surface: {
         ask: ask as unknown as SurfaceState["ask"],
         offerDialog,
+        pushDialog,
         dismissDialog,
       },
       library: { replaceCatalog, loadManagedSkills },
       toolLabelById: { codex: "Codex", agents_skills: ".agents/skills" },
+      projectLabelById: {},
+      reloadProjectViews,
     });
     return { reporter, redeploy };
   });
-  return { ...rendered, offerDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills };
+  return { ...rendered, offerDialog, pushDialog, dismissDialog, ask, replaceCatalog, loadManagedSkills, reloadProjectViews };
 }
 
 const calls = (command: string) => mockInvoke.mock.calls.filter(([name]) => name === command);
@@ -193,7 +218,7 @@ describe("useRedeploy launch check", () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { result, offerDialog } = render();
 
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
     expect(offerDialog).toHaveBeenCalledTimes(1);
     expect(offerDialog).toHaveBeenCalledWith({ kind: "redeployOffer", preview: PREVIEW });
     expect(calls("redeployDeployments")).toHaveLength(0);
@@ -206,7 +231,7 @@ describe("useRedeploy launch check", () => {
     await waitFor(() => expect(calls("getRedeployLaunchCheck")).toHaveLength(1));
     await waitFor(() => expect(result.current.redeploy.preview).toEqual(NONE));
     expect(offerDialog).not.toHaveBeenCalled();
-    expect(result.current.redeploy.pendingCount).toBe(0);
+    expect(result.current.redeploy.line).toBeNull();
   });
 
   it("does not offer again work the operator declined, but keeps the line", async () => {
@@ -214,22 +239,65 @@ describe("useRedeploy launch check", () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { result, offerDialog } = render();
 
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
     expect(offerDialog).not.toHaveBeenCalled();
   });
 
-  it("offers new work although an earlier offer was declined", async () => {
-    redeployOfferDeclinedPreference.write(redeployOfferSignature({ ...PREVIEW, harnesses: ["codex"] }));
+  it.each([
+    ["another harness", { ...PREVIEW, harnesses: ["codex"] }],
+    ["a harness entry to update", { ...PREVIEW, harness_entries: 1 }],
+    ["a project's Deployments", { ...PREVIEW, projects: { moves: 0, records: 0, blocked: 0 } }],
+  ])("offers new work although an earlier offer was declined: %s", async (_what, declined) => {
+    redeployOfferDeclinedPreference.write(redeployOfferSignature(declined));
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { offerDialog } = render();
 
     await waitFor(() => expect(offerDialog).toHaveBeenCalledTimes(1));
   });
 
+  it("offers nothing for a Deployment held by a Disable that did not finish, and the line offers no run", async () => {
+    const held = { ...NONE, projects: { moves: 0, records: 0, blocked: 1 } };
+    stubBackend({ check: { finished: null, preview: held }, runs: [] });
+    const { result, offerDialog } = render();
+
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe("redeploy.line.blocked 1"));
+    expect(result.current.redeploy.line?.action).toBeNull();
+    expect(offerDialog).not.toHaveBeenCalled();
+  });
+
+  it("re-reads what is left when the Harnesses pane opens, after a running action, and offers nothing", async () => {
+    const backend = { check: { finished: null, preview: NONE } as Backend["check"], runs: [] };
+    stubBackend(backend);
+    const { result, offerDialog } = render();
+    await waitFor(() => expect(result.current.redeploy.preview).toEqual(NONE));
+    // A project folder came back since launch.
+    backend.check = { finished: null, preview: PREVIEW };
+    let finish: () => void = () => {};
+    let running: Promise<unknown> = Promise.resolve();
+    act(() => {
+      running = result.current.reporter.runAction({ label: "deploy" }, () => new Promise<void>((done) => (finish = done)));
+    });
+    let refreshed: Promise<void> = Promise.resolve();
+    act(() => {
+      refreshed = result.current.redeploy.refresh();
+    });
+    await Promise.resolve();
+    expect(calls("getRedeployLaunchCheck")).toHaveLength(1);
+
+    await act(async () => {
+      finish();
+      await running;
+      await refreshed;
+    });
+
+    expect(result.current.redeploy.line?.line).toBe(MOVE_THREE);
+    expect(offerDialog).not.toHaveBeenCalled();
+  });
+
   it("records the journal the launch check finished as a background run", async () => {
     const finished: RedeployReport = {
       ...EMPTY_REPORT,
-      journal: [{ entry_id: "e1", skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished" }],
+      journal: [{ entry_id: "e1", project_id: null, skill_id: "a", skill_name: "a", tool: "codex", path: "/x/a", status: "finished", error: null }],
     };
     stubBackend({ check: { finished, preview: NONE }, runs: [] });
     const { result } = render();
@@ -242,21 +310,21 @@ describe("useRedeploy launch check", () => {
   it("declining remembers the declined work and closes the offer", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { result, dismissDialog } = render();
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
     act(() => result.current.redeploy.declineOffer());
 
     expect(dismissDialog).toHaveBeenCalledWith("redeployOffer");
     expect(redeployOfferDeclinedPreference.read()).toBe(redeployOfferSignature(PREVIEW));
     expect(calls("redeployDeployments")).toHaveLength(0);
-    expect(result.current.redeploy.pendingCount).toBe(3);
+    expect(result.current.redeploy.line?.line).toBe(MOVE_THREE);
   });
 });
 
 describe("useRedeploy run", () => {
   it("accepting runs the move under the lifecycle, asks once, retries with the answers", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [ASKING, ANSWERED] });
-    const { result, ask, dismissDialog, replaceCatalog } = render((rows) => {
+    const { result, ask, dismissDialog, replaceCatalog, reloadProjectViews } = render((rows) => {
       // Overwrite alpha's folder; delete beta's edited copy.
       expect(rows.map((row) => [row.skillId, row.question])).toEqual([
         ["alpha", "occupied"],
@@ -264,30 +332,34 @@ describe("useRedeploy run", () => {
       ]);
       return { choices: ["overwrite", "overwrite"] };
     });
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
     await act(async () => {
-      await result.current.redeploy.acceptOffer();
+      await result.current.redeploy.acceptOffer(PREVIEW);
     });
 
     expect(dismissDialog).toHaveBeenCalledWith("redeployOffer");
     expect(ask).toHaveBeenCalledTimes(1);
     const runs = calls("redeployDeployments");
     expect(runs).toHaveLength(2);
-    expect(runs[0][1]).toEqual([]);
-    expect(runs[1][1]).toEqual([
+    expect(runs[0][1]).toEqual({ request: "offered", fingerprint: "work-shown" });
+    expect(runs[1][1]).toEqual({ request: "answered", answers: [
       {
         question: "occupied",
+        project_id: null,
         skill_id: "alpha",
         folder_key: "agents_skills",
         row_ids: ["row-alpha"],
         path: "/home/op/.agents/skills/alpha",
+        identity: "token-alpha",
         decision: "overwrite",
       },
-      { question: "edited_copy", entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
-    ]);
+      { question: "edited_copy", project_id: null, entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
+    ] });
     expect(replaceCatalog).toHaveBeenCalledWith(ANSWERED.skills);
-    expect(result.current.redeploy.pendingCount).toBe(0);
+    // The project world answers for its own views: once, after the retry.
+    expect(reloadProjectViews).toHaveBeenCalledTimes(1);
+    expect(result.current.redeploy.line).toBeNull();
     expect(result.current.reporter.pending).toBeNull();
     // One run recorded, from the merged report.
     const run = result.current.reporter.notifications.filter((n) => n.runLabel === "redeploy.label");
@@ -297,7 +369,7 @@ describe("useRedeploy run", () => {
   it("a dismissed ask sends nothing; what it asked stays pending", async () => {
     stubBackend({ check: { finished: null, preview: NONE }, runs: [ASKING] });
     const { result, ask } = render(() => "dismissed");
-    await waitFor(() => expect(calls("getRedeployLaunchCheck")).toHaveLength(1));
+    await waitFor(() => expect(result.current.redeploy.preview).toEqual(NONE));
 
     await act(async () => {
       await result.current.redeploy.run();
@@ -305,7 +377,7 @@ describe("useRedeploy run", () => {
 
     expect(ask).toHaveBeenCalledTimes(1);
     expect(calls("redeployDeployments")).toHaveLength(1);
-    expect(result.current.redeploy.pendingCount).toBe(2);
+    expect(result.current.redeploy.line?.line).toBe("redeploy.line.moves 1 \u00b7 redeploy.line.journal 1");
   });
 
   it("runs as the one pending mutation with the redeploy's label and no Cancel", async () => {
@@ -320,7 +392,7 @@ describe("useRedeploy run", () => {
       return Promise.resolve(undefined);
     });
     const { result } = render();
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
     let done: Promise<void> = Promise.resolve();
     act(() => {
@@ -343,24 +415,67 @@ describe("useRedeploy run", () => {
     expect(result.current.reporter.pending).toBeNull();
   });
 
-  it("a run that throws re-reads the catalog and the preview", async () => {
+  it.each(["the offer", "the line"] as const)(
+    "a run of %s that the work changed under does nothing: what there is now is offered, and not run",
+    async (from) => {
+      const NOW: RedeployPreview = { ...PREVIEW, journal: 2, fingerprint: "work-now" };
+      let changed = false;
+      mockInvoke.mockImplementation((command) => {
+        if (command === "getRedeployLaunchCheck")
+          return Promise.resolve({ finished: null, preview: changed ? NOW : PREVIEW });
+        if (command === "redeployDeployments") {
+          changed = true;
+          return Promise.reject({ code: "REDEPLOY_PREVIEW_CHANGED" });
+        }
+        return Promise.resolve(undefined);
+      });
+      const { result, pushDialog, ask, replaceCatalog } = render();
+      await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
+
+      await act(async () => {
+        await (from === "the offer" ? result.current.redeploy.acceptOffer(PREVIEW) : result.current.redeploy.run());
+      });
+
+      expect(calls("redeployDeployments").map(([, request]) => request)).toEqual([
+        { request: "offered", fingerprint: "work-shown" },
+      ]);
+      expect(pushDialog.mock.calls).toEqual([[{ kind: "redeployOffer", preview: NOW }]]);
+      expect(result.current.redeploy.preview).toEqual(NOW);
+      expect(result.current.reporter.notifications.map((entry) => entry.title)).toContain("errors.redeployPreviewChanged");
+      expect(result.current.reporter.pending).toBeNull();
+      expect(ask).not.toHaveBeenCalled();
+      expect(replaceCatalog).not.toHaveBeenCalled();
+    },
+  );
+
+  it("an offer accepted after the preview was read again runs the work it showed", async () => {
+    const backend = { check: { finished: null, preview: PREVIEW } as Backend["check"], runs: [] };
+    stubBackend(backend);
+    const { result } = render();
+    await waitFor(() => expect(result.current.redeploy.preview).toEqual(PREVIEW));
+    backend.check = { finished: null, preview: { ...PREVIEW, fingerprint: "work-now" } };
+    await act(async () => {
+      await result.current.redeploy.refresh();
+    });
+    expect(result.current.redeploy.preview?.fingerprint).toBe("work-now");
+    await act(async () => {
+      await result.current.redeploy.acceptOffer(PREVIEW);
+    });
+    expect(calls("redeployDeployments")[0][1]).toEqual({ request: "offered", fingerprint: "work-shown" });
+  });
+
+  it("a run that throws re-reads the catalog, the project views and the preview", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
-    const { result, loadManagedSkills } = render();
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    const { result, loadManagedSkills, reloadProjectViews } = render();
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
     await act(async () => {
       await result.current.redeploy.run();
     });
 
     expect(loadManagedSkills).toHaveBeenCalled();
+    expect(reloadProjectViews).toHaveBeenCalledTimes(1);
     expect(calls("getRedeployLaunchCheck").length).toBeGreaterThanOrEqual(2);
-  });
-});
-
-describe("redeployPendingCount", () => {
-  it("counts every move and every journal entry", () => {
-    expect(redeployPendingCount(null)).toBe(0);
-    expect(redeployPendingCount({ ...PREVIEW, journal: 2 })).toBe(5);
   });
 });
 
@@ -368,7 +483,7 @@ describe("useRedeploy offer while the startup scan runs", () => {
   it("Move now waits for the running read instead of being refused", async () => {
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [{ report: EMPTY_REPORT, skills: [], preview: NONE }] });
     const { result } = render();
-    await waitFor(() => expect(result.current.redeploy.pendingCount).toBe(3));
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
     let finishRead: () => void = () => {};
     let read: Promise<unknown> = Promise.resolve();
     act(() => {
@@ -376,7 +491,7 @@ describe("useRedeploy offer while the startup scan runs", () => {
     });
     let accepted: Promise<void> = Promise.resolve();
     act(() => {
-      accepted = result.current.redeploy.acceptOffer();
+      accepted = result.current.redeploy.acceptOffer(PREVIEW);
     });
     await Promise.resolve();
     expect(calls("redeployDeployments")).toHaveLength(0);
@@ -387,6 +502,6 @@ describe("useRedeploy offer while the startup scan runs", () => {
       await accepted;
     });
     expect(calls("redeployDeployments")).toHaveLength(1);
-    expect(result.current.redeploy.pendingCount).toBe(0);
+    expect(result.current.redeploy.line).toBeNull();
   });
 });

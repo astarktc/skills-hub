@@ -66,16 +66,18 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::content_identity::{self, Comparison, Source};
-use super::errors::{CommandError, SignalError};
+use super::errors::{CommandError, DestinationRefusal, SignalError};
 use super::global_sync::{
-    sync_skills_to_tools_unlocked, BatchPolicy, BatchSkill, BatchTargetOutcome,
+    plan_batch_tool_targets, sync_skills_to_tools_unlocked, BatchPolicy, BatchSkill,
+    BatchTargetOutcome, BatchTargetStatus,
 };
 use super::installer::{install_imported_skill, InstallerPaths};
 use super::mutation_guard;
 use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
+    ProjectDeployments,
 };
-use super::placement::{row_folder, ScopeKind};
+use super::placement::{deployment_path, row_folder, ScopeKind};
 use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::skill_discovery::require_skill_md;
 use super::skill_store::SkillStore;
@@ -379,6 +381,7 @@ fn replace_with_managed_unlocked(
             tools.push(variant.tool.clone());
         }
     }
+    let spared = spare_project_deployments(paths, store, &record.id, &record.name, &mut tools);
     let skills = [BatchSkill {
         skill_id: record.id.clone(),
         skill_name: record.name.clone(),
@@ -389,7 +392,7 @@ fn replace_with_managed_unlocked(
         overwrite_if_same_content: true,
         overrides: Vec::new(),
     };
-    let targets = sync_skills_to_tools_unlocked(
+    let mut targets = sync_skills_to_tools_unlocked(
         &paths.roots,
         store,
         &paths.central_dir,
@@ -399,6 +402,7 @@ fn replace_with_managed_unlocked(
         now,
         |_| {},
     );
+    targets.extend(spared);
     ImportGroupStatus::Replaced {
         skill_id: record.id,
         skill_name: record.name,
@@ -570,12 +574,20 @@ fn sync_imported_unlocked(
         .iter()
         .map(|tool| row_folder(ScopeKind::Global, tool))
         .collect();
-    let forced_tools: Vec<String> = identical_tools
+    let mut forced_tools: Vec<String> = identical_tools
         .iter()
         .filter(|tool_key| !requested_folders.contains(&row_folder(ScopeKind::Global, tool_key)))
         .cloned()
         .collect();
     tools.extend(forced_tools.iter().cloned());
+    let spared = spare_project_deployments(
+        paths,
+        store,
+        &installed.skill_id,
+        &installed.name,
+        &mut tools,
+    );
+    forced_tools.retain(|tool| tools.contains(tool));
     let skills = [BatchSkill {
         skill_id: installed.skill_id.clone(),
         skill_name: installed.name.clone(),
@@ -586,7 +598,7 @@ fn sync_imported_unlocked(
         overwrite_if_same_content: true,
         overrides: Vec::new(),
     };
-    let targets = sync_skills_to_tools_unlocked(
+    let mut targets = sync_skills_to_tools_unlocked(
         &paths.roots,
         store,
         &paths.central_dir,
@@ -596,13 +608,14 @@ fn sync_imported_unlocked(
         now,
         |_| {},
     );
+    targets.extend(spared);
     // A divergent sibling sitting where a target lands is that target's
     // `TARGET_EXISTS` row — the askable one (D12). Reported once, there:
     // it is not also a kept original.
     let collided: Vec<&Path> = targets
         .iter()
         .filter_map(|outcome| match &outcome.status {
-            super::global_sync::BatchTargetStatus::Failed {
+            BatchTargetStatus::Failed {
                 error: CommandError::TargetExists { path, .. },
             } => Some(Path::new(path.as_str())),
             _ => None,
@@ -610,6 +623,65 @@ fn sync_imported_unlocked(
         .collect();
     originals.retain(|original| !collided.contains(&original.path.as_path()));
     (targets, forced_tools, originals)
+}
+
+/// Take out of `tools` every harness whose place for `name` holds what a live
+/// project assignment records ([`ProjectDeployments`]), asked under the guard, and
+/// answer why it is not deployed to: that Deployment is the project's, so nothing is
+/// written, asked or recorded there. When what projects record cannot be read,
+/// nothing is deployed.
+fn spare_project_deployments(
+    paths: &InstallerPaths,
+    store: &SkillStore,
+    skill_id: &str,
+    name: &str,
+    tools: &mut Vec<String>,
+) -> Vec<BatchTargetOutcome> {
+    let outcome = |folder_key: &str, status| BatchTargetOutcome {
+        skill_id: skill_id.to_string(),
+        skill_name: name.to_string(),
+        tool_key: folder_key.to_string(),
+        folder_key: folder_key.to_string(),
+        status,
+    };
+    let projects = ProjectDeployments::read(store, &paths.roots);
+    let mut spared: Vec<BatchTargetOutcome> = Vec::new();
+    let planned = plan_batch_tool_targets(&paths.roots, tools);
+    let mut planned = planned.into_iter();
+    tools.retain(|_| {
+        let Some(Ok(target)) = planned.next() else {
+            return true;
+        };
+        let Ok(place) = deployment_path(&target.root, name) else {
+            return true;
+        };
+        let status = match &projects {
+            Ok(projects) if !projects.hold(&place) => return true,
+            _ if !target.installed => return true,
+            Ok(_) => BatchTargetStatus::Skipped {
+                error: CommandError::from(project_deployment_at(&place)),
+            },
+            Err(error) => BatchTargetStatus::Failed {
+                error: CommandError::internal(format!("{error:#}")),
+            },
+        };
+        if spared.iter().all(|row| row.folder_key != target.folder_key) {
+            spared.push(outcome(&target.folder_key, status));
+        }
+        false
+    });
+    spared
+}
+
+/// What is at `path` is a project's Deployment, never Import's to take.
+fn project_deployment_at(path: &Path) -> SignalError {
+    let path = path.to_string_lossy().into_owned();
+    SignalError::DestinationRefused {
+        resolved: path.clone(),
+        path,
+        reason: DestinationRefusal::ProjectDeployment,
+        relative_source_of: None,
+    }
 }
 
 /// The group's variant the selection chose. `admit` proved it is one of
@@ -742,8 +814,11 @@ fn remove_divergent_copy(
 /// Remove one original Tool copy, admitted by physical identity: never inside
 /// the central library, and physically inside a Tool's skills dir — the
 /// lexical registry fence alone would admit a folder reached through a Tool
-/// dir linked onto the library.
+/// dir linked onto the library. Nor what a project assignment records by now.
 fn remove_original(paths: &InstallerPaths, store: &SkillStore, path: &Path) -> Result<()> {
+    if ProjectDeployments::read(store, &paths.roots)?.hold(path) {
+        anyhow::bail!(project_deployment_at(path));
+    }
     let library = ProtectedLibrary::new(store, &paths.central_dir);
     let dirs = deletable_skills_dirs_in(&paths.roots);
     remove_path_any(path, &Fence::new(&library).claiming(Claim::Within(&dirs)))

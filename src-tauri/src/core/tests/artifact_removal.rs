@@ -305,6 +305,7 @@ fn seed_assignment(
             last_error: None,
             synced_at: Some(1),
             content_hash: deployed_identity(&target),
+            target_path: None,
             created_at: 1,
         })
         .expect("add assignment");
@@ -1313,7 +1314,6 @@ fn unsync_skill_from_tool_with_an_installed_group_still_fans_out_across_the_grou
 // ---------------------------------------------------------------------------
 
 /// A central skill with a nested file, so "intact" covers more than one level.
-#[cfg(unix)]
 fn central_skill_with_nested(base: &Path, name: &str) -> PathBuf {
     let dir = make_skill_dir(&base.join("central"), name);
     fs::create_dir_all(dir.join("nested")).unwrap();
@@ -1409,6 +1409,7 @@ fn a_project_artifact_under_a_dir_aliased_onto_the_central_repo_is_refused() {
             &row.id,
             crate::core::skill_store::AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Copy,
+                target_path: &target.to_string_lossy(),
                 synced_at: 1,
                 content_hash: deployed_identity(&central).as_deref(),
             },
@@ -1654,6 +1655,7 @@ fn removal_rows_and_markers_name_the_deployment_folder_they_describe() {
                 last_error: None,
                 synced_at: owned.then_some(1),
                 content_hash: None,
+                target_path: None,
                 created_at: 1,
             })
             .unwrap();
@@ -1909,4 +1911,66 @@ fn a_kept_in_use_target_crosses_the_wire_with_the_other_rows_keys() {
     );
     assert!(report.failures().is_empty());
     assert!(report.to_string().contains("kept: still used by amp"));
+}
+
+/// A row stored under a retired key (round 20 Q6) is OpenClaw's until the
+/// redeploy rewrites it: Delete finds its artifact at the recorded place, in
+/// both scopes, though OpenClaw itself is not on the machine. As an unknown
+/// key its project row was never planned, and its folder orphaned.
+#[test]
+fn delete_removes_what_a_retired_harness_key_still_records() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = make_store(tmp.path());
+    let central = central_skill_with_nested(tmp.path(), "alpha");
+    let skill = seed_skill(&store, "alpha", &central);
+    let project = seed_project(&store, tmp.path(), "proj");
+    let home = home_with(tmp.path(), &[]);
+    let copy_at = |path: &Path| {
+        fs::create_dir_all(path).unwrap();
+        fs::write(path.join("SKILL.md"), "# deployed\n").unwrap();
+    };
+    let global = home.join(".clawdbot/skills/alpha");
+    copy_at(&global);
+    store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: "t-clawdbot".to_string(),
+            skill_id: skill.id.clone(),
+            tool: "clawdbot".to_string(),
+            target_path: global.to_string_lossy().into_owned(),
+            mode: SyncMode::Copy,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: deployed_identity(&global),
+        })
+        .unwrap();
+    let in_project = Path::new(&project.path).join(".moltbot/skills/alpha");
+    copy_at(&in_project);
+    store
+        .add_project_skill_assignment(&ProjectSkillAssignmentRecord {
+            id: "a-moltbot".to_string(),
+            project_id: project.id.clone(),
+            skill_id: skill.id.clone(),
+            skill_name: "alpha".to_string(),
+            tool: "moltbot".to_string(),
+            mode: SyncMode::Copy,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: deployed_identity(&in_project),
+            created_at: 1,
+            target_path: Some(in_project.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+
+    let report = remove_skill(
+        &store,
+        &central_repo_of(&store),
+        &HostRoots::under_home(&home),
+        &skill.id,
+    )
+    .unwrap();
+
+    assert!(report.record_deleted, "{report}");
+    assert!(!exists_any(&global) && !exists_any(&in_project));
 }

@@ -144,6 +144,7 @@ fn to_project_dto_includes_sync_status() {
         last_error: Some("test error".to_string()),
         synced_at: None,
         content_hash: None,
+        target_path: None,
         created_at: now,
     };
     store.add_project_skill_assignment(&assignment).unwrap();
@@ -195,6 +196,7 @@ fn list_project_dtos_returns_counts() {
             last_error: None,
             synced_at: None,
             content_hash: None,
+            target_path: None,
             created_at: now,
         })
         .unwrap();
@@ -977,9 +979,9 @@ fn configure_tools_writes_gitignore_from_the_tools_just_persisted() {
     let gitignore = fs::read_to_string(project_dir.join(".gitignore")).expect(".gitignore");
     assert!(gitignore.contains(MARKER));
     assert!(gitignore.contains("/.claude/skills/"));
-    assert!(gitignore.contains("/.windsurf/skills/"));
+    assert!(gitignore.contains("/.devin/skills/"));
     let exclude = fs::read_to_string(project_dir.join(".git/info/exclude")).expect("exclude");
-    assert!(exclude.contains("/.windsurf/skills/"));
+    assert!(exclude.contains("/.devin/skills/"));
 }
 
 #[test]
@@ -1143,7 +1145,7 @@ fn project_view_reports_the_projects_row_tools_and_reconciled_assignments() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let (project, _skill, _target) = setup_pi_assignment(tmpdir.path(), &store, "pv-basic");
 
-    let view = project_ops::project_view(&store, &project.id).expect("view");
+    let view = project_ops::project_view(&store, &Default::default(), &project.id).expect("view");
 
     assert_eq!(view.project.id, project.id);
     assert_eq!(view.project.tool_count, 1);
@@ -1181,7 +1183,7 @@ fn view_after_configure_tools_reflects_the_assignment_cascade() {
         None,
     )
     .expect("configure tools");
-    let view = project_ops::project_view(&store, &project.id).expect("view");
+    let view = project_ops::project_view(&store, &Default::default(), &project.id).expect("view");
 
     assert!(
         target.symlink_metadata().is_err(),
@@ -1208,7 +1210,8 @@ fn view_after_configure_tools_reflects_the_assignment_cascade() {
 #[test]
 fn project_view_raises_typed_not_found_for_unknown_project() {
     let (_dir, store) = make_store();
-    let err = project_ops::project_view(&store, "missing").expect_err("must fail");
+    let err =
+        project_ops::project_view(&store, &Default::default(), "missing").expect_err("must fail");
     assert_eq!(
         err.downcast_ref::<SignalError>(),
         Some(&SignalError::NotFound {

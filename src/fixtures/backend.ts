@@ -57,6 +57,7 @@ import type {
   RedeployPreview,
   RedeployProgress,
   RedeployReport,
+  RedeployRequest,
   RedeployResultDto,
   PropagationScope,
   PropagationSkip,
@@ -91,6 +92,8 @@ import {
   globalFolderOf,
   globalSharers,
   isFolderRow,
+  isRetiredKey,
+  projectEntryKey,
   projectFolderOf,
   totalStatus,
   hashFiles,
@@ -236,7 +239,7 @@ export function createFixtureBackend(
     });
   };
 
-  const isInstalled = (tool: string) => state.installedTools.includes(tool);
+  const isInstalled = (tool: string) => state.installedTools.includes(toolByKey(tool)?.key ?? tool);
 
   const nameTaken = (name: string) =>
     state.skills.some((s) => s.dto.name.toLowerCase() === name.toLowerCase());
@@ -848,8 +851,9 @@ export function createFixtureBackend(
     return disableMarkers(settle, { targets, markers });
   };
 
+  // Rust `project_sync::resolve_assignment_artifact`: where the row recorded it.
   const assignmentPath = (project: FixtureProject, a: StoredAssignment) =>
-    `${projectToolDir(project, a.tool)}/${a.skill_name}`;
+    project.places?.[a.id] ?? `${projectToolDir(project, a.tool)}/${a.skill_name}`;
 
   /**
    * Rust `artifact_removal`'s in-use rule: the Tool keys of every live row
@@ -1043,9 +1047,11 @@ export function createFixtureBackend(
         project_id: project.id,
         tool,
         folder_key: projectFolderOf(tool),
+        rekey: rekeyOf(project, tool),
       })),
-      // Rust `list_assignments_with_staleness`: one row per (skill, folder).
-      assignments: projectFolders(project),
+      // Rust `list_assignments_with_staleness`: one row per (skill, folder),
+      // with where it still is when a redeploy would move it (`pending_places`).
+      assignments: projectFolders(project).map((folder) => ({ ...folder, pending_move_from: pendingPlace(project, folder) })),
       reconciled: !unreconciled,
       // The fixture keeps statuses as its scenario wrote them: its views
       // reconcile nothing, so none rewrites a status.
@@ -1776,10 +1782,10 @@ export function createFixtureBackend(
   // Onboarding
   // -------------------------------------------------------------------------
 
+  // The selection as Settings answers it (a stored retired key is the harness it
+  // became), as Rust `settings::onboarding_scan_selection` reads it.
   const scanScope = () =>
-    state.settings.scan_selected_tools_only && state.settings.global_selected_tools
-      ? state.settings.global_selected_tools
-      : state.installedTools;
+    (state.settings.scan_selected_tools_only ? settingsDto().global_selected_tools : null) ?? state.installedTools;
 
   const buildPlan = (): OnboardingPlan => {
     const scope = scanScope();
@@ -2023,6 +2029,13 @@ export function createFixtureBackend(
   const clamp = (value: number, range: { min: number; max: number }) =>
     Math.min(range.max, Math.max(range.min, value));
 
+  /** A stored retired key is answered as the harness it became (Rust `read_folder_selection`). */
+  const settingsDto = (): AppSettings => {
+    const dto = clone(state.settings);
+    const selected = dto.global_selected_tools;
+    return { ...dto, global_selected_tools: selected && [...new Set(selected.map((key) => toolByKey(key)?.key ?? key))] };
+  };
+
   const applySetting = (update: SettingUpdate): AppSettings => {
     const s = state.settings;
     switch (update.key) {
@@ -2038,21 +2051,28 @@ export function createFixtureBackend(
       case "auto_sync_enabled":
         s.auto_sync_enabled = update.value;
         break;
-      case "global_tool_config":
+      case "global_tool_config": {
         // Rust stores the folders serving the named harnesses and answers
         // every harness those folders serve (`settings::harnesses_served_by`):
         // two harnesses sharing a folder are on or off together.
-        s.global_selected_tools = [
+        // A harness stored under a retired key stays so while it is selected.
+        const selected = [
           ...new Set(update.value.selected_tools.filter((k) => toolByKey(k)).map(globalFolderOf)),
         ].flatMap(folderHarnesses);
+        const stored = s.global_selected_tools ?? [];
+        s.global_selected_tools = selected.flatMap((key) => {
+          const retired = stored.filter((old) => isRetiredKey(old) && toolByKey(old)?.key === key);
+          return retired.length > 0 && !stored.includes(key) ? retired : [key, ...retired];
+        });
         s.scan_selected_tools_only = update.value.scan_selected_only;
         s.global_selected_tools_corrupt = false;
         break;
+      }
       case "ui_zoom_level":
         s.ui_zoom_level = Number.isFinite(update.value) ? clamp(update.value, s.bounds.ui_zoom_level) : 1;
         break;
     }
-    return clone(s);
+    return settingsDto();
   };
 
   // -------------------------------------------------------------------------
@@ -2185,19 +2205,117 @@ export function createFixtureBackend(
 
   /** Rust `redeploy`'s journal entry ids, as the fixture hands them out. */
   let nextJournalEntry = 0;
-  const refusedAnswer = (path: string, id: string) => ({
+  const refusedAnswer = (path: string, id: string, projectId: string | null = null) => ({
+    project_id: projectId,
     path,
     error: { code: "NOT_FOUND" as const, kind: "redeploy_question", id },
   });
 
-  /** Rust `redeploy::preview`: the moves still to make and the journal still owed. */
-  const redeployPreview = (): RedeployPreview => {
-    const harnesses: string[] = [];
-    for (const move of state.redeploy.moves) if (!harnesses.includes(move.tool)) harnesses.push(move.tool);
+  /** What `move` is about, as stored: its row's status, and the skill's own. */
+  const rowOf = (move: FixtureRedeployMove) =>
+    move.projectId !== undefined
+      ? projectOf(move)?.assignments.find((a) => a.id === move.rowId)
+      : state.skills.find((s) => s.dto.id === move.skillId)?.dto.targets.find((t) => t.tool === move.tool);
+  const skillOff = (move: FixtureRedeployMove) =>
+    (state.skills.find((s) => s.dto.id === move.skillId)?.dto.disabled_at ?? null) !== null;
+  const liveRow = (move: FixtureRedeployMove) => {
+    const row = rowOf(move);
+    return row === undefined || (row.status !== "disabled" && row.synced_at !== null);
+  };
+  /** Rust `Planned::moves_on_disk`. */
+  const movesOnDisk = (move: FixtureRedeployMove) => !move.recordOnly && liveRow(move);
+  /** Rust `Planned::blocked`: the skill is off everywhere and its Disable did not finish. */
+  const isBlocked = (move: FixtureRedeployMove) => skillOff(move) && (rowOf(move)?.synced_at ?? null) !== null;
+  /** Rust `placement::waits_for_successor`: nothing stored under a retired key is touched until then. */
+  function waitsForSuccessor(key: string): boolean {
+    return isRetiredKey(key) && !isInstalled(key);
+  }
+  /**
+   * Rust `redeploy::plan`: a global row waits for its harness, a project's does
+   * not; either under a retired key waits until its successor is detected. A
+   * row removed since has nothing left to plan.
+   */
+  const isPlanned = (move: FixtureRedeployMove) =>
+    rowOf(move) !== undefined &&
+    (move.projectId === undefined ? isInstalled(move.tool) : !waitsForSuccessor(move.tool));
+  /** Rust `redeploy::pending_in_project`'s harness entries: what a stale key becomes, and waits for. */
+  function rekeyOf(project: FixtureProject, tool: string): ProjectViewDto["tools"][number]["rekey"] {
+    const to = projectEntryKey(tool);
+    if (to === tool) return null;
+    const own = state.redeploy.moves.filter((m) => m.projectId === project.id && m.tool === tool && isPlanned(m));
     return {
-      global: { correction: state.redeploy.moves.length, migration: 0 },
-      journal: state.redeploy.awaiting.length,
-      harnesses,
+      to,
+      waits: waitsForSuccessor(tool)
+        ? "successor"
+        : own.some(isBlocked)
+          ? "disable"
+          : own.some(movesOnDisk)
+            ? "move"
+            : "record",
+    };
+  }
+  /** Rust `redeploy::pending_in_project`'s places, for one listed folder. */
+  function pendingPlace(project: FixtureProject, folder: { skill_id: string; tool: string }): string | null {
+    const waiting = state.redeploy.moves.filter(
+      (m) => m.projectId === project.id && m.skillId === folder.skill_id && m.folderKey === folder.tool && isPlanned(m) && !isBlocked(m) && movesOnDisk(m),
+    );
+    // With a row of the folder in place, the skill is where the folder reads.
+    const inPlace = project.assignments.some(
+      (a) =>
+        a.skill_id === folder.skill_id &&
+        projectFolderOf(a.tool) === projectFolderOf(folder.tool) &&
+        a.status !== "disabled" &&
+        a.synced_at !== null &&
+        !waiting.some((m) => m.rowId === a.id),
+    );
+    return inPlace ? null : (waiting[0]?.from ?? null);
+  }
+  const projectOf = (move: FixtureRedeployMove) => state.projects.find((p) => p.id === move.projectId);
+  /** A move in a project whose folder is missing: nothing a run could do now. */
+  const folderGone = (move: FixtureRedeployMove) => projectOf(move)?.path_exists === false;
+  /** Rust `redeploy::stale_project_tools`: entries under a key the catalog lists no more, no row left under it. */
+  const staleProjectTools = (project: FixtureProject) =>
+    project.path_exists
+      ? project.tools
+          .filter((tool) => projectEntryKey(tool) !== tool && !project.assignments.some((a) => a.tool === tool))
+          .filter((tool) => !waitsForSuccessor(tool))
+          .map((from) => ({ project_id: project.id, from, to: projectEntryKey(from) }))
+      : [];
+
+  /** Rust `settings::retired_selection_keys`: selected under a retired key whose successor is here. */
+  const retiredSelection = () =>
+    (state.settings.global_selected_tools ?? []).filter((tool) => isRetiredKey(tool) && isInstalled(tool));
+
+  /** Rust `redeploy::preview`: the moves still to make and the journal still owed, per scope. */
+  const redeployPreview = (): RedeployPreview => {
+    const moves = state.redeploy.moves.filter((move) => isPlanned(move) && !folderGone(move));
+    const entries = [...state.projects.flatMap(staleProjectTools).map((entry) => entry.from), ...retiredSelection()];
+    const count = (scoped: FixtureRedeployMove[]) => {
+      const workable = scoped.filter((move) => !isBlocked(move));
+      const onDisk = workable.filter(movesOnDisk).length;
+      return { moves: onDisk, records: workable.length - onDisk, blocked: scoped.length - workable.length };
+    };
+    // Rust `Work::fingerprint`: what there is to do, never how much of it.
+    const work = [
+      ...state.redeploy.awaiting
+        .filter((move) => !folderGone(move) && !waitsForSuccessor(move.tool))
+        .map((move) => ["journal", move.entryId, move.from]),
+      ...moves
+        .filter((move) => !isBlocked(move))
+        .map((move) => ["move", move.projectId ?? null, move.rowId, move.tool, move.from, move.to, movesOnDisk(move)]),
+      ...state.projects.flatMap(staleProjectTools).map((entry) => ["entry", entry.project_id, entry.from, entry.to]),
+      ...retiredSelection().map((from) => ["selected", from]),
+    ].map((item) => JSON.stringify(item));
+    const named = (onDisk: boolean) =>
+      moves.filter((move) => !isBlocked(move) && movesOnDisk(move) === onDisk).map((move) => move.tool);
+    return {
+      global: count(moves.filter((move) => move.projectId === undefined)),
+      projects: count(moves.filter((move) => move.projectId !== undefined)),
+      harness_entries: entries.length,
+      journal: state.redeploy.awaiting.filter((move) => !folderGone(move) && !waitsForSuccessor(move.tool)).length,
+      harnesses: [...new Set(named(true))],
+      record_harnesses: [...new Set([...named(false), ...entries])],
+      fingerprint: work.sort().join("\n"),
     };
   };
 
@@ -2214,6 +2332,19 @@ export function createFixtureBackend(
     return shown?.question === question && shown.path === path ? shown : undefined;
   };
   type EditedAnswer = Extract<RedeployAnswer, { question: "edited_copy" }>;
+  /** Rust `Planned::is_named_by`: an occupied answer is about one move of one scope. */
+  const namesMove = (answer: Extract<RedeployAnswer, { question: "occupied" }>, move: FixtureRedeployMove) =>
+    answer.project_id === (move.projectId ?? null) &&
+    answer.skill_id === move.skillId &&
+    answer.folder_key === move.folderKey;
+  /** Rust `Planned::question`, and the token its occupied question carries. */
+  const occupiedQuestion = (move: FixtureRedeployMove) =>
+    ["occupied", move.projectId ?? "", move.skillId, move.folderKey, move.rowId].join("\n");
+  const issueOccupied = (move: FixtureRedeployMove) => {
+    const token = crypto.randomUUID();
+    shownCopies.set(token, { question: occupiedQuestion(move), path: move.to, entry: move.newEntry, content: move.newContent });
+    return token;
+  };
   /**
    * What an admitted answer comes to now: applied, or — what it showed is no
    * longer there — `replaced` (another entry) or `changed` (other contents).
@@ -2230,6 +2361,8 @@ export function createFixtureBackend(
    * Code's old folder is Amp's own (Rust `placement::readers_of_global_dir`).
    */
   const oldCopyReaders = (move: FixtureRedeployMove) =>
+    // Who still reads a project's old folder is not known (Rust `readers_of_project_dir`).
+    move.projectId !== undefined ? [] :
     (move.tool === "kimi_cli" ? ["amp"] : [move.tool]).filter((key) => isInstalled(key));
 
   /**
@@ -2237,12 +2370,25 @@ export function createFixtureBackend(
    * answer: Delete removes, Leave disowns, no answer asks again), then every
    * move — a folder in the way asks (`TARGET_EXISTS`) unless answered, Keep
    * leaves the move (and its edited old copy's question) pending, otherwise the row moves to its folder and an
-   * edited old copy is asked about.
+   * edited old copy is asked about. A project's assignments move by the same
+   * rules; one whose folder is missing is skipped once, its rows untouched. Last,
+   * the harness entries under a key no catalog lists are re-keyed.
    */
   const redeployDeployments = async (
-    answers: RedeployAnswer[],
+    request: RedeployRequest,
     onProgress: ProgressSink<RedeployProgress>,
   ): Promise<RedeployResultDto> => {
+    // Rust: the work the offer showed, or nothing; a retry does what its answers name.
+    if (request.request === "offered" && request.fingerprint !== redeployPreview().fingerprint)
+      fail({ code: "REDEPLOY_PREVIEW_CHANGED" });
+    const answers = request.request === "answered" ? request.answers : [];
+    const offered = request.request === "offered";
+    const entryNamed = (move: FixtureRedeployMove) =>
+      offered || answers.some((a) => a.question === "edited_copy" && a.entry_id === (move.entryId ?? ""));
+    const moveNamed = (move: FixtureRedeployMove) =>
+      offered || answers.some((a) => a.question === "occupied" && namesMove(a, move));
+    const staleBefore = offered ? state.projects.flatMap(staleProjectTools) : [];
+    const selectedBefore = offered ? retiredSelection() : [];
     const report: RedeployReport = {
       moves: [],
       journal: [],
@@ -2250,6 +2396,15 @@ export function createFixtureBackend(
       edited_copies: [],
       lost_disables: [],
       refused_answers: [],
+      skipped_projects: [],
+      rekeyed: [],
+    };
+    // Rust: a missing project's rows and journal entries stay as recorded.
+    const skipGone = (move: FixtureRedeployMove): boolean => {
+      if (!folderGone(move) || move.projectId === undefined) return false;
+      if (!report.skipped_projects.some((skip) => skip.project_id === move.projectId))
+        report.skipped_projects.push({ project_id: move.projectId, reason: { reason: "folder_missing" } });
+      return true;
     };
     const nameOf = (skillId: string) => state.skills.find((s) => s.dto.id === skillId)?.dto.name ?? skillId;
     const editedCopy = (move: FixtureRedeployMove, ahead = false) => {
@@ -2257,11 +2412,12 @@ export function createFixtureBackend(
       const skill = state.skills.find((s) => s.dto.id === move.skillId);
       reportOccupant(move.from, false, skill);
       // Asked ahead of its move (Sol 104), the question is the moved row.
-      const question = ahead ? `${move.skillId}:${move.tool}` : (move.entryId ?? "");
+      const question = ahead ? move.rowId : (move.entryId ?? "");
       return {
         entry_id: question,
         ahead,
         identity: issueToken(question, move),
+        project_id: move.projectId ?? null,
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         tool: move.tool,
@@ -2273,6 +2429,7 @@ export function createFixtureBackend(
       };
     };
     const leftBehind = (move: FixtureRedeployMove, reason: "edited" | "replaced"): LeftBehindCopy => ({
+      project_id: move.projectId ?? null,
       skill_id: move.skillId,
       skill_name: nameOf(move.skillId),
       tool: move.tool,
@@ -2284,25 +2441,38 @@ export function createFixtureBackend(
       error: null,
       in_use_by: null,
     });
-    const total = state.redeploy.awaiting.length + state.redeploy.moves.length;
+    const total = [
+      ...state.redeploy.awaiting.filter((move) => entryNamed(move) && !waitsForSuccessor(move.tool)),
+      ...state.redeploy.moves.filter((move) => moveNamed(move) && isPlanned(move)),
+    ].filter((move) => !folderGone(move)).length;
     let done = 0;
     const awaiting: FixtureRedeployMove[] = [];
     for (const move of state.redeploy.awaiting) {
+      if (!entryNamed(move) || skipGone(move) || waitsForSuccessor(move.tool)) {
+        awaiting.push(move);
+        continue;
+      }
       emit(onProgress, { done: done++, total, name: nameOf(move.skillId) });
       await pause(120);
       // An answer names its journal entry, the path it showed and its token;
       // any other naming the entry is refused (Rust `edited_answer`).
       const question = move.entryId ?? "";
       const named = answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === question);
-      const admitted = named && shownCopy(named.identity, question, named.path) && named.path === move.from;
-      if (named && !admitted) report.refused_answers.push(refusedAnswer(named.path, question));
+      const admitted =
+        named &&
+        named.project_id === (move.projectId ?? null) &&
+        named.path === move.from &&
+        shownCopy(named.identity, question, named.path);
+      if (named && !admitted) report.refused_answers.push(refusedAnswer(named.path, question, named.project_id));
       const settled = answerNow(admitted ? named : undefined, question, move);
       const entry = {
         entry_id: question,
+        project_id: move.projectId ?? null,
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         tool: move.tool,
         path: move.from,
+        error: null,
       };
       if (settled === "delete") {
         report.journal.push({ ...entry, status: "finished" });
@@ -2310,7 +2480,7 @@ export function createFixtureBackend(
         report.journal.push({ ...entry, status: "left_behind" });
         report.left_behind.push(leftBehind(move, settled === "leave" ? "edited" : "replaced"));
       } else {
-        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, question));
+        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, question, move.projectId));
         awaiting.push(move);
         report.journal.push({ ...entry, status: "awaiting_answer" });
         report.edited_copies.push(editedCopy(move));
@@ -2318,23 +2488,45 @@ export function createFixtureBackend(
     }
     const remaining: FixtureRedeployMove[] = [];
     for (const move of state.redeploy.moves) {
+      if (!moveNamed(move) || !isPlanned(move) || skipGone(move)) {
+        remaining.push(move);
+        continue;
+      }
       emit(onProgress, { done: done++, total, name: nameOf(move.skillId) });
       await pause(Math.max(20, Math.min(160, 2400 / Math.max(total, 1))));
       const skill = state.skills.find((s) => s.dto.id === move.skillId);
-      const rowId = `${move.skillId}:${move.tool}`;
-      const named = answers.find(
-        (a) => a.question === "occupied" && a.skill_id === move.skillId && a.folder_key === move.folderKey,
-      );
+      const { rowId } = move;
+      const named = answers.find((a) => a.question === "occupied" && namesMove(a, move));
       const answer = named?.question === "occupied" ? named : undefined;
       const base = {
+        project_id: move.projectId ?? null,
         skill_id: move.skillId,
         skill_name: nameOf(move.skillId),
         folder_key: move.folderKey,
         path: move.to,
         cause: "correction" as const,
         rows: [{ id: rowId, tool: move.tool, from: move.from, entry_id: null as string | null }],
+        identity: null as string | null,
         overwritten: false,
       };
+      const stored = rowOf(move);
+      if (isBlocked(move)) {
+        // A Disable that did not finish: nothing re-recorded, still pending.
+        remaining.push(move);
+        report.moves.push({ ...base, status: { status: "skipped", reason: "disable_unfinished" } });
+        continue;
+      }
+      if (!movesOnDisk(move)) {
+        if (stored) stored.tool = move.folderKey;
+        delete projectOf(move)?.places?.[rowId];
+        report.moves.push({
+          ...base,
+          status: move.recordOnly
+            ? { status: "unchanged" }
+            : { status: "skipped", reason: stored?.status === "disabled" ? "disabled" : "not_deployed" },
+        });
+        continue;
+      }
       // An answer names the move's rows and the place it showed (Rust
       // `execute`): another is stale, the move fails and nothing is touched.
       if (answer && (answer.path !== move.to || answer.row_ids.join() !== rowId)) {
@@ -2343,15 +2535,26 @@ export function createFixtureBackend(
           ...base,
           status: {
             status: "failed",
-            error: { code: "NOT_FOUND", kind: "redeploy_question", id: answer.row_ids.join(",") },
+            error:
+              answer.path !== move.to
+                ? { code: "NOT_FOUND", kind: "target", id: answer.path }
+                : { code: "NOT_FOUND", kind: "redeploy_question", id: answer.row_ids.join(",") },
           },
         });
         continue;
       }
-      if (move.occupied && !answer) {
+      // An Overwrite is about what its question showed (Rust `shown_copies`):
+      // without its token, or for another folder since, it is refused and what
+      // is there now is asked about.
+      const shown = answer && shownCopy(answer.identity, occupiedQuestion(move), answer.path);
+      const applies = shown !== undefined && shown.entry === move.newEntry && shown.content === move.newContent;
+      const unusable = answer?.decision === "overwrite" && (!shown || (move.occupied && !applies));
+      if (unusable) report.refused_answers.push(refusedAnswer(answer.path, occupiedQuestion(move), move.projectId));
+      if (move.occupied && (!answer || unusable)) {
         remaining.push(move);
         report.moves.push({
           ...base,
+          identity: issueOccupied(move),
           status: { status: "failed", error: targetExists(move.to, false, skill) },
         });
         // The edited old copy is asked in the same ask (Sol 104).
@@ -2365,7 +2568,18 @@ export function createFixtureBackend(
         if (move.edited) report.edited_copies.push(editedCopy(move, true));
         continue;
       }
-      const target = skill?.dto.targets.find((t) => t.tool === move.tool);
+      const project = projectOf(move);
+      const assignment = project?.assignments.find((a) => a.id === rowId);
+      if (project && assignment) {
+        // The rows of one folder collapse into one (spec Q24).
+        project.assignments = project.assignments.filter(
+          (a) => a === assignment || a.skill_id !== move.skillId || a.tool !== move.folderKey,
+        );
+        assignment.tool = move.folderKey;
+        assignment.synced_at = now();
+        delete project.places?.[rowId];
+      }
+      const target = project ? undefined : skill?.dto.targets.find((t) => t.tool === move.tool);
       if (target) {
         target.tool = move.folderKey;
         target.target_path = move.to;
@@ -2375,7 +2589,7 @@ export function createFixtureBackend(
       if (overwritten) move.occupied = false;
       // An answer asked ahead of this move: its row, the old copy's path and its token.
       const settled = answerNow(
-        answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from),
+        answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from && a.project_id === (move.projectId ?? null)),
         rowId,
         move,
       );
@@ -2387,7 +2601,7 @@ export function createFixtureBackend(
       } else {
         move.entryId = `journal-${(nextJournalEntry += 1)}`;
         // Refused by the question it answered, the moved row; the copy asks a new one.
-        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, rowId));
+        if (settled === "changed") report.refused_answers.push(refusedAnswer(move.from, rowId, move.projectId));
         awaiting.push(move);
         report.edited_copies.push(editedCopy(move));
         report.moves.push({
@@ -2403,22 +2617,38 @@ export function createFixtureBackend(
     for (const a of answers) {
       if (
         a.question === "edited_copy" &&
-        !state.redeploy.awaiting.some((m) => m.entryId === a.entry_id) &&
+        !state.redeploy.awaiting.some((m) => m.entryId === a.entry_id && !waitsForSuccessor(m.tool)) &&
         !(
           shownCopy(a.identity, a.entry_id, a.path) &&
-          state.redeploy.moves.some((m) => `${m.skillId}:${m.tool}` === a.entry_id && m.from === a.path)
+          state.redeploy.moves.some(
+            (m) => m.rowId === a.entry_id && m.from === a.path && a.project_id === (m.projectId ?? null),
+          )
         )
       ) {
-        report.refused_answers.push(refusedAnswer(a.path, a.entry_id));
+        report.refused_answers.push(refusedAnswer(a.path, a.entry_id, a.project_id));
       }
-      if (
-        a.question === "occupied" &&
-        !state.redeploy.moves.some((m) => m.skillId === a.skill_id && m.folderKey === a.folder_key)
-      ) {
-        report.refused_answers.push(refusedAnswer(a.path, a.row_ids.join(",")));
+      if (a.question === "occupied" && !state.redeploy.moves.some((m) => isPlanned(m) && !folderGone(m) && namesMove(a, m))) {
+        report.refused_answers.push(refusedAnswer(a.path, a.row_ids.join(","), a.project_id));
       }
     }
     state.redeploy = { moves: remaining, awaiting };
+    for (const from of selectedBefore) {
+      const to = toolByKey(from)!.key;
+      report.rekeyed.push({ project_id: null, from, to });
+      const selected = state.settings.global_selected_tools ?? [];
+      state.settings.global_selected_tools = [...new Set(selected.map((tool) => (tool === from ? to : tool)))];
+    }
+    for (const project of state.projects) {
+      // The entries offered, and each one a move of this run emptied.
+      const stale = staleProjectTools(project).filter(
+        ({ from }) =>
+          staleBefore.some((entry) => entry.project_id === project.id && entry.from === from) ||
+          report.moves.some((moved) => moved.project_id === project.id && moved.rows.some((row) => row.tool === from)),
+      );
+      report.rekeyed.push(...stale);
+      const became = new Map(stale.map((entry) => [entry.from, entry.to]));
+      project.tools = [...new Set(project.tools.map((tool) => became.get(tool) ?? tool))];
+    }
     return { report, skills: skillsDto(), preview: redeployPreview() };
   };
 
@@ -2644,7 +2874,7 @@ export function createFixtureBackend(
   const handlers = {
     getSettings: async () => {
       await pause(40);
-      return clone(state.settings);
+      return settingsDto();
     },
     updateSetting: async (update) => {
       await pause(60);
@@ -2670,7 +2900,7 @@ export function createFixtureBackend(
       await pause(60);
       return { finished: null, preview: redeployPreview() };
     },
-    redeployDeployments: async (answers, onProgress) => redeployDeployments(answers, onProgress),
+    redeployDeployments: async (request, onProgress) => redeployDeployments(request, onProgress),
     getToolStatus: async () => {
       await pause(80);
       return toolStatus();
@@ -3081,6 +3311,11 @@ export function createFixtureBackend(
       const project = findProject(projectId);
       const resolved = expandHome(path);
       if (state.projects.some((p) => p !== project && p.path === resolved)) fail({ code: "DUPLICATE_PROJECT", path: resolved });
+      // Rust `SkillStore::update_project_path`: every recorded place follows the root.
+      const moved = (path: string) => (path.startsWith(`${project.path}/`) ? resolved + path.slice(project.path.length) : path);
+      for (const [id, place] of Object.entries(project.places ?? {})) project.places![id] = moved(place);
+      for (const move of [...state.redeploy.moves, ...state.redeploy.awaiting])
+        if (move.projectId === projectId) Object.assign(move, { from: moved(move.from), to: moved(move.to) });
       Object.assign(project, { path: resolved, name: basename(resolved), path_exists: true, updated_at: now() });
       return viewOf(project);
     },
@@ -3088,17 +3323,26 @@ export function createFixtureBackend(
       await pause(250);
       const project = findProject(projectId);
       for (const tool of tools) {
-        if (!projectCatalog().some((t) => t.key === tool)) fail({ code: "UNKNOWN_TOOL", tool });
+        if (!projectCatalog().some((t) => t.key === projectEntryKey(tool))) fail({ code: "UNKNOWN_TOOL", tool });
       }
       const dropped = project.tools.filter((t) => !tools.includes(t));
       // Rust `configure_project_tools_unlocked`: a dropped Tool whose project
       // folder a kept Tool still uses (Trae and Trae CN) leaves its rows.
-      const keptFolders = new Set(tools.map(projectFolderOf));
-      const goneFolders = new Set(dropped.map(projectFolderOf).filter((folder) => !keptFolders.has(folder)));
-      const report = removal(removeAssignments(project, (a) => !goneFolders.has(projectFolderOf(a.tool))));
-      const stuck = new Set(
-        project.assignments.filter((a) => goneFolders.has(projectFolderOf(a.tool))).map((a) => projectFolderOf(a.tool)),
+      // (A kept key no catalog lists holds its folder too, unless that folder's
+      // own entry is being dropped.)
+      const listed = (tool: string) => projectEntryKey(tool) === tool;
+      const entryDropped = (folder: string) => dropped.some((tool) => listed(tool) && projectFolderOf(tool) === folder);
+      const keptFolders = new Set(
+        tools.filter((tool) => listed(tool) || !entryDropped(projectFolderOf(tool))).map(projectFolderOf),
       );
+      const goneFolders = new Set(dropped.map(projectFolderOf).filter((folder) => !keptFolders.has(folder)));
+      // A dropped harness's own rows under a key that is not its folder's go
+      // with it, whoever still serves the folder.
+      const goes = (a: StoredAssignment) =>
+        !tools.includes(a.tool) &&
+        (goneFolders.has(projectFolderOf(a.tool)) || (dropped.includes(a.tool) && projectFolderOf(a.tool) !== a.tool));
+      const report = removal(removeAssignments(project, (a) => !goes(a)));
+      const stuck = new Set(project.assignments.filter(goes).map((a) => projectFolderOf(a.tool)));
       project.tools = [...tools, ...dropped.filter((t) => stuck.has(projectFolderOf(t)))];
       if (gitignore) project.gitignore = { in_gitignore: gitignore.add_to_gitignore, in_exclude: gitignore.add_to_exclude };
       project.updated_at = now();
@@ -3169,7 +3413,16 @@ export function createFixtureBackend(
         // Rust: the folder's disabled intent (any row `disabled`) or a skill
         // disabled at skill grain answers Disabled.
         const off = existing.disabled || isDisabledAssignment(existing);
-        return outcomeOf(project, existing, off ? skippedDisabled : { status: "already_assigned" });
+        if (off) return outcomeOf(project, existing, skippedDisabled);
+        // Rust: what the project view marks waiting (`redeploy::pending_in_project`).
+        const waitsAt = pendingPlace(project, { skill_id: skillId, tool: projectFolderOf(tool) });
+        return outcomeOf(
+          project,
+          existing,
+          waitsAt !== null
+            ? { status: "skipped", reason: { reason: "redeploy_pending", path: waitsAt } }
+            : { status: "already_assigned" },
+        );
       });
       return { view: viewOf(project), report: { items, skipped_projects: [] } };
     },

@@ -7,6 +7,7 @@
 export type { CommandError } from "../../bindings";
 export type { ProjectDto } from "../../bindings";
 export type { ProjectToolDto } from "../../bindings";
+export type { HarnessRekey } from "../../bindings";
 export type { ProjectSkillAssignmentDto } from "../../bindings";
 export type { ProjectViewDto } from "../../bindings";
 export type { AssignmentDecision } from "../../bindings";

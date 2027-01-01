@@ -56,14 +56,15 @@ export const commands = {
 	 */
 	getRedeployLaunchCheck: () => __TAURI_INVOKE<RedeployLaunchCheck>("get_redeploy_launch_check"),
 	/**
-	 *  Redeploy: move every global Deployment placement says belongs somewhere
-	 *  else — deploy first, switch the rows with a journal, remove only what is
-	 *  provably ours — answering the one ask's `answers` from an earlier run of
-	 *  the same operator action. Answers the report, the catalog read after it
-	 *  and the preview of what is still pending; streams progress. Not
-	 *  cancellable.
+	 *  Redeploy: move every Deployment, global or in a project, placement says
+	 *  belongs somewhere else — deploy first, switch the rows with a journal, remove only what is
+	 *  provably ours. `request` is the work an offer showed, done or refused whole
+	 *  (`REDEPLOY_PREVIEW_CHANGED`), or the answers to the one ask that run raised.
+	 *  Answers one report over both scopes, the catalog
+	 *  read after it and the preview of what is still pending; the project world
+	 *  re-reads its own views. Streams progress. Not cancellable.
 	 */
-	redeployDeployments: (answers: RedeployAnswer[], onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { answers, onProgress }),
+	redeployDeployments: (request: RedeployRequest, onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { request, onProgress }),
 	getToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_tool_status"),
 	getProjectToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_project_tool_status"),
 	/**
@@ -457,6 +458,11 @@ tool: string;
 /**  Where the row records its artifact. */
 path: string } |
 /**
+ *  A redeploy did nothing: what it would do is not what its offer showed any
+ *  more. The operator is shown what there is now, and decides again.
+ */
+{ code: "REDEPLOY_PREVIEW_CHANGED" } |
+/**
  *  A sync target is occupied by a folder the app does not own. Every
  *  producer's row carries what the one overwrite ask shows (D12): the
  *  path, the folder's modification time and whether its content is
@@ -578,7 +584,13 @@ detail: string } |
 /**  The path the write was asked to create. */
 path: string;
 /**  Where its folder physically leads. */
-resolved: string; reason: DestinationRefusal } |
+resolved: string; reason: DestinationRefusal;
+/**
+ *  With `useUnknown`: the name of the `local` skill whose recorded source
+ *  path (`resolved`, as recorded) is not absolute, so nothing says which
+ *  folder it is. Re-pointing that skill settles it. `null` otherwise.
+ */
+relativeSourceOf: string | null } |
 /**
  *  An Update replayed the operator's invocation Edit onto new upstream
  *  bytes whose own invocation mode disagrees with both the Edit's base
@@ -633,7 +645,34 @@ export type DestinationRefusal =
  *  pending until the operator moves that folder aside. `resolved` is the
  *  new place. Raised by the redeploy (`core::redeploy`).
  */
-"cannotReplaceSafely";
+"cannotReplaceSafely" |
+/**
+ *  The new place is, holds, leads to or lies in the folder a skill was added
+ *  from (`resolved`, a `local` skill's source): the operator's own, so nothing
+ *  is written there, taken over as a Deployment, or replaced. Raised by the
+ *  redeploy.
+ */
+"localSource" |
+/**
+ *  Another live Deployment is recorded at the new place (`resolved`), and
+ *  what is there is not what this move would deploy: replacing it would
+ *  take that Deployment. Raised by the redeploy.
+ */
+"usedByDeployment" |
+/**
+ *  What is at `resolved` (a recorded Deployment, a local source, or the new
+ *  place itself) could not be read, so whether writing at the new place would
+ *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
+ *  said to be in the way. Raised by the redeploy.
+ */
+"useUnknown" |
+/**
+ *  A project's live assignment records the place, or its entry: a folder that
+ *  is a global one as well (the home folder registered as a project). What is
+ *  there is the project's, so Import neither deploys over it nor removes it.
+ *  Raised by Onboarding import.
+ */
+"projectDeployment";
 
 /**
  *  What the operator asked to disable or enable. Crosses the wire as itself:
@@ -700,6 +739,8 @@ export type EditedCopy = {
 	 *  checked again later: an answer is then refused.
 	 */
 	identity: string | null,
+	/**  The project it was deployed in; `None`: globally. */
+	project_id: string | null,
 	skill_id: string,
 	skill_name: string,
 	/**  The key of the row that owned it. */
@@ -707,8 +748,9 @@ export type EditedCopy = {
 	path: string,
 	modified_at: number | null,
 	/**
-	 *  The detected harnesses that read its folder: if it is left, it stays
-	 *  visible in each.
+	 *  The detected harnesses known to read its folder: if it is left, it
+	 *  stays visible in each. Empty for a project folder no harness deploys to
+	 *  now means its readers are unknown, not that it has none.
 	 */
 	readers: string[],
 	/**
@@ -813,6 +855,13 @@ export type GitSourceResolution = {
 export type GitignoreStatusDto = {
 	in_gitignore: boolean,
 	in_exclude: boolean,
+};
+
+/**  A harness entry stored under a key the project catalog lists no more. */
+export type HarnessRekey = {
+	/**  The catalog entry it becomes. */
+	to: string,
+	waits: RekeyWait,
 };
 
 /**
@@ -1068,6 +1117,7 @@ export type InvocationOverride = {
 export type JournalOutcome = {
 	/**  The journal entry. */
 	entry_id: string,
+	project_id: string | null,
 	skill_id: string,
 	skill_name: string,
 	/**  The key of the row that owned the old artifact. */
@@ -1075,6 +1125,12 @@ export type JournalOutcome = {
 	/**  The old artifact. */
 	path: string,
 	status: JournalStatus,
+	/**
+	 *  What an `unfinished` one waits for, when the operator can settle it: a
+	 *  skill whose source cannot be located (`DESTINATION_REFUSED` `useUnknown`
+	 *  with `relativeSourceOf`).
+	 */
+	error: CommandError | null,
 };
 
 export type JournalStatus =
@@ -1111,15 +1167,18 @@ export type LeftBehind = {
 
 /**  An old artifact the redeploy left on disk: a duplicate of a moved skill. */
 export type LeftBehindCopy = {
+	/**  The project it was deployed in; `None`: globally. */
+	project_id: string | null,
 	skill_id: string,
 	skill_name: string,
 	tool: string,
 	path: string,
 	reason: RedeployLeftReason,
 	/**
-	 *  The detected harnesses that read its folder: the copy is still
+	 *  The detected harnesses known to read its folder: the copy is still
 	 *  visible in each. None are named where what is at `path` was not
-	 *  established to be the skill's copy (`replaced`, `stale`).
+	 *  established to be the skill's copy (`replaced`, `stale`), nor for a
+	 *  project folder no harness deploys to now, whose readers are unknown.
 	 */
 	readers: string[],
 	/**
@@ -1276,6 +1335,7 @@ export type LocalSkillCandidate = {
  *  folder row where another harness had the skill live (spec Q24).
  */
 export type LostDisable = {
+	project_id: string | null,
 	skill_id: string,
 	skill_name: string,
 	/**  The key of the disabled row. */
@@ -1585,6 +1645,12 @@ export type ProjectSkillAssignmentDto = {
 	 *  presentation only).
 	 */
 	deployed: boolean,
+	/**
+	 *  Where the Deployment is recorded, while a redeploy has to move it to the
+	 *  folder this row is listed under (`redeploy::pending_in_project`): `status`
+	 *  speaks of that old place. A re-sync does not move it.
+	 */
+	pending_move_from: string | null,
 };
 
 /**  Why a project sync left a whole project alone. */
@@ -1679,7 +1745,14 @@ export type ProjectSyncSkip =
  *  assignment of a disabled skill is recorded `Disabled`, not synced) —
  *  see **Disabled** in `CONTEXT.md`. Only Enable re-materialises it.
  */
-{ reason: "disabled" };
+{ reason: "disabled" } |
+/**
+ *  Assign only: the folder's Deployment of this skill is recorded at `path`,
+ *  out of place, and nothing of it in the folder. Moving it is the
+ *  redeploy's (`core::redeploy`), as `REDEPLOY_PENDING` says of a global
+ *  one: a second copy is never written beside it.
+ */
+{ reason: "redeploy_pending"; path: string };
 
 /**
  *  Roll-up of a project's assignments as shown on the project list.
@@ -1699,6 +1772,13 @@ export type ProjectToolDto = {
 	 *  (Trae and Trae CN share `trae`) and never derives a folder from a path.
 	 */
 	folder_key: string,
+	/**
+	 *  `tool` is no entry of the project catalog any more (a harness absorbed
+	 *  into a group since, or a retired one): what it becomes, and what that
+	 *  waits for (`redeploy::pending_in_project`). Until then it is configured,
+	 *  and can be dropped, under this very key.
+	 */
+	rekey: HarnessRekey | null,
 };
 
 /**
@@ -1807,30 +1887,46 @@ export type RedeployAnswer =
 /**
  *  The folder in a move's way (`TARGET_EXISTS`): Overwrite or Keep.
  *  `row_ids` are the move's rows as the ask's report listed them
- *  (`RedeployMove.rows`); the move must still be exactly those rows.
+ *  (`RedeployMove.rows`); the move must still be exactly those rows, in the
+ *  same scope (`RedeployMove.project_id`). `identity` is the token that
+ *  question carried (`RedeployMove.identity`): an Overwrite is about what
+ *  was shown then, never about what the path holds since. Keep replaces
+ *  nothing and needs none.
  */
-{ question: "occupied"; skill_id: string; folder_key: string; row_ids: string[]; path: string; decision: OverrideDecision } |
+{ question: "occupied"; project_id: string | null; skill_id: string; folder_key: string; row_ids: string[]; path: string; identity: string | null; decision: OverrideDecision } |
 /**
  *  An edited old copy: delete it, or leave it (disowned). `entry_id` is
  *  the question that asked (`EditedCopy.entry_id`): its journal entry,
  *  or — asked ahead of its move — the moved row whose old artifact it
  *  is. `identity` is the token that question carried: the answer is about
- *  what was shown then, never about what its path holds since.
+ *  what was shown then, never about what its path holds since. `project_id`
+ *  is the question's scope (`EditedCopy.project_id`), checked with the rest
+ *  and carried on a refusal: by then the question may be gone.
  */
-{ question: "edited_copy"; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
+{ question: "edited_copy"; project_id: string | null; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
 
-/**  Why a move moves — counting only; the mechanism is one. */
+/**
+ *  Why a move is planned: its rows' place is wrong (`correction`), or only
+ *  their keys are (`migration`).
+ */
 export type RedeployCause = "correction" | "migration";
 
-/**  Moves per cause at one scope. */
+/**  A scope's planned work, by whether anything on disk moves. */
 export type RedeployCounts = {
-	/**  The Deployment's place on disk changes (its folder or its mode). */
-	correction: number,
+	/**  A live Deployment is not at its place, or not in its mode. */
+	moves: number,
 	/**
-	 *  Only the record changes: rows converted into their folder's one row,
-	 *  at the path they already have.
+	 *  Only the record changes: rows converted into their folder's one row
+	 *  where they already are, a switched-off or never-deployed one pointed at
+	 *  its folder.
 	 */
-	migration: number,
+	records: number,
+	/**
+	 *  What no run would do anything about yet: the skill is switched off and
+	 *  its Disable did not finish (`RedeploySkip::DisableUnfinished`). Known, and
+	 *  never offered as work.
+	 */
+	blocked: number,
 };
 
 export type RedeployKept = "declined";
@@ -1849,32 +1945,40 @@ export type RedeployLeftReason =
 /**  Something else occupies the old path since it was journaled. */
 "replaced" |
 /**
- *  Its skill is gone, or its journal entry could not be read: nothing
- *  was touched.
+ *  Its skill, or the project Deployment that moved, is gone, or its
+ *  journal entry could not be read: nothing was touched.
  */
 "stale" |
 /**  Its removal failed or was refused. */
 "removal_failed" |
 /**
  *  A live Deployment (the journaled new one, or another row's) lies
- *  inside it, or resolves into it through an aliased folder: removing it
- *  would remove that Deployment too.
+ *  inside it, or is reached through it (an aliased folder, a link to this
+ *  one): removing it would take that Deployment too.
  */
 "holds_deployment" |
+/**
+ *  It is, or holds, a folder the operator added a skill from, or the link
+ *  that folder was recorded through: theirs, whatever was deployed there.
+ */
+"local_source" |
 /**
  *  Another live row records it (`in_use_by`): it stays as that row's
  *  Deployment, whatever its content — the removal's in-use rule.
  */
 "in_use" |
 /**
- *  A recorded Deployment could not be read, so whether it is this
- *  folder, or lies inside it, is unknown: kept, and no longer journaled.
- *  Nobody is named.
+ *  A recorded Deployment, or a local source, could not be read, so whether it
+ *  is this folder, or lies inside it, is unknown: kept, and no longer
+ *  journaled. Nobody is named. (A source whose recorded path is not absolute
+ *  keeps the entry journaled instead: `JournalOutcome::error`.)
  */
 "use_unknown";
 
 /**  One move: a skill's rows that land in one Deployment folder. */
 export type RedeployMove = {
+	/**  The project whose Deployment moves; `None`: a global one. */
+	project_id: string | null,
 	skill_id: string,
 	skill_name: string,
 	/**  The Deployment folder the rows land in. */
@@ -1886,26 +1990,62 @@ export type RedeployMove = {
 	rows: MovedRow[],
 	status: RedeployStatus,
 	/**
+	 *  The token issued for the question this move raises (a `TARGET_EXISTS`
+	 *  `failed`), which an Overwrite answer names back
+	 *  (`core::shown_copies`). `None` when no question was raised, or what is
+	 *  in the way could not be read to be checked again: an Overwrite is then
+	 *  refused.
+	 */
+	identity: string | null,
+	/**
 	 *  The operator's Overwrite replaced the folder that stood at the new
 	 *  place (round 20 #70): recorded in the run beside `kept`.
 	 */
 	overwritten: boolean,
 };
 
-/**  What a redeploy would do, answered before anything is written. */
+/**
+ *  What a redeploy would do, answered before anything is written. Three kinds
+ *  of work, told apart here once so that no surface calls a record a move:
+ *  Deployments that move on disk (`moves`), records that change with nothing
+ *  moved (`records`, `harness_entries`), and old copies still owed (`journal`).
+ */
 export type RedeployPreview = {
 	/**  Global Deployments whose place differs from placement's answer. */
 	global: RedeployCounts,
 	/**
+	 *  The same for every project whose folder is there. A project whose
+	 *  folder is missing counts nothing until it is back: a run could not move
+	 *  it.
+	 */
+	projects: RedeployCounts,
+	/**
+	 *  Stored harness keys to rewrite with nothing deployed under them: a
+	 *  project's harness entries ([`stale_project_tools`]) and the saved
+	 *  selection's. (A row's own key is rewritten by its move.)
+	 */
+	harness_entries: number,
+	/**
 	 *  Journal entries still owed: an old artifact a crash left, or an edited
-	 *  copy awaiting the operator's answer.
+	 *  copy awaiting the operator's answer (a missing project's aside).
 	 */
 	journal: number,
 	/**
-	 *  The harnesses (registry keys) whose Deployments move, in first-seen
-	 *  order — what the launch offer names.
+	 *  The harnesses (stored keys) whose Deployments move, in first-seen
+	 *  order: what the launch offer says moves.
 	 */
 	harnesses: string[],
+	/**
+	 *  The harnesses only records of which change: what it says is updated. One
+	 *  with a Deployment to move is in `harnesses` too.
+	 */
+	record_harnesses: string[],
+	/**
+	 *  The work itself, opaque: what a run of this offer names back
+	 *  ([`RedeployRequest::Offered`]), so that it does this or nothing. Equal for
+	 *  the same work ([`Work::fingerprint`]); empty when there is none.
+	 */
+	fingerprint: string,
 };
 
 /**  A streamed step of the redeploy. */
@@ -1942,7 +2082,33 @@ export type RedeployReport = {
 	 *  rows or place changed fails that move instead.)
 	 */
 	refused_answers: RefusedAnswer[],
+	/**
+	 *  Projects with work this run could not do because their folder is
+	 *  missing: one entry each, whatever it held, every row left as recorded.
+	 */
+	skipped_projects: ProjectSkipped[],
+	/**
+	 *  Stored harness keys that name no entry any more, rewritten as the one
+	 *  they became: a project's harnesses and the saved selection. (A row's own
+	 *  key is rewritten by its move.)
+	 */
+	rekeyed: RekeyedHarness[],
 };
+
+/**  What a run is asked to do. Input only. */
+export type RedeployRequest =
+/**
+ *  The work an offer showed, by its [`RedeployPreview::fingerprint`]. Planned
+ *  again under the guard: if it is not that work any more, nothing is done
+ *  (`REDEPLOY_PREVIEW_CHANGED`).
+ */
+{ request: "offered"; fingerprint: string } |
+/**
+ *  The answers to the one ask the run raised: only the moves and the old copies
+ *  they name, each as the ask showed it. Work that appeared since waits for the
+ *  next offer.
+ */
+{ request: "answered"; answers: RedeployAnswer[] };
 
 /**
  *  `redeploy_deployments`' answer: its report, the catalog read after it and
@@ -1958,7 +2124,14 @@ export type RedeploySkip =
 /**  Disabled: re-recorded with nothing written (Enable deploys it there). */
 "disabled" |
 /**  Never deployed (no claim): re-recorded with nothing written. */
-"not_deployed";
+"not_deployed" |
+/**
+ *  Its skill is off everywhere, but the Disable left the artifact on disk
+ *  (ADR-0002): nothing was written **or** re-recorded, or the artifact
+ *  would lose its row. Still pending; finishing the Disable, or Enable,
+ *  frees it.
+ */
+"disable_unfinished";
 
 export type RedeployStatus =
 /**  Deployed at the new place and every old artifact settled. */
@@ -1975,8 +2148,8 @@ export type RedeployStatus =
 /**  Not moved: the operator kept the folder in the way. Still pending. */
 { status: "kept"; reason: RedeployKept } |
 /**
- *  Re-recorded at the new place with nothing written, or (a skill whose
- *  Disable left an artifact) not touched.
+ *  Nothing written, by design: re-recorded at the new place, or
+ *  (`disable_unfinished`) not even that.
  */
 { status: "skipped"; reason: RedeploySkip } |
 /**  Not moved; nothing was switched. Still pending. */
@@ -2022,9 +2195,33 @@ export type RefreshSkipReason =
  *  question's identity — the journal entry, or the move's rows).
  */
 export type RefusedAnswer = {
+	/**  The project the answer named; `None`: a global Deployment. */
+	project_id: string | null,
 	/**  The path the answer's ask showed. */
 	path: string,
 	error: CommandError,
+};
+
+/**  What an entry's new key waits for. */
+export type RekeyWait =
+/**  A Deployment of it that a redeploy moves. */
+"move" |
+/**  Nothing but the run that updates the record. */
+"record" |
+/**
+ *  The harness it became, which is not detected: no run touches it
+ *  ([`waits_for_successor`]).
+ */
+"successor" |
+/**  A Disable that did not finish, which holds the Deployment where it is. */
+"disable";
+
+/**  One stored harness key rewritten ([`RedeployReport::rekeyed`]). */
+export type RekeyedHarness = {
+	/**  The project whose harness entry it was; `None`: the saved selection. */
+	project_id: string | null,
+	from: string,
+	to: string,
 };
 
 export type RelinkOutcome = {

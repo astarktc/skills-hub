@@ -53,6 +53,7 @@ export type {
   RedeployPreview,
   RedeployProgress,
   RedeployReport,
+  RedeployRequest,
   RedeployResultDto,
 } from "../../bindings";
 export type { FeaturedSkillDto } from "../../bindings";

@@ -526,6 +526,7 @@ fn disabling_a_skill_covers_global_targets_and_project_assignments() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -565,6 +566,7 @@ fn a_disabled_skill_is_never_rematerialised_by_any_automatic_pass() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -716,6 +718,7 @@ fn a_new_assignment_of_a_disabled_skill_is_recorded_disabled_not_synced() {
     let report = assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -750,6 +753,7 @@ fn enabling_a_skill_resyncs_every_disabled_row_and_clears_the_marker() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -801,6 +805,7 @@ fn enabling_a_skill_skips_a_project_whose_folder_is_missing() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1118,6 +1123,7 @@ fn an_intent_only_assignment_is_unassigned_without_touching_its_path() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1173,6 +1179,7 @@ fn failed_project_enable(f: &Fixture) -> (ProjectRecord, PathBuf) {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1245,6 +1252,7 @@ fn failed_project_enable_never_makes_a_foreign_folder_ours() {
             |f, project, _| match project_sync::toggle_skill_assignment(
                 &f.store,
                 &central_repo_of(&f.store),
+                &Default::default(),
                 &project.id,
                 &f.skill_id,
                 "claude_code",
@@ -1389,6 +1397,7 @@ fn propagation_never_overwrites_a_path_the_row_does_not_own() {
             last_error: Some("target exists".into()),
             synced_at: None,
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();
@@ -1462,6 +1471,7 @@ fn a_folder_that_appears_after_a_skill_disable_survives_delete_at_both_scopes() 
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1571,6 +1581,7 @@ fn delete_disabled_skill_settles_rows_and_cascade() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1634,6 +1645,7 @@ fn partial_skill_disable_resync_skips_error_assignments() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1651,6 +1663,7 @@ fn partial_skill_disable_resync_skips_error_assignments() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &beta,
         NOW,
@@ -1709,6 +1722,7 @@ fn partial_skill_disable_resync_skips_error_assignments() {
     let assign = assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -1843,6 +1857,7 @@ fn disabled_virtual_group_assignment_enables_once() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -2034,6 +2049,7 @@ fn synced_then_disabled_project_enable(
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -2225,6 +2241,7 @@ fn enable_admission_keeps_the_ownership_of_a_failed_removal() {
     assign_skill_to_project_tools(
         &f.store,
         &central_repo_of(&f.store),
+        &Default::default(),
         &project.id,
         &f.skill_id,
         NOW,
@@ -2879,11 +2896,14 @@ fn a_pair_disable_of_amp_keeps_the_link_kimis_live_row_records() {
 fn after_the_redeploy_each_pair_disable_removes_its_own_artifact() {
     let (f, shared) = legacy_amp_kimi_pair();
     let roots = HostRoots::under_home(f.home());
+    let offered = crate::core::redeploy::preview(&f.store, &roots, &Default::default()).unwrap();
     crate::core::redeploy::redeploy(
         &f.store,
         &roots,
         &central_repo_of(&f.store),
-        &[],
+        &crate::core::redeploy::RedeployRequest::Offered {
+            fingerprint: offered.fingerprint,
+        },
         NOW,
         |_| {},
     )

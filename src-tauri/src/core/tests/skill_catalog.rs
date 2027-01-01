@@ -355,6 +355,7 @@ fn seed_assignment(
             last_error: None,
             synced_at,
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .expect("add assignment");

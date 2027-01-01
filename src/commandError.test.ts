@@ -202,12 +202,21 @@ describe("describeCommandError", () => {
           path: "/home/u/.xum/skills/alpha",
           resolved: "/home/u/.xum/skills/alpha",
           reason: "cannotReplaceSafely",
+          relativeSourceOf: null,
         },
         t,
       ),
     ).toBe(
       'errors.destinationRefused.cannotReplaceSafely {"path":"/home/u/.xum/skills/alpha","resolved":"/home/u/.xum/skills/alpha"}',
     );
+  });
+
+  it("names the skill to re-point when its source's path is not absolute, for DESTINATION_REFUSED useUnknown", () => {
+    const error = { code: "DESTINATION_REFUSED", path: "/p/skills/alpha", resolved: "skills/beta", reason: "useUnknown" } as const;
+    expect(describeCommandError({ ...error, relativeSourceOf: "beta" }, t)).toBe(
+      'errors.destinationRefused.relativeSource {"path":"/p/skills/alpha","resolved":"skills/beta","name":"beta"}',
+    );
+    expect(describeCommandError({ ...error, relativeSourceOf: null }, t)).toContain("errors.destinationRefused.useUnknown ");
   });
 
   it("names the path and what to check for REMOVAL_PERMISSION_DENIED, keeping the I/O chain out of the copy", () => {

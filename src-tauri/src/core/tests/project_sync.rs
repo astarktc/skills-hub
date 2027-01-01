@@ -373,6 +373,7 @@ fn unassign_failure_keeps_the_row_as_error_and_reports_the_path() {
     let outcome = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1296,6 +1297,7 @@ fn fanout_assigns_every_tool_in_caller_order() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "cursor"]),
@@ -1353,6 +1355,7 @@ fn fanout_reports_already_assigned_as_data_and_does_not_duplicate() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "cursor"]),
@@ -1399,6 +1402,7 @@ fn fanout_isolates_an_unknown_tool_and_continues() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "no-such-tool", "cursor"]),
@@ -1456,6 +1460,7 @@ fn fanout_reports_a_sync_failure_with_the_kept_error_row() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["cursor"]),
@@ -1517,6 +1522,7 @@ fn fanout_propagates_a_refused_settlement_instead_of_reporting_it_settled() {
     let err = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["cursor"]),
@@ -1664,6 +1670,7 @@ fn project_fanout_uses_persisted_project_tools() {
     let report = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -1705,6 +1712,7 @@ fn project_fanout_raises_typed_not_found_for_project_and_skill() {
     let err = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         "missing-project",
         &skill.id,
         1,
@@ -1721,6 +1729,7 @@ fn project_fanout_raises_typed_not_found_for_project_and_skill() {
     let err = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         "missing-skill",
         1,
@@ -1752,6 +1761,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let report = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1768,6 +1778,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let err = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1788,6 +1799,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let report = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "no-such-tool",
@@ -1878,6 +1890,7 @@ fn toggle_assigns_then_unassigns_from_the_stored_state() {
     let first = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1904,6 +1917,7 @@ fn toggle_assigns_then_unassigns_from_the_stored_state() {
     let second = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1934,6 +1948,7 @@ fn toggle_raises_typed_not_found_for_unknown_project() {
     let err = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         "missing",
         "skill",
         "claude_code",
@@ -2061,6 +2076,7 @@ fn toggle_on_reports_a_sync_failure_with_the_kept_row() {
     let outcome = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2113,6 +2129,7 @@ fn unassign_skill_from_project_clears_every_tool_of_that_skill_only() {
     let assigned = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -2267,6 +2284,7 @@ fn bulk_assign_into_a_missing_project_folder_skips_the_project() {
     let report = project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2291,6 +2309,7 @@ fn toggle_on_into_a_missing_project_folder_skips_the_project() {
     let outcome = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2320,6 +2339,7 @@ fn colliding_row(store: &SkillStore, project: &ProjectRecord, skill: &SkillRecor
     project_sync::toggle_skill_assignment(
         store,
         &central_repo_of(store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2377,15 +2397,10 @@ fn asked_path(store: &SkillStore, project_id: &str, skill_id: &str, tool: &str) 
         return String::new();
     };
     let project = store.get_project_by_id(project_id).unwrap().unwrap();
-    project_sync::resolve_assignment_artifact(
-        Path::new(&project.path),
-        project_sync::deploy_adapter(tool).unwrap(),
-        &row,
-        || Ok(None),
-    )
-    .unwrap()
-    .map(|path| path.to_string_lossy().into_owned())
-    .unwrap_or_default()
+    project_sync::resolve_assignment_artifact(Path::new(&project.path), &row, || Ok(None))
+        .unwrap()
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// One answer for one (project, skill, claude_code) pair, at the path the
@@ -2581,6 +2596,7 @@ fn enable_first_sync_into_a_missing_project_folder_skips_the_project() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &gone.id,
         &skill.id,
         "pi",
@@ -2654,6 +2670,7 @@ fn a_project_path_that_is_a_file_is_a_missing_folder() {
     let report = project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2682,6 +2699,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2690,6 +2708,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "pi",
@@ -2699,6 +2718,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &other.id,
         2000,
@@ -2711,6 +2731,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     match project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "pi",
@@ -2786,6 +2807,7 @@ fn a_project_root_that_vanishes_at_parent_creation_is_not_recreated() {
         let report = assign_skill_to_tools(
             &store,
             &central_repo_of(&store),
+            &Default::default(),
             &project,
             &skill,
             &keys(&[tool]),
@@ -2909,6 +2931,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let report = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -2932,6 +2955,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let again = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["trae_cn"]),
@@ -2947,6 +2971,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let toggled = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae_cn",
@@ -2973,6 +2998,7 @@ fn dropping_one_of_two_harnesses_sharing_a_folder_keeps_its_deployments() {
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3026,6 +3052,7 @@ fn dropping_a_harness_removes_its_legacy_assignment_and_keeps_the_folders_row() 
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3050,6 +3077,7 @@ fn dropping_a_harness_removes_its_legacy_assignment_and_keeps_the_folders_row() 
             content_hash: crate::core::content_identity::read(
                 crate::core::content_identity::Source::Directory(&old),
             ),
+            target_path: Some(old.to_string_lossy().into_owned()),
             ..folder_row.clone()
         })
         .unwrap();
@@ -3094,6 +3122,7 @@ fn dropping_the_last_harness_serving_a_folder_removes_the_folders_rows() {
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3213,6 +3242,7 @@ fn seed_trae_row(
         last_error: (!owned).then(|| "an earlier first sync failed".to_string()),
         synced_at: owned.then_some(1500),
         content_hash: None,
+        target_path: None,
         created_at: 1500,
     };
     store.add_project_skill_assignment(&record).unwrap();
@@ -3345,6 +3375,7 @@ fn a_settlement_never_makes_a_sibling_naming_another_artifact_its_owner() {
     let toggled = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae",
@@ -3424,6 +3455,7 @@ fn hard_linked_names_never_share_ownership() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae",
@@ -3460,6 +3492,7 @@ fn siblings_recording_the_same_path_settle_each_by_its_own_sync() {
             "pa-trae_cn",
             crate::core::skill_store::AssignmentTransition::SyncCompleted {
                 mode: SyncMode::Copy,
+                target_path: &artifact.to_string_lossy(),
                 synced_at: 1500,
                 content_hash: crate::core::content_identity::read(
                     crate::core::content_identity::Source::Directory(&artifact),
@@ -3876,4 +3909,256 @@ fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_deploy() {
         "{:?}",
         report.items[0].status
     );
+}
+
+// ---------------------------------------------------------------------------
+// A row records where its Deployment was written (round 20 ticket 11)
+// ---------------------------------------------------------------------------
+
+/// A Kilo assignment as 1.3.6 left it: its link at the project's
+/// `.kilocode/skills/alpha`, recorded there by the V13 backfill, while Kilo's
+/// project dir is `.kilo/skills` now. Answers the old place and the new one.
+fn unmoved_kilo_row(
+    store: &SkillStore,
+    project: &ProjectRecord,
+    skill: &SkillRecord,
+) -> (std::path::PathBuf, std::path::PathBuf) {
+    let old = Path::new(&project.path)
+        .join(".kilocode/skills")
+        .join(&skill.name);
+    our_link(skill, &old);
+    store
+        .add_project_skill_assignment(&crate::core::skill_store::ProjectSkillAssignmentRecord {
+            id: "pa-kilo".to_string(),
+            project_id: project.id.clone(),
+            skill_id: skill.id.clone(),
+            skill_name: skill.name.clone(),
+            tool: "kilo_code".to_string(),
+            mode: SyncMode::Symlink,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1500),
+            content_hash: None,
+            created_at: 1500,
+            target_path: Some(old.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+    let new = Path::new(&project.path)
+        .join(".kilo/skills")
+        .join(&skill.name);
+    (old, new)
+}
+
+fn present(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+/// Until the redeploy moves it, a row whose harness's project dir was
+/// corrected keeps its old meaning in every mutation (ADR-0007 rule 2): the
+/// listing finds it, a re-sync, Disable, Enable and an unassign act at the
+/// recorded place, and nothing is written to or read from the new dir. A
+/// reader that re-derived the path would read the row as missing, write a
+/// second copy, or report the old link removed and orphan it.
+#[test]
+fn an_unmoved_row_is_read_written_and_removed_where_it_was_deployed() {
+    use crate::core::environment::HostRoots;
+    use crate::core::skill_disable::{disable_targets, enable_targets, DisableScope};
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    let central = central_repo_of(&store);
+    let roots = HostRoots::under_home(&tmp.path().join("home"));
+    let (old, new) = unmoved_kilo_row(&store, &project, &skill);
+    let status = || row_of(&store, &project, &skill, "kilo_code").map(|row| row.status);
+
+    assert_eq!(
+        list_reconciled(&store, &project.id)[0].status,
+        SyncStatus::Synced
+    );
+
+    fs::remove_file(&old)
+        .or_else(|_| fs::remove_dir(&old))
+        .unwrap();
+    let report = project_sync::resync_project(&store, &central, &project.id, 2000).unwrap();
+    assert_eq!(report.synced(), 1, "{report}");
+    assert!(present(&old), "re-synced where it was deployed");
+
+    let scope = DisableScope::Skill {
+        skill_id: skill.id.clone(),
+    };
+    disable_targets(&store, &central, &roots, &scope, 3000).unwrap();
+    assert!(!present(&old), "Disable takes the artifact off disk");
+    assert_eq!(status(), Some(SyncStatus::Disabled));
+    enable_targets(&store, &central, &roots, &scope, 4000).unwrap();
+    assert!(present(&old), "Enable deploys it at its recorded place");
+    assert_eq!(status(), Some(SyncStatus::Synced));
+    assert!(!present(&new), "no mutation wrote the corrected dir");
+
+    let report = crate::core::artifact_removal::remove_skill(&store, &central, &roots, &skill.id)
+        .expect("delete");
+    assert!(report.record_deleted, "{report}");
+    assert_eq!(report.targets[0].path, old, "{report}");
+    assert!(!present(&old), "Delete never orphans the old link");
+}
+
+/// The recorded place is a stored string, so a removal is claimed inside the
+/// project folders managed for the row's harness, as they are now and as they
+/// were: a record naming another folder of the project is refused, whatever
+/// link stands there.
+#[test]
+fn a_recorded_place_outside_the_harness_project_folders_is_never_removed() {
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    unmoved_kilo_row(&store, &project, &skill);
+    let stray = project_dir.join("Documents/alpha");
+    our_link(&skill, &stray);
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE project_skill_assignments SET target_path = ?1",
+            [stray.to_string_lossy()],
+        )
+        .unwrap();
+
+    let report = project_sync::unassign_skill_from_project(
+        &store,
+        &central_repo_of(&store),
+        &project.id,
+        &skill.id,
+    )
+    .unwrap();
+
+    assert!(
+        matches!(
+            &report.targets[0].status,
+            crate::core::artifact_removal::RemovalTargetStatus::Failed {
+                error: crate::core::errors::CommandError::RemovalRefused {
+                    reason: crate::core::errors::RemovalRefusal::ResolvesElsewhere,
+                    ..
+                }
+            }
+        ),
+        "{report}"
+    );
+    assert!(present(&stray));
+    assert_eq!(
+        row_of(&store, &project, &skill, "kilo_code")
+            .unwrap()
+            .status,
+        SyncStatus::Error,
+        "the row is kept (ADR-0002)"
+    );
+}
+
+/// Goose's project folder is the AGENTS group's now, and its unmoved row
+/// still serves it from `.goose/skills`: a bulk assign to the project's
+/// `.agents/skills` is told to move it first. "Already assigned" would claim
+/// the skill is where the group reads, and a second row would be a duplicate
+/// the redeploy has to collapse. An unticked group entry takes its own rows
+/// with it, whatever absorbed harness the project still has stored.
+#[test]
+fn a_folder_whose_only_row_has_not_moved_is_pending_not_assigned() {
+    let (_db_dir, store) = make_store();
+    let tmp = tempfile::tempdir().unwrap();
+    let skill_dir = make_skill_dir(tmp.path(), "alpha");
+    let project_dir = tmp.path().join("proj");
+    fs::create_dir_all(&project_dir).unwrap();
+    let (project, skill) = register_project_and_skill(
+        &store,
+        &project_dir.to_string_lossy(),
+        "alpha",
+        &skill_dir.to_string_lossy(),
+    );
+    let central = central_repo_of(&store);
+    let (kilo_place, _) = unmoved_kilo_row(&store, &project, &skill);
+    let old = project_dir.join(".goose/skills/alpha");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::rename(&kilo_place, &old).unwrap();
+    rusqlite::Connection::open(store.db_path())
+        .unwrap()
+        .execute(
+            "UPDATE project_skill_assignments SET tool = 'goose', target_path = ?1",
+            [old.to_string_lossy()],
+        )
+        .unwrap();
+    add_tools(&store, &project, &["goose", "agents_skills"]);
+
+    let report = project_sync::assign_skill_to_project_tools(
+        &store,
+        &central,
+        &Default::default(),
+        &project.id,
+        &skill.id,
+        2000,
+    )
+    .unwrap();
+
+    assert_eq!(report.items.len(), 1, "one folder: {report}");
+    assert!(
+        matches!(
+            &report.items[0].status,
+            ProjectSyncOutcomeStatus::Skipped {
+                reason: project_sync::ProjectSyncSkip::RedeployPending { path }
+            } if Path::new(path) == old
+        ),
+        "{report}"
+    );
+    assert!(!present(&project_dir.join(".agents/skills/alpha")));
+
+    // The group's own row, beside Goose's.
+    let ours = project_dir.join(".agents/skills/alpha");
+    our_link(&skill, &ours);
+    let goose = row_of(&store, &project, &skill, "goose").unwrap();
+    store
+        .add_project_skill_assignment(&crate::core::skill_store::ProjectSkillAssignmentRecord {
+            id: "pa-group".to_string(),
+            tool: "agents_skills".to_string(),
+            target_path: Some(ours.to_string_lossy().into_owned()),
+            ..goose
+        })
+        .unwrap();
+    let report = project_sync::assign_skill_to_project_tools(
+        &store,
+        &central,
+        &Default::default(),
+        &project.id,
+        &skill.id,
+        2000,
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            report.items[0].status,
+            ProjectSyncOutcomeStatus::AlreadyAssigned
+        ),
+        "{report}"
+    );
+
+    crate::core::project_ops::configure_project_tools(
+        &store,
+        &central,
+        &project.id,
+        &keys(&["goose"]),
+        None,
+    )
+    .unwrap();
+    assert!(!present(&ours), "the unticked entry's Deployment goes");
+    assert!(present(&old), "Goose's own stays until it moves");
 }

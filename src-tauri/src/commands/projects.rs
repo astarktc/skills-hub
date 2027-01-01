@@ -1,14 +1,18 @@
+use std::collections::HashMap;
+
 use specta::Type;
 use tauri::State;
 
-use crate::core::environment::home_dir;
+use crate::core::environment::{home_dir, HostRoots};
 use crate::core::gitignore::{self, IgnoreUpdateOptions};
 use crate::core::placement::Folded;
 use crate::core::project_ops::{
     self, ProjectDto, ProjectSkillAssignmentDto, ProjectToolDto, ProjectView,
 };
 use crate::core::project_sync::{self, ProjectSyncReport, ToggleOutcome};
+use crate::core::redeploy;
 use crate::core::skill_store::{ProjectSkillAssignmentRecord, SkillStore};
+use crate::core::tool_adapters::installed_set_in;
 
 use super::CommandError;
 use crate::core::artifact_removal::RemovalReport;
@@ -37,7 +41,12 @@ pub struct ProjectViewDto {
     pub rewrote_statuses: bool,
 }
 
-fn to_project_view_dto(view: ProjectView) -> ProjectViewDto {
+/// `pending`: where the project's Deployments still are that a redeploy would
+/// move, by skill and folder (`redeploy::pending_in_project`).
+fn to_project_view_dto(
+    view: ProjectView,
+    mut pending: HashMap<(String, String), String>,
+) -> ProjectViewDto {
     ProjectViewDto {
         project: view.project,
         tools: view.tools,
@@ -45,7 +54,10 @@ fn to_project_view_dto(view: ProjectView) -> ProjectViewDto {
             .assignments
             .assignments
             .into_iter()
-            .map(to_assignment_dto)
+            .map(|folded| {
+                let key = (folded.skill_id.clone(), folded.tool.clone());
+                to_assignment_dto(folded, pending.remove(&key))
+            })
             .collect(),
         reconciled: view.assignments.reconciled,
         rewrote_statuses: view.assignments.rewrote_statuses,
@@ -54,9 +66,12 @@ fn to_project_view_dto(view: ProjectView) -> ProjectViewDto {
 
 /// The view of `project_id`, read outside any critical section.
 fn view_of(store: &SkillStore, project_id: &str) -> anyhow::Result<ProjectViewDto> {
-    Ok(to_project_view_dto(project_ops::project_view(
-        store, project_id,
-    )?))
+    let pending =
+        redeploy::pending_in_project(store, &installed_set_in(&HostRoots::resolve()?), project_id)?;
+    Ok(to_project_view_dto(
+        project_ops::project_view(store, &pending.harnesses, project_id)?,
+        pending.places,
+    ))
 }
 
 #[tauri::command]
@@ -237,6 +252,7 @@ pub async fn toggle_project_skill_assignment(
         let outcome = project_sync::toggle_skill_assignment(
             &store,
             &central_dir,
+            &installed_set_in(&HostRoots::resolve()?),
             &projectId,
             &skillId,
             &tool,
@@ -257,7 +273,10 @@ pub async fn toggle_project_skill_assignment(
     .map_err(CommandError::from_anyhow)
 }
 
-fn to_assignment_dto(folded: Folded<ProjectSkillAssignmentRecord>) -> ProjectSkillAssignmentDto {
+fn to_assignment_dto(
+    folded: Folded<ProjectSkillAssignmentRecord>,
+    pending_move_from: Option<String>,
+) -> ProjectSkillAssignmentDto {
     let Folded { row: record, facts } = folded;
     ProjectSkillAssignmentDto {
         id: record.id,
@@ -273,6 +292,7 @@ fn to_assignment_dto(folded: Folded<ProjectSkillAssignmentRecord>) -> ProjectSki
         created_at: record.created_at,
         disabled: facts.disabled,
         deployed: facts.deployed,
+        pending_move_from,
     }
 }
 
@@ -411,6 +431,7 @@ pub async fn bulk_assign_skill(
         let report = project_sync::assign_skill_to_project_tools(
             &store,
             &central_dir,
+            &installed_set_in(&HostRoots::resolve()?),
             &projectId,
             &skillId,
             now_ms(),

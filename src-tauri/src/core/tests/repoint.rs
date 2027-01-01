@@ -486,6 +486,7 @@ fn git_repoint_to_another_repo_propagates_every_existing_scope() {
             last_error: None,
             synced_at: Some(1),
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();

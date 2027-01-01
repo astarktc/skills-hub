@@ -53,6 +53,7 @@ function toolRecords(projectId: string, tools: string[]): ProjectToolDto[] {
     project_id: projectId,
     tool,
     folder_key: tool,
+    rekey: null,
   }));
 }
 
@@ -75,6 +76,7 @@ function assignmentRecord(
     created_at: 1,
     disabled: false,
     deployed: true,
+    pending_move_from: null,
   };
 }
 
@@ -1695,6 +1697,25 @@ describe("useProjectState reloadViews (another world moved Deployments)", () => 
     });
 
     expect(callsTo("getProjectView")).toEqual([["p2"]]);
+  });
+
+  it("re-reads every project's row, the selected one's or not", async () => {
+    const { result } = await renderReady();
+    await withSelectedProject(result, ["claude_code"]);
+    const passThrough = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation((command: CommandName, ...args: unknown[]) =>
+      command === "listProjects"
+        ? (passThrough(command) as Promise<ProjectDto[]>).then((projects) =>
+            projects.map((project) => ({ ...project, tool_count: 7 })),
+          )
+        : passThrough(command, ...args),
+    );
+
+    await act(async () => {
+      await result.current.reloadViews();
+    });
+
+    expect(result.current.projects.map((project) => project.tool_count)).toEqual([7]);
   });
 
   it("reads no placement views a surface never asked for", async () => {

@@ -125,6 +125,10 @@ pub enum SignalError {
     /// conflict's other copies — left it in place. `detail` is diagnostic
     /// text, not user copy. Owned by `core::onboarding_import`.
     IdentityUnknown { path: String, detail: String },
+    /// What a redeploy would do is not what the operator was shown: refused under
+    /// the guard with nothing touched (spec: "the preview changed under the
+    /// confirmation"). Owned by `core::redeploy`.
+    RedeployPreviewChanged,
     /// A removal (Delete, Disable, unassign, an overwrite's replacement,
     /// Import's original removal, the git cache's clean retry and age-out)
     /// was refused at physical admission: the entry `path` physically names —
@@ -180,6 +184,7 @@ pub enum SignalError {
         path: String,
         resolved: String,
         reason: DestinationRefusal,
+        relative_source_of: Option<String>,
     },
 }
 
@@ -285,6 +290,9 @@ impl fmt::Display for SignalError {
             SignalError::CredentialStoreUnavailable { detail } => {
                 write!(f, "OS credential store unavailable: {detail}")
             }
+            SignalError::RedeployPreviewChanged => {
+                write!(f, "what the redeploy would do changed since it was shown")
+            }
             SignalError::IdentityUnknown { path, detail } => {
                 write!(f, "content could not be compared: {path}: {detail}")
             }
@@ -318,10 +326,11 @@ impl fmt::Display for SignalError {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             } => {
                 write!(
                     f,
-                    "write to {path} refused ({reason:?}): its folder resolves to {resolved}"
+                    "write to {path} refused ({reason:?}, relative source of {relative_source_of:?}): its folder resolves to {resolved}"
                 )
             }
         }
@@ -421,6 +430,25 @@ pub enum DestinationRefusal {
     /// pending until the operator moves that folder aside. `resolved` is the
     /// new place. Raised by the redeploy (`core::redeploy`).
     CannotReplaceSafely,
+    /// The new place is, holds, leads to or lies in the folder a skill was added
+    /// from (`resolved`, a `local` skill's source): the operator's own, so nothing
+    /// is written there, taken over as a Deployment, or replaced. Raised by the
+    /// redeploy.
+    LocalSource,
+    /// Another live Deployment is recorded at the new place (`resolved`), and
+    /// what is there is not what this move would deploy: replacing it would
+    /// take that Deployment. Raised by the redeploy.
+    UsedByDeployment,
+    /// What is at `resolved` (a recorded Deployment, a local source, or the new
+    /// place itself) could not be read, so whether writing at the new place would
+    /// change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
+    /// said to be in the way. Raised by the redeploy.
+    UseUnknown,
+    /// A project's live assignment records the place, or its entry: a folder that
+    /// is a global one as well (the home folder registered as a project). What is
+    /// there is the project's, so Import neither deploys over it nor removes it.
+    /// Raised by Onboarding import.
+    ProjectDeployment,
 }
 
 /// Why Move Library folder refused a destination (the backend classifies;
@@ -505,6 +533,9 @@ pub enum CommandError {
         /// Where the row records its artifact.
         path: String,
     },
+    /// A redeploy did nothing: what it would do is not what its offer showed any
+    /// more. The operator is shown what there is now, and decides again.
+    RedeployPreviewChanged,
     /// A sync target is occupied by a folder the app does not own. Every
     /// producer's row carries what the one overwrite ask shows (D12): the
     /// path, the folder's modification time and whether its content is
@@ -697,6 +728,10 @@ pub enum CommandError {
         /// Where its folder physically leads.
         resolved: String,
         reason: DestinationRefusal,
+        /// With `useUnknown`: the name of the `local` skill whose recorded source
+        /// path (`resolved`, as recorded) is not absolute, so nothing says which
+        /// folder it is. Re-pointing that skill settles it. `null` otherwise.
+        relative_source_of: Option<String>,
     },
     /// An Update replayed the operator's invocation Edit onto new upstream
     /// bytes whose own invocation mode disagrees with both the Edit's base
@@ -888,6 +923,7 @@ impl From<SignalError> for CommandError {
             SignalError::CredentialStoreUnavailable { detail } => {
                 CommandError::CredentialStoreUnavailable { detail }
             }
+            SignalError::RedeployPreviewChanged => CommandError::RedeployPreviewChanged,
             SignalError::IdentityUnknown { path, detail } => {
                 CommandError::IdentityUnknown { path, detail }
             }
@@ -919,10 +955,12 @@ impl From<SignalError> for CommandError {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             } => CommandError::DestinationRefused {
                 path,
                 resolved,
                 reason,
+                relative_source_of,
             },
         }
     }

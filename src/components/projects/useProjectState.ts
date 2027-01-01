@@ -120,10 +120,11 @@ export type ProjectState = {
   /**
    * Re-read what this world shows after another world's mutation moved its
    * Deployments and answered no project view (Move Library folder re-points
-   * every project link and settles a failed one `error`): the selected
-   * project's matrix, and the placement views once a surface has read them
-   * (never read is never shown — the next surface reads fresh). Read
-   * failures keep what is shown; nothing throws.
+   * every project link and settles a failed one `error`; the redeploy moves
+   * them and re-keys a project's harnesses): the selected
+   * project's matrix, the placement views once a surface has read them
+   * (never read is never shown — the next surface reads fresh) and every
+   * project's row. Read failures keep what is shown; nothing throws.
    */
   reloadViews: () => Promise<void>;
   resyncProject: () => Promise<ProjectSyncReport>;
@@ -641,6 +642,8 @@ export function useProjectState(deps: ProjectStateDeps = {}): ProjectState {
     }
     if (placementReadRef.current > 0) reads.push(loadPlacementViews());
     await Promise.all(reads);
+    // Every other project's row (its counts and status) moved too.
+    await invokeTauri("listProjects").then(setProjects, () => {});
   }, [applyView, converge, loadPlacementViews]);
   const placementOf = useCallback(
     (skillId: string) => skillPlacement(projects, placementViews, skillId),

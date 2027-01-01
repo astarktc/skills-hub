@@ -1596,6 +1596,114 @@ fn apply_global_tool_config_refuses_a_reader_only_harness() {
     assert_eq!(store.get_setting("global_selected_tools_v1").unwrap(), None);
 }
 
+/// A selection saved while Clawdbot and MoltBot were harnesses of their own
+/// turns OpenClaw on, whichever row holds it: read as an unknown key it would
+/// silently stop deploying there (round 20 Q6).
+#[test]
+fn a_selection_under_a_retired_key_selects_the_harness_it_became() {
+    for (row, stored, expected) in [
+        (
+            "global_selected_tools_v1",
+            r#"["clawdbot","claude_code","moltbot"]"#,
+            vec!["openclaw", "claude_code"],
+        ),
+        (
+            "global_selected_folders_v2",
+            r#"["moltbot","claude_code","openclaw","ghost"]"#,
+            vec!["openclaw", "claude_code"],
+        ),
+    ] {
+        let (dir, store) = make_store();
+        raw(&store, row, stored);
+        assert_eq!(
+            effective_global_tool_targets(&store, &HostRoots::under_home(dir.path())).unwrap(),
+            expected,
+            "{row}"
+        );
+    }
+}
+
+/// The one-time translation of the old harness row keeps a retired key as it is
+/// stored: re-keying it is the redeploy's, once its successor is on the machine.
+#[test]
+fn the_folder_translation_leaves_a_retired_key_to_the_redeploy() {
+    let (_dir, store) = make_store();
+    raw(
+        &store,
+        "global_selected_tools_v1",
+        r#"["moltbot","claude_code"]"#,
+    );
+    assert!(super::migrate_tool_selection_to_folders(&store).unwrap());
+    assert_eq!(
+        store
+            .get_setting("global_selected_folders_v2")
+            .unwrap()
+            .as_deref(),
+        Some(r#"["moltbot","claude_code"]"#)
+    );
+}
+
+/// Saving the selection for another reason (the page sends back what it read, so
+/// `openclaw` for a stored `clawdbot`) leaves a retired key as it is stored:
+/// what is recorded under one waits for its successor, and re-keying is the
+/// redeploy's. Turning the harness off still takes it out, and a harness added
+/// beside it is saved.
+#[test]
+fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
+    let stored = "global_selected_folders_v2";
+    for (row, before, change, after) in [
+        // Only the scan preference changes.
+        (stored, r#"["clawdbot","pi"]"#, None, r#"["clawdbot","pi"]"#),
+        (
+            stored,
+            r#"["moltbot","clawdbot","openclaw"]"#,
+            None,
+            r#"["openclaw","moltbot","clawdbot"]"#,
+        ),
+        (
+            "global_selected_tools_v1",
+            r#"["clawdbot"]"#,
+            None,
+            r#"["clawdbot"]"#,
+        ),
+        (
+            stored,
+            r#"["clawdbot","pi"]"#,
+            Some(vec!["openclaw", "pi", "cursor"]),
+            r#"["clawdbot","pi","cursor"]"#,
+        ),
+        (
+            stored,
+            r#"["clawdbot","pi"]"#,
+            Some(vec!["pi"]),
+            r#"["pi"]"#,
+        ),
+    ] {
+        let (dir, store) = make_store();
+        raw(&store, row, before);
+        let read = load_settings(&store, &MemoryStore::new(), dir.path())
+            .unwrap()
+            .global_selected_tools
+            .unwrap();
+        let selected = change.map_or(read, |keys| keys.into_iter().map(str::to_string).collect());
+
+        let saved = apply_setting(
+            &store,
+            &MemoryStore::new(),
+            dir.path(),
+            SettingUpdate::GlobalToolConfig {
+                selected_tools: selected.clone(),
+                scan_selected_only: true,
+            },
+        )
+        .unwrap();
+
+        assert_eq!(store.get_setting(stored).unwrap().as_deref(), Some(after));
+        assert_eq!(saved.global_selected_tools, Some(selected), "{before}");
+        assert!(saved.scan_selected_tools_only);
+    }
+}
+
 /// Round 20 relabels (Xum, Devin, QwenPaw, Zenflow) keep every stored key: a
 /// selection saved under the old keys still saves and reads back unchanged.
 #[test]

@@ -16,6 +16,7 @@ import {
   aheadMoveRows,
   askRowCopy,
   askRowLabels,
+  askRowWhere,
   editedCopyHints,
   keepAllLine,
   overwriteRowKey,
@@ -217,8 +218,8 @@ function AskRow({
   const consequenceId = useId()
   const heading =
     row.question === 'editedCopy'
-      ? t('overwriteAsk.editedChoiceLabel', { name: row.skillName, tool: row.toolLabel })
-      : t('overwriteAsk.choiceLabel', { name: row.skillName, tool: row.toolLabel })
+      ? t('overwriteAsk.editedChoiceLabel', { name: row.skillName, tool: askRowWhere(row, t) })
+      : t('overwriteAsk.choiceLabel', { name: row.skillName, tool: askRowWhere(row, t) })
   return (
     <li className="flex flex-col gap-1.5 px-3 py-2">
       <div className="flex items-start justify-between gap-3">

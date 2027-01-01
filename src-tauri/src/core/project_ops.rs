@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use specta::Type;
+use std::collections::HashMap;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -11,6 +12,7 @@ use super::gitignore::{self, IgnoreUpdateOptions};
 use super::mutation_guard;
 use super::placement::{self, ScopeKind};
 use super::project_sync::{self, AssignmentListing};
+use super::redeploy::HarnessRekey;
 use super::skill_store::{ProjectAggregate, ProjectRecord, ProjectToolRecord, SkillStore};
 use super::sync_status::{ProjectSyncStatus, SyncMode, SyncStatus};
 use super::tool_adapters;
@@ -38,6 +40,11 @@ pub struct ProjectToolDto {
     /// key its assignment rows carry, so a matrix column reads its cells by it
     /// (Trae and Trae CN share `trae`) and never derives a folder from a path.
     pub folder_key: String,
+    /// `tool` is no entry of the project catalog any more (a harness absorbed
+    /// into a group since, or a retired one): what it becomes, and what that
+    /// waits for (`redeploy::pending_in_project`). Until then it is configured,
+    /// and can be dropped, under this very key.
+    pub rekey: Option<HarnessRekey>,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -62,6 +69,10 @@ pub struct ProjectSkillAssignmentDto {
     /// a Disable or unassign would remove (`placement::FolderFacts::deployed`;
     /// presentation only).
     pub deployed: bool,
+    /// Where the Deployment is recorded, while a redeploy has to move it to the
+    /// folder this row is listed under (`redeploy::pending_in_project`): `status`
+    /// speaks of that old place. A re-sync does not move it.
+    pub pending_move_from: Option<String>,
 }
 
 pub fn project_name_from_path(path: &str) -> String {
@@ -124,8 +135,13 @@ pub(crate) fn project_root_present(project_path: &std::path::Path) -> bool {
     project_path.is_dir()
 }
 
-/// A project's configured Tools as wire rows.
-pub fn project_tool_dtos(store: &SkillStore, project_id: &str) -> Result<Vec<ProjectToolDto>> {
+/// A project's configured Tools as wire rows; `rekeys` is what a redeploy still
+/// has to rename among them (`redeploy::pending_in_project`).
+pub fn project_tool_dtos(
+    store: &SkillStore,
+    rekeys: &HashMap<String, HarnessRekey>,
+    project_id: &str,
+) -> Result<Vec<ProjectToolDto>> {
     Ok(store
         .list_project_tools(project_id)?
         .into_iter()
@@ -133,6 +149,7 @@ pub fn project_tool_dtos(store: &SkillStore, project_id: &str) -> Result<Vec<Pro
             id: r.id,
             project_id: r.project_id,
             folder_key: project_sync::project_folder(&r.tool),
+            rekey: rekeys.get(&r.tool).cloned(),
             tool: r.tool,
         })
         .collect())
@@ -153,11 +170,15 @@ pub struct ProjectView {
     pub assignments: AssignmentListing,
 }
 
-pub fn project_view(store: &SkillStore, project_id: &str) -> Result<ProjectView> {
+pub fn project_view(
+    store: &SkillStore,
+    rekeys: &HashMap<String, HarnessRekey>,
+    project_id: &str,
+) -> Result<ProjectView> {
     let record = require_project(store, project_id)?;
     Ok(ProjectView {
         project: to_project_dto(&record, store)?,
-        tools: project_tool_dtos(store, project_id)?,
+        tools: project_tool_dtos(store, rekeys, project_id)?,
         assignments: project_sync::list_assignments_with_staleness(store, project_id)?,
     })
 }
@@ -325,10 +346,20 @@ pub(crate) fn configure_project_tools_unlocked(
         // its own legacy rows always, as before rows were per folder; the
         // folder's rows only when no kept harness still serves the folder
         // (Trae and Trae CN share `.trae/skills`, keyed `trae`).
+        // A kept key the project catalog lists no more (a harness absorbed
+        // into the group since, a retired one) has its own legacy rows, and
+        // is served in the folder by what was assigned since: it holds the
+        // folder too, unless the folder's own entry is being dropped, which is
+        // the operator taking that folder's Deployments out.
         let folder = project_sync::project_folder(&record.tool);
+        let listed = |key: &str| tool_adapters::project_entry_key(key) == key;
+        let in_folder = |key: &str| project_sync::project_folder(key) == folder;
+        let entry_dropped = persisted
+            .iter()
+            .any(|row| listed(&row.tool) && in_folder(&row.tool) && !tools.contains(&row.tool));
         let served = tools
             .iter()
-            .any(|kept| project_sync::project_folder(kept) == folder);
+            .any(|kept| in_folder(kept) && (listed(kept) || !entry_dropped));
         let mut row_keys: Vec<String> = Vec::new();
         if !(served && placement::is_folder_row(ScopeKind::Project, &record.tool)) {
             row_keys.push(record.tool.clone());

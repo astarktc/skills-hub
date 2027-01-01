@@ -39,6 +39,7 @@ use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+use super::assignment_paths::{dir_in_1_3_6, dirs_in_1_3_6};
 use super::environment::HostRoots;
 use super::errors::SignalError;
 use super::skill_store::{
@@ -50,8 +51,9 @@ use super::tool_adapters::reads::{
     CLAUDE_PROJECT_DIR, CLAUDE_SKILLS,
 };
 use super::tool_adapters::{
-    adapter_by_key, catalog_rows, deletable_skills_dirs_in, former_skills_dirs_in,
-    project_skills_dir_in, reader_only_harnesses, skills_dir_in, ToolAdapter, ToolId,
+    adapter_by_key, catalog_rows, current_key, deletable_skills_dirs_in, former_skills_dirs_in,
+    is_retired_key, join_relative, project_skills_dir_in, reader_only_harnesses, skills_dir_in,
+    ToolAdapter, ToolId,
 };
 
 /// The two deployment scopes, without their roots (folder identity needs none).
@@ -67,13 +69,6 @@ pub enum PlacementScope<'a> {
     /// Under the operator's host roots.
     Global(&'a HostRoots),
     /// Under one project's root folder.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "the project folder cards and overrides read it (tickets 13, 15)"
-        )
-    )]
     Project(&'a Path),
 }
 
@@ -104,9 +99,22 @@ impl InstalledSet {
         }
     }
 
+    /// Whether the harness `key` names is detected (a retired key's successor,
+    /// `tool_adapters::current_key`).
     pub fn contains(&self, key: &str) -> bool {
-        self.keys.contains(key)
+        self.keys.contains(current_key(key))
     }
+}
+
+/// Whether what is recorded under `key` — a row, a journal entry, a project's
+/// harness entry, a place in the saved selection — stays exactly as it is
+/// because `key` is a **retired** harness's and the harness it became is not
+/// detected: only the old install, if there is one, can be reading its old
+/// folder, and it knows nothing of the new one. The one predicate of that rule;
+/// every consumer of a retired key that would move, remove, rewrite or offer
+/// anything asks here.
+pub fn waits_for_successor(key: &str, installed: &InstalledSet) -> bool {
+    is_retired_key(key) && !installed.contains(key)
 }
 
 /// The settings placement reads. Empty today: every harness is served by its
@@ -173,6 +181,7 @@ pub struct Placement {
 impl Placement {
     /// The folder serving `harness`, `None` for a key the scope does not admit.
     pub fn folder_of(&self, harness: &str) -> Option<&DeploymentFolder> {
+        let harness = current_key(harness);
         let placed = self.harnesses.iter().find(|h| h.key == harness)?;
         self.folder(placed.folder_key)
     }
@@ -352,6 +361,57 @@ pub fn managed_global_dirs(roots: &HostRoots, key: &str) -> Vec<PathBuf> {
             if !dirs.contains(&dir) {
                 dirs.push(dir);
             }
+        }
+    }
+    dirs
+}
+
+/// The skills folders an assignment row keyed `key` may lie in under
+/// `project_root`: the project counterpart of [`managed_global_dirs`]. The
+/// project skills dirs of the row's own harness and of the folder it describes,
+/// as the registry has them now and as 1.3.6 had them
+/// (`assignment_paths::dir_in_1_3_6`: a row records where its Deployment was
+/// written, which a corrected dir no longer names). A key nothing knows names
+/// no folder of its own, so its row may lie in any of them. The removal and
+/// replacement fences claim these physically; which one a row's artifact is in
+/// is the row's recorded path alone.
+pub fn managed_project_dirs(project_root: &Path, key: &str) -> Vec<PathBuf> {
+    let folder = row_folder(ScopeKind::Project, key);
+    let dirs = under_project(
+        project_root,
+        project_dirs_of(key).chain(project_dirs_of(&folder)),
+    );
+    if dirs.is_empty() {
+        return every_project_dir(project_root);
+    }
+    dirs
+}
+
+/// Every project skills folder under `project_root` the app deploys to, or
+/// deployed to before a correction or a retirement: the claim of a row whose
+/// key nothing knows ([`managed_project_dirs`]), and where Move Library folder
+/// never puts the Library.
+pub fn every_project_dir(project_root: &Path) -> Vec<PathBuf> {
+    under_project(
+        project_root,
+        catalog_rows()
+            .filter_map(|adapter| adapter.project_skills_dir)
+            .chain(dirs_in_1_3_6()),
+    )
+}
+
+/// `key`'s project skills dir now, and the one 1.3.6 deployed it into.
+fn project_dirs_of(key: &str) -> impl Iterator<Item = &'static str> {
+    let current = adapter_by_key(key).and_then(|entry| entry.project_skills_dir);
+    [current, dir_in_1_3_6(key)].into_iter().flatten()
+}
+
+/// Project-relative dirs under `project_root`, each once, in order.
+fn under_project(project_root: &Path, rels: impl Iterator<Item = &'static str>) -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in rels.map(|rel| join_relative(project_root, rel)) {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
         }
     }
     dirs
@@ -594,6 +654,70 @@ fn global_dir_readers(
     keys
 }
 
+/// The detected harnesses that read the project folder `dir` of `project_root`
+/// by default: the project counterpart of [`readers_of_global_dir`]. A project
+/// has no `also_reads`, so a harness is known to read its own project dir and
+/// the two shared folders its facts say it does. A folder no row deploys to now
+/// (a corrected one) has no **known** readers, which is not to say nobody reads
+/// it (Goose still reads `.goose/skills`): a report says so, never "nobody".
+pub fn readers_of_project_dir(
+    project_root: &Path,
+    installed: &InstalledSet,
+    dir: &Path,
+) -> Vec<&'static str> {
+    project_dir_readers(project_root, installed, dir)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// Those of [`readers_of_project_dir`] for `left` proven to show a skill twice
+/// when another copy is in `serving` ([`duplicate_readers_of_global_dirs`]).
+pub fn duplicate_readers_of_project_dirs(
+    project_root: &Path,
+    installed: &InstalledSet,
+    left: &Path,
+    serving: &Path,
+) -> Vec<&'static str> {
+    let serving = readers_of_project_dir(project_root, installed, serving);
+    project_dir_readers(project_root, installed, left)
+        .into_iter()
+        .filter(|(key, duplicates)| duplicates.lists_every_copy() && serving.contains(key))
+        .map(|(key, _)| key)
+        .collect()
+}
+
+/// [`readers_of_project_dir`], each with what it does with a duplicate.
+fn project_dir_readers(
+    project_root: &Path,
+    installed: &InstalledSet,
+    dir: &Path,
+) -> Vec<(&'static str, DuplicateBehaviour)> {
+    let rows = scope_rows(ScopeKind::Project);
+    let Some(entry) = rows
+        .iter()
+        .copied()
+        .find(|a| project_skills_dir_in(project_root, a).as_deref() == Some(dir))
+    else {
+        return Vec::new();
+    };
+    let reads = |facts: &ReadFacts, own: &ToolAdapter| {
+        own.project_skills_dir == entry.project_skills_dir
+            || reads_folder(ScopeKind::Project, facts, entry, own)
+    };
+    let adapters = rows
+        .iter()
+        .filter(|a| installed.contains(a.key()) && reads(&a.reads, a))
+        .map(|a| (a.key(), a.reads.duplicates));
+    let reader_only = reader_only_harnesses().into_iter().filter(|r| {
+        installed.contains(r.key)
+            && adapter_by_key(r.group.entry_id().as_key()).is_some_and(|own| reads(&r.reads, own))
+    });
+    adapters
+        .chain(reader_only.map(|r| (r.key, r.reads.duplicates)))
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Folder rows and legacy rows — the one rule mutations read
 // ---------------------------------------------------------------------------
@@ -630,7 +754,9 @@ pub fn folder_reachable(scope: ScopeKind, folder: &str, installed: &InstalledSet
 
 /// Whether the stored row keyed `key` is reachable for a mutation at
 /// `scope`: a folder row through its folder ([`folder_reachable`]), a legacy
-/// row through its own harness — exactly as before rows were per folder.
+/// row through its own harness — exactly as before rows were per folder. A
+/// global rule in use: a project deploys to its configured harnesses, detected
+/// or not, so nothing asks it at project scope.
 pub fn row_reachable(scope: ScopeKind, key: &str, installed: &InstalledSet) -> bool {
     if is_folder_row(scope, key) {
         folder_reachable(scope, key, installed)

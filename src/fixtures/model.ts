@@ -24,7 +24,7 @@ import type {
   SyncStatus,
   UpdateSkip,
 } from "../bindings";
-import { READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool } from "./registry";
+import { READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool, RETIRED_KEYS } from "./registry";
 
 export const HOME = "/Users/alex";
 export const CENTRAL_DIR = `${HOME}/.skillshub`;
@@ -46,7 +46,7 @@ export type FolderFacts = { disabled: boolean; deployed: boolean };
  */
 export type StoredTarget = Omit<SkillTargetDto, keyof FolderFacts> & { deployed_hash?: string | null };
 /** A stored project assignment row (the wire row less the folder's facts). */
-export type StoredAssignment = Omit<ProjectSkillAssignmentDto, keyof FolderFacts>;
+export type StoredAssignment = Omit<ProjectSkillAssignmentDto, keyof FolderFacts | "pending_move_from">;
 /** A Managed skill's stored record: its global rows unfolded. */
 export type StoredSkill = Omit<ManagedSkillDto, "targets"> & { targets: StoredTarget[] };
 
@@ -100,6 +100,12 @@ export type FixtureProject = {
   path_exists: boolean;
   tools: string[];
   assignments: StoredAssignment[];
+  /**
+   * Where a row recorded its Deployment (Rust `target_path`), by row id, for
+   * the rows that are not where their harness deploys now: a corrected project
+   * dir, until the redeploy moves them. A row absent here is in its folder.
+   */
+  places?: Record<string, string>;
   gitignore: GitignoreStatusDto;
 };
 
@@ -137,10 +143,14 @@ export const SCENARIOS: readonly ScenarioName[] = [
 ];
 
 /**
- * One global Deployment a redeploy moves (Rust `core::redeploy`): the row
- * (its key and old path) and the folder placement gives it now.
+ * One Deployment a redeploy moves (Rust `core::redeploy`): the row (its key
+ * and old path) and the folder placement gives it now.
  */
 export type FixtureRedeployMove = {
+  /** The row instance: an assignment's own id, a stable one for a global row (whose DTO has none). */
+  rowId: string;
+  /** The project whose assignment moves; absent: a global Deployment. */
+  projectId?: string;
   skillId: string;
   tool: string;
   from: string;
@@ -148,6 +158,14 @@ export type FixtureRedeployMove = {
   to: string;
   /** A different folder stands at the new place: the first run asks. */
   occupied?: boolean;
+  /** What that folder is and holds; another value once it was swapped or edited. */
+  newEntry?: string;
+  newContent?: string;
+  /**
+   * Nothing on disk is out of place, only the record: rows collapsing where
+   * they are (Rust `unchanged`). A switched-off row is one by its own status.
+   */
+  recordOnly?: boolean;
   /** The old copy was edited after Skills Hub wrote it: asked, never removed silently. */
   edited?: boolean;
   /** The journal entry that asks about the edited old copy, once the move journaled it. */
@@ -227,7 +245,17 @@ export type FixtureState = {
 // ---------------------------------------------------------------------------
 
 export function toolByKey(key: string): FixtureTool | undefined {
-  return TOOL_REGISTRY.find((tool) => tool.key === key);
+  const current = RETIRED_KEYS[key] ?? key;
+  return TOOL_REGISTRY.find((tool) => tool.key === current);
+}
+
+/** Whether `key` is a retired harness's (Rust `is_retired_key`). */
+export const isRetiredKey = (key: string): boolean => key in RETIRED_KEYS;
+
+/** The project catalog entry a stored project tool key is listed under now (Rust `project_entry_key`). */
+export function projectEntryKey(key: string): string {
+  const tool = toolByKey(key);
+  return tool === undefined ? key : tool.grouped ? VIRTUAL_GROUP_KEY : tool.key;
 }
 
 export function toolLabelOf(key: string): string {

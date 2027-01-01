@@ -20,6 +20,7 @@ fn plan_in(
         scope,
         exclude_root,
         exclude_managed_targets,
+        &Default::default(),
         &HashMap::new(),
     )
 }
@@ -226,6 +227,7 @@ fn a_group_whose_name_is_managed_carries_the_flag_and_the_skill_id() {
         &OnboardingScanScope::Installed,
         None,
         None,
+        &Default::default(),
         &managed,
     )
     .unwrap();

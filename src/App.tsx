@@ -568,12 +568,25 @@ function App() {
   const handleSyncAllNewTools = useNewHarnessesDeploy({ sync, surface, reporter, actions, t });
   // The redeploy (round 20 #108): the launch check's offer, the run and the
   // Harnesses pane's "Move N Deployments" line.
-  const redeploy = useRedeploy({ t, reporter, surface, library, toolLabelById });
-  const { pendingCount: redeployPending, run: runRedeploy } = redeploy;
+  const redeploy = useRedeploy({
+    t,
+    reporter,
+    surface,
+    library,
+    toolLabelById,
+    projectLabelById,
+    reloadProjectViews: projects.reloadViews,
+  });
+  const { line: redeployWords, run: runRedeploy, refresh: refreshRedeploy } = redeploy;
   const redeployLine = useMemo(
-    () => ({ pendingCount: redeployPending, onRun: () => void runRedeploy() }),
-    [redeployPending, runRedeploy],
+    () => ({ line: redeployWords, onRun: () => void runRedeploy() }),
+    [redeployWords, runRedeploy],
   );
+  // The pane states what is left to do as it opens, not as it was at launch.
+  const harnessesShown = surface.layer("settings")?.pane === "harnesses";
+  useEffect(() => {
+    if (harnessesShown) void refreshRedeploy();
+  }, [harnessesShown, refreshRedeploy]);
 
   // The two asks render from the surface stack and answer through it.
   const sharedDirAsk = surface.pendingAsk("sharedDir");
@@ -745,6 +758,7 @@ function App() {
             applyOutcome={applyOutcome}
             notify={notify}
             notifyError={notifyError}
+            onOpenHarnesses={handleOpenHarnesses}
           />
         ) : (
           <ExplorePage
@@ -845,7 +859,7 @@ function App() {
       <RedeployOfferDialog
         layer={surface.layer("redeployOffer")}
         labelOf={labelOfTool}
-        onAccept={() => void redeploy.acceptOffer()}
+        onAccept={(shown) => void redeploy.acceptOffer(shown)}
         onDecline={redeploy.declineOffer}
         t={t}
       />

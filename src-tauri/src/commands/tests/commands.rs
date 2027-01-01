@@ -4,6 +4,20 @@ use crate::core::errors::SignalError;
 use crate::core::global_sync::GlobalSyncError;
 use crate::core::removal_fence::{Fence, ProtectedLibrary};
 use crate::core::sync_engine::remove_path_any;
+/// A folder typed relative is stored by its full path, so it names the same
+/// folder whatever the app runs in later; every other spelling reaches core as it
+/// was typed.
+#[test]
+fn a_relative_folder_is_stored_by_its_full_path() {
+    let here = std::env::current_dir().unwrap();
+    let full = here.join("skills").join("alpha");
+    assert_eq!(stored_folder("skills/alpha"), full.to_string_lossy());
+    let absolute = full.to_string_lossy();
+    for typed in [absolute.as_ref(), "~/skills/alpha", "~", ""] {
+        assert_eq!(stored_folder(typed), typed);
+    }
+}
+
 #[test]
 fn git_repoint_refusal_crosses_the_wire_as_a_typed_error() {
     let signal = SignalError::InvalidGithubUrl { url: "bad".into() };

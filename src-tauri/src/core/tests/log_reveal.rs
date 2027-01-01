@@ -554,6 +554,7 @@ fn a_reported_target_is_selected_and_a_vanished_one_selects_its_ancestor() {
             last_error: None,
             synced_at: Some(1),
             content_hash: None,
+            target_path: None,
             created_at: 1,
         })
         .unwrap();

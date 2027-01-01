@@ -1,4 +1,5 @@
 pub mod artifact_removal;
+pub mod assignment_paths;
 pub mod cache_cleanup;
 pub mod cancel_token;
 pub mod central_repo;

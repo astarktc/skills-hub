@@ -969,7 +969,8 @@ export function removalOutcome(
  *   sentence; a failure is its error entry alone.
  * - `bulkAssign`: the count line over the Tools ("2 assigned · 1 failed ·
  *   1 skipped" — a disabled skip is recorded, not synced); nothing new to
- *   assign says so.
+ *   assign says so. A Deployment that waits to move is a skip with its own
+ *   warning: where it is, and that moving it is the redeploy's.
  * - `resync` / `resyncAll`: the count line ("12 synced · 1 failed ·
  *   1 skipped"). A project skipped whole because its folder is missing is
  *   **one** warning line ("archived-app: folder not found — Update path or
@@ -990,6 +991,7 @@ export function projectSyncOutcome(
   const { t } = ctx;
   const projectLabel = (id: string) => ctx.projectLabelById?.[id] ?? id;
   let collisions = 0;
+  let pendingMoves = 0;
   for (const item of projectDeployments(report).items) {
     // "Keep existing" in the overwrite ask (ticket 04): a quiet note, never
     // an error — the row is kept `disabled` (D9, D10).
@@ -1001,8 +1003,21 @@ export function projectSyncOutcome(
       out.notes.push(overwrittenNote(ctx, item.skill_name, item.tool, item.status.path));
       continue;
     }
-    if (item.status.status !== "failed") continue;
     const subject = { skillId: item.skill_id, skillName: item.skill_name, tool: item.tool, projectId: item.project_id };
+    // Its Deployment waits to move to the folder asked for: the way out is the
+    // redeploy, never a retry (as `REDEPLOY_PENDING` says of a global one).
+    if (item.status.status === "skipped" && item.status.reason.reason === "redeploy_pending") {
+      pendingMoves++;
+      const error: CommandError = { code: "REDEPLOY_PENDING", tool: item.tool, path: item.status.reason.path };
+      out.warnings.push({
+        title: t("projectsSurface.pendingMoveTitle", { name: item.skill_name, tool: label(ctx, item.tool) }),
+        message: errorMessage(ctx, error),
+        subject,
+        error,
+      });
+      continue;
+    }
+    if (item.status.status !== "failed") continue;
     const collision = unansweredCollision(item.status.error);
     if (collision) {
       collisions++;
@@ -1053,7 +1068,8 @@ export function projectSyncOutcome(
       if (counts.declined > 0) out.toast = toast("declined", out.notes.join("\n"));
       else if (counts.overwritten > 0)
         out.toast = toast("success", t(ctx.action === "toggleOn" ? "status.syncEnabled" : "projectsSurface.cellSynced"), detail);
-      else if (report.skipped_projects.length > 0) out.toast = toast("skipped", out.warnings[out.warnings.length - 1].title);
+      else if (report.skipped_projects.length > 0 || pendingMoves > 0)
+        out.toast = toast("skipped", out.warnings[out.warnings.length - 1].title);
       else if (counts.skipped > 0)
         out.toast = toast("skipped", t(ctx.action === "toggleOn" ? "projects.assignedWhileDisabled" : "projectsSurface.syncedWhileDisabled"));
       else out.toast = toast("success", t(ctx.action === "toggleOn" ? "status.syncEnabled" : "projectsSurface.cellSynced"));
@@ -1071,7 +1087,10 @@ export function projectSyncOutcome(
               collisions,
             }, {
               // A disabled skill's assignment is recorded, not synced: say why.
-              detail: detailOf([...(counts.skipped > 0 ? [t("projectsSurface.syncedWhileDisabled")] : []), ...out.notes]),
+              detail: detailOf([
+                ...(counts.skipped > pendingMoves ? [t("projectsSurface.syncedWhileDisabled")] : []),
+                ...out.notes,
+              ]),
             });
       return out;
     case "resync":
@@ -1424,6 +1443,15 @@ export function importOutcome(
       // The same skip policy as the bulk sync fold: a Disabled pair is
       // skipped by design, silently — never a sync failure.
       if (isDisabledSkip(target)) continue;
+      // A project's Deployment is there: left by design, never a failure to retry.
+      if (
+        target.status.status === "skipped" &&
+        target.status.error.code === "DESTINATION_REFUSED" &&
+        target.status.error.reason === "projectDeployment"
+      ) {
+        out.notes.push(`${name}: ${errorMessage(ctx, target.status.error)}`);
+        continue;
+      }
       if (target.status.status === "declined") {
         if (wentAhead) declined++;
         out.notes.push(declinedNote(ctx, name, target.tool_key));
@@ -2210,25 +2238,33 @@ export function libraryMoveOutcome(
 /** What a redeploy report counts, per move and per old copy. */
 export function redeployCounts(report: RedeployReport) {
   let moved = 0;
+  let adopted = 0;
   let failed = 0;
   let collisions = 0;
   let kept = 0;
-  let skipped = 0;
+  let recorded = 0;
+  let pointed = 0;
+  let waiting = 0;
   let overwritten = 0;
   for (const move of report.moves) {
     if (move.overwritten) overwritten += 1;
     switch (move.status.status) {
       case "moved":
-      case "adopted":
-      case "unchanged":
       case "left_old":
         moved += 1;
+        break;
+      case "adopted":
+        adopted += 1;
+        break;
+      case "unchanged":
+        recorded += 1;
         break;
       case "kept":
         kept += 1;
         break;
       case "skipped":
-        skipped += 1;
+        if (move.status.reason === "disable_unfinished") waiting += 1;
+        else pointed += 1;
         break;
       case "failed":
         if (move.status.error.code === "TARGET_EXISTS") collisions += 1;
@@ -2243,7 +2279,14 @@ export function redeployCounts(report: RedeployReport) {
     failed,
     collisions,
     kept,
-    skipped,
+    /** Recorded at the new place, where the skill already was: nothing moved in. */
+    adopted,
+    /** Records that changed with the Deployment where it already was. */
+    recorded,
+    /** Switched-off or never-deployed records pointed at their folder. */
+    pointed,
+    /** Not moved: the skill's Disable did not finish. Still pending. */
+    waiting,
     /** Moves whose folder in the way the operator's Overwrite replaced. */
     overwritten,
     review: report.edited_copies.length - keptEditedCopies(report).size + collisions,
@@ -2258,6 +2301,10 @@ export function redeployCounts(report: RedeployReport) {
     removed,
     /** Replacements cut short that stay journaled, nothing else serving the skill. */
     unfinished,
+    /** Projects left alone whole: their folder is missing. */
+    skippedProjects: report.skipped_projects.length,
+    /** Stored harness entries rewritten as the harness they became. */
+    rekeyed: report.rekeyed.length,
   };
 }
 
@@ -2273,27 +2320,49 @@ function keptEditedCopies(report: RedeployReport): ReadonlySet<RedeployReport["e
   return new Set(report.edited_copies.filter((copy) => copy.ahead && kept.has(copy.entry_id)));
 }
 
+/** What a project's settled move says of itself (a failed or kept one has its own entry). */
+const SETTLED_MOVE_LINE = {
+  moved: "redeploy.report.movedLine",
+  left_old: "redeploy.report.movedLine",
+  adopted: "redeploy.report.adoptedLine",
+  unchanged: "redeploy.report.recordedLine",
+  skipped: "redeploy.report.pointedLine",
+} as const;
+
 /**
  * Fold a `RedeployReport` (the redeploy's run, or the launch check's journal
  * finish when `resumed`) into one Outcome: a composite headline over the
- * moves, an error per failed move, a "to review" entry per folder in a
+ * moves (what moved, what only changed a record, and what still waits are parts
+ * of their own), an error per failed move, a "to review" entry per folder in a
  * move's way and per edited copy still awaiting its answer (pending work
  * surfaces — the fold skips no non-failed status), a warning per old copy
  * left behind naming the harnesses that show it twice, one per Disable a
  * collapse no longer honours, and an error per answer refused as stale. A
- * folder kept because another Deployment uses it, and an edited copy whose
- * move was kept, are quiet notes.
+ * folder kept because another Deployment uses it, an edited copy whose
+ * move was kept, and a harness entry stored under a new key are quiet notes. A
+ * project's every line names it, and each of its moves that went through says
+ * where to; a project whose folder is missing is one warning, counted once as
+ * skipped.
  * Nothing reloads: the command answers the catalog.
  */
 export function redeployOutcome(
   report: RedeployReport,
-  ctx: ReportContext,
+  ctx: ReportContext & { projectLabelById?: Readonly<Record<string, string>> },
   opts: { resumed?: boolean } = {},
 ): Outcome<PlainEntry> {
   const out = empty();
   out.completion = { reload: false, closeModal: false, conflict: false };
   const counts = redeployCounts(report);
   const tool = (key: string) => ctx.toolLabelById?.[key] ?? toolLabel(ctx.t, key);
+  const project = (id: string) => ctx.projectLabelById?.[id] ?? id;
+  // Where a move or a lost disable is: the harness, and the project it is in.
+  const where = (key: string, projectId: string | null) =>
+    projectId === null ? tool(key) : ctx.t("redeploy.report.inProject", { tool: tool(key), project: project(projectId) });
+  // A quiet line has no subject of its own: a project's says which.
+  const note = (projectId: string | null, line: string) =>
+    out.notes.push(projectId === null ? line : ctx.t("redeploy.report.projectLine", { project: project(projectId), line }));
+  const inProject = (projectId: string | null, inTitle = false) =>
+    projectId === null ? {} : { projectId, ...(inTitle ? { projectInTitle: true as const } : {}) };
   // Sol 102: a copy is "shown twice" only where a duplicate is proven (the
   // harness reads both folders); elsewhere it is "still visible".
   const readers = (all: readonly string[], duplicates: readonly string[]) => {
@@ -2308,7 +2377,12 @@ export function redeployOutcome(
   };
 
   for (const move of report.moves) {
-    const subject: EntrySubject = { skillId: move.skill_id, skillName: move.skill_name, tool: move.folder_key };
+    const subject: EntrySubject = {
+      skillId: move.skill_id,
+      skillName: move.skill_name,
+      tool: move.folder_key,
+      ...inProject(move.project_id),
+    };
     const { status } = move;
     if (status.status === "failed") {
       if (status.error.code === "TARGET_EXISTS") {
@@ -2321,22 +2395,34 @@ export function redeployOutcome(
         });
       } else {
         out.errors.push({
-          title: ctx.t("redeploy.report.failedTitle", { name: move.skill_name, tool: tool(move.folder_key) }),
+          title: ctx.t("redeploy.report.failedTitle", { name: move.skill_name, tool: where(move.folder_key, move.project_id) }),
           message: errorMessage(ctx, status.error),
-          subject,
+          subject: { ...subject, ...inProject(move.project_id, true) },
           error: status.error,
         });
       }
     } else if (status.status === "kept") {
-      out.notes.push(ctx.t("redeploy.report.keptLine", { name: move.skill_name, path: move.path }));
+      note(move.project_id, ctx.t("redeploy.report.keptLine", { name: move.skill_name, path: move.path }));
+    } else if (status.status === "skipped" && status.reason === "disable_unfinished") {
+      out.warnings.push({
+        title: ctx.t("redeploy.report.waitingTitle", { name: move.skill_name, tool: where(move.folder_key, move.project_id) }),
+        message: ctx.t("redeploy.report.waitingMessage"),
+        subject: { ...subject, ...inProject(move.project_id, true) },
+      });
+    } else if (move.project_id !== null) {
+      // The count alone does not say which project, what changed, or where.
+      note(
+        move.project_id,
+        ctx.t(SETTLED_MOVE_LINE[status.status], { name: move.skill_name, tool: tool(move.folder_key), path: move.path }),
+      );
     }
     if (move.overwritten)
-      out.notes.push(overwrittenNote(ctx, move.skill_name, move.folder_key, move.path));
+      note(move.project_id, overwrittenNote(ctx, move.skill_name, move.folder_key, move.path));
   }
   const keptCopies = keptEditedCopies(report);
   for (const copy of report.edited_copies) {
     if (keptCopies.has(copy)) {
-      out.notes.push(ctx.t("redeploy.report.editedKeptLine", { name: copy.skill_name, path: copy.path }));
+      note(copy.project_id, ctx.t("redeploy.report.editedKeptLine", { name: copy.skill_name, path: copy.path }));
       continue;
     }
     out.warnings.push({
@@ -2344,7 +2430,7 @@ export function redeployOutcome(
       message:
         ctx.t(copy.ahead ? "redeploy.report.editedAheadMessage" : "redeploy.report.editedMessage") +
         readers(copy.readers, copy.duplicate_readers),
-      subject: { skillId: copy.skill_id, skillName: copy.skill_name, tool: copy.tool },
+      subject: { skillId: copy.skill_id, skillName: copy.skill_name, tool: copy.tool, ...inProject(copy.project_id) },
       review: true,
     });
   }
@@ -2352,14 +2438,16 @@ export function redeployOutcome(
     if (entry.status !== "unfinished") continue;
     out.errors.push({
       title: ctx.t("redeploy.report.unfinishedTitle", { name: entry.skill_name, path: entry.path }),
-      message: ctx.t("redeploy.report.unfinishedMessage"),
-      subject: { skillId: entry.skill_id, skillName: entry.skill_name, tool: entry.tool },
+      message: entry.error ? errorMessage(ctx, entry.error) : ctx.t("redeploy.report.unfinishedMessage"),
+      subject: { skillId: entry.skill_id, skillName: entry.skill_name, tool: entry.tool, ...inProject(entry.project_id) },
+      ...(entry.error ? { error: entry.error } : {}),
     });
   }
   for (const item of report.left_behind) {
     if (item.reason === "in_use") {
       const by = item.in_use_by ?? [];
-      out.notes.push(
+      note(
+        item.project_id,
         ctx.t("outcome.keptInUseLine", {
           path: item.path,
           harnesses: by.map(tool).join(ctx.t("common.listSeparator")),
@@ -2373,7 +2461,7 @@ export function redeployOutcome(
         (item.reason === "removal_failed" && item.error
           ? errorMessage(ctx, item.error)
           : ctx.t(`redeploy.report.left.${item.reason}`)) + readers(item.readers, item.duplicate_readers),
-      subject: { skillId: item.skill_id, skillName: item.skill_name, tool: item.tool },
+      subject: { skillId: item.skill_id, skillName: item.skill_name, tool: item.tool, ...inProject(item.project_id) },
       ...(item.error ? { error: item.error } : {}),
     };
     if (item.reason === "removal_failed") out.errors.push(entry);
@@ -2381,30 +2469,56 @@ export function redeployOutcome(
   }
   for (const lost of report.lost_disables) {
     out.warnings.push({
-      title: ctx.t("redeploy.report.lostDisableTitle", { name: lost.skill_name, tool: tool(lost.tool) }),
+      title: ctx.t("redeploy.report.lostDisableTitle", { name: lost.skill_name, tool: where(lost.tool, lost.project_id) }),
       message: ctx.t("redeploy.report.lostDisableMessage", {
         folder: tool(lost.folder_key),
         tool: tool(lost.tool),
       }),
-      subject: { skillId: lost.skill_id, skillName: lost.skill_name, tool: lost.folder_key },
+      subject: { skillId: lost.skill_id, skillName: lost.skill_name, tool: lost.folder_key, ...inProject(lost.project_id, true) },
     });
   }
   for (const refused of report.refused_answers) {
     out.errors.push({
       title: ctx.t("redeploy.report.refusedTitle", { path: refused.path }),
       message: ctx.t("redeploy.report.refusedMessage"),
+      ...(refused.project_id === null ? {} : { subject: { skillName: "", projectId: refused.project_id } }),
       error: refused.error,
     });
   }
-  if (counts.skipped > 0) out.notes.push(ctx.t("redeploy.report.skippedLine", { count: counts.skipped }));
+  for (const skip of report.skipped_projects) {
+    out.warnings.push({
+      title: ctx.t("projectsSurface.folderMissingSkip", { project: project(skip.project_id) }),
+      message: ctx.t("projectsSurface.folderMissingDetail"),
+      subject: { skillName: "", projectId: skip.project_id, projectInTitle: true },
+    });
+  }
+  // A project's each have a line above.
+  const pointedGlobally = report.moves.filter(
+    ({ project_id, status }) => project_id === null && status.status === "skipped" && status.reason !== "disable_unfinished",
+  ).length;
+  if (pointedGlobally > 0) out.notes.push(ctx.t("redeploy.report.skippedLine", { count: pointedGlobally }));
+  for (const entry of report.rekeyed) {
+    const names = { from: tool(entry.from), to: tool(entry.to) };
+    out.notes.push(
+      entry.project_id === null
+        ? ctx.t("redeploy.report.rekeyedSelectionLine", names)
+        : ctx.t("redeploy.report.rekeyedProjectLine", { ...names, project: project(entry.project_id) }),
+    );
+  }
 
   const parts: string[] = [];
   const part = (key: string, count: number) => {
     if (count > 0) parts.push(ctx.t(key, { count }));
   };
   part(HEADLINE_DONE_KEY.moved, counts.moved);
+  part("redeploy.report.adopted", counts.adopted);
   part("redeploy.report.removed", counts.removed);
+  part("redeploy.report.recorded", counts.recorded);
+  part("redeploy.report.pointed", counts.pointed);
+  part("redeploy.report.rekeyed", counts.rekeyed);
   part("outcome.targetsFailed", counts.failed);
+  part("outcome.skipped", counts.skippedProjects);
+  part("redeploy.report.waiting", counts.waiting);
   part("redeploy.report.unfinished", counts.unfinished);
   part("redeploy.report.refused", counts.refused);
   part("redeploy.report.kept", counts.kept);
@@ -2418,7 +2532,7 @@ export function redeployOutcome(
       ? "failure"
       : counts.review > 0
         ? "conflict"
-        : counts.leftBehind > 0 || counts.replaced > 0 || counts.lostDisables > 0
+        : counts.leftBehind > 0 || counts.replaced > 0 || counts.lostDisables > 0 || counts.skippedProjects > 0 || counts.waiting > 0
           ? "skipped"
           : counts.kept > 0
             ? "declined"

@@ -9,7 +9,9 @@ import {
   type SkillRefreshStatus,
   type SyncProgressDto,
   type ProjectViewDto,
+  type RedeployAnswer,
   type RedeployProgress,
+  type RedeployRequest,
   type RefreshReport,
   type SyncMode,
   type SyncStatus,
@@ -55,6 +57,13 @@ const t: TranslateFn = (key) => key;
 
 const byName = async (handlers: FixtureHandlers, name: string) =>
   (await handlers.getManagedSkills()).find((s) => s.name === name)!;
+
+/** The work offered now: what a run of it names. */
+const offered = async (handlers: FixtureHandlers): Promise<RedeployRequest> => ({
+  request: "offered",
+  fingerprint: (await handlers.getRedeployLaunchCheck()).preview.fingerprint,
+});
+const answered = (answers: RedeployAnswer[]): RedeployRequest => ({ request: "answered", answers });
 
 /** A progress sink recording every tick (stands in for a Tauri Channel). */
 function sink<T>() {
@@ -2158,8 +2167,16 @@ describe("registry", () => {
   it("offers a move at launch whose run asks about an edited old copy", async () => {
     const { handlers } = backendFor("registry");
     const check = await handlers.getRedeployLaunchCheck();
-    expect(check.preview).toEqual({ global: { correction: 1, migration: 0 }, journal: 0, harnesses: ["kilo_code"] });
-    const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    expect(check.preview).toEqual({
+      global: { moves: 1, records: 0, blocked: 0 },
+      projects: { moves: 0, records: 0, blocked: 0 },
+      harness_entries: 0,
+      journal: 0,
+      harnesses: ["kilo_code"],
+      record_harnesses: [],
+      fingerprint: expect.any(String),
+    });
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
     expect(report.edited_copies.map((copy) => [copy.skill_name, copy.tool])).toEqual([["handoff", "kilo_code"]]);
   });
 
@@ -2388,70 +2405,94 @@ describe("legacy two-row folders read through the one fold (round 4)", () => {
 // ---------------------------------------------------------------------------
 
 describe("fixture redeploy", () => {
+  /** The scenario's global half alone: no project holds an unmoved row. */
+  const globalOnly = () => {
+    const backend = backendFor("redeploy");
+    backend.state.redeploy.moves = backend.state.redeploy.moves.filter((m) => m.projectId === undefined);
+    backend.state.projects = [];
+    return backend;
+  };
+  const NO_WORK = { moves: 0, records: 0, blocked: 0 };
+
   it("the launch check previews every Kilo Deployment still in its old folder", async () => {
-    const { handlers } = backendFor("redeploy");
+    const { handlers, state } = backendFor("redeploy");
     const check = await handlers.getRedeployLaunchCheck();
     expect(check.finished).toBeNull();
-    expect(check.preview.global.correction).toBeGreaterThan(2);
-    expect(check.preview.harnesses).toEqual(["kilo_code"]);
+    expect(check.preview.global.moves).toBeGreaterThan(2);
+    // skills-hub's three (Kilo and Goose), its switched-off Kilo one, and
+    // quartermaster's Clawdbot entry; archived-app's is not offered while its
+    // folder is missing. Goose is not installed: a project's rows are planned
+    // all the same.
+    expect(state.installedTools).not.toContain("goose");
+    expect(check.preview.projects).toEqual({ moves: 3, records: 1, blocked: 0 });
+    expect(check.preview.harness_entries).toBe(1);
+    expect(check.preview.harnesses).toEqual(["kilo_code", "goose"]);
+    expect(check.preview.record_harnesses).toEqual(["kilo_code", "clawdbot"]);
     const { preview: none } = await backendFor("rich").handlers.getRedeployLaunchCheck();
-    expect(none.global.correction).toBe(0);
+    expect([none.global, none.projects]).toEqual([
+      NO_WORK,
+      NO_WORK,
+    ]);
   });
 
   it("a run asks about the folder in the way and the edited copy, and answers settle them", async () => {
-    const { handlers } = backendFor("redeploy");
-    const before = (await handlers.getRedeployLaunchCheck()).preview.global.correction;
-    const first = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    const { handlers } = globalOnly();
+    const before = (await handlers.getRedeployLaunchCheck()).preview.global.moves;
+    const first = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     expect(occupied.skill_name).toBe("zod-schema-first");
     expect(first.report.edited_copies.map((c) => c.skill_name)).toEqual(["handoff"]);
-    expect(first.preview).toEqual({ global: { correction: 1, migration: 0 }, journal: 1, harnesses: ["kilo_code"] });
+    expect(first.preview).toEqual({ global: { moves: 1, records: 0, blocked: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"], record_harnesses: [], fingerprint: expect.any(String) });
     expect(first.report.moves.filter((m) => m.status.status === "moved")).toHaveLength(before - 2);
     const handoff = first.skills.find((s) => s.name === "handoff")!;
     expect(handoff.targets.some((t) => t.tool === "kilo_code" && t.target_path.endsWith("/.kilo/skills/handoff"))).toBe(true);
 
     const copy = first.report.edited_copies[0];
     const second = await handlers.redeployDeployments(
-      [
+      answered([
         {
           question: "occupied",
+          project_id: null,
           skill_id: occupied.skill_id,
           folder_key: occupied.folder_key,
           row_ids: occupied.rows.map((row) => row.id),
           path: occupied.path,
+          identity: occupied.identity,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
-      ],
+        { question: "edited_copy", project_id: null, entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
+      ]),
       sink<RedeployProgress>().channel,
     );
     expect(second.report.moves.map((m) => m.status.status)).toEqual(["moved"]);
     expect(second.report.journal.map((j) => j.status)).toEqual(["finished"]);
     expect(second.report.refused_answers).toEqual([]);
-    expect(second.preview).toEqual({ global: { correction: 0, migration: 0 }, journal: 0, harnesses: [] });
+    expect(second.preview).toEqual({ global: NO_WORK, projects: NO_WORK, harness_entries: 0, journal: 0, harnesses: [], record_harnesses: [], fingerprint: "" });
   });
 
   it("a move with a folder in its way and an edited old copy asks both in one ask (Sol 104)", async () => {
-    const { handlers, state } = backendFor("redeploy");
+    const { handlers, state } = globalOnly();
     const zodMove = state.redeploy.moves.find((m) => m.occupied)!;
     zodMove.edited = true;
-    const first = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    const first = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     const ahead = first.report.edited_copies.find((c) => c.ahead)!;
-    expect(ahead).toMatchObject({ skill_id: zodMove.skillId, entry_id: `${zodMove.skillId}:kilo_code`, path: zodMove.from });
+    expect(ahead).toMatchObject({ skill_id: zodMove.skillId, entry_id: zodMove.rowId, path: zodMove.from });
     const answer = (decision: "keep" | "overwrite") =>
       handlers.redeployDeployments(
-        [
+        answered([
           {
             question: "occupied",
+            project_id: null,
             skill_id: occupied.skill_id,
             folder_key: occupied.folder_key,
             row_ids: occupied.rows.map((row) => row.id),
             path: occupied.path,
+            identity: occupied.identity,
             decision,
           },
-          { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
-        ],
+          { question: "edited_copy", project_id: null, entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
+        ]),
         sink<RedeployProgress>().channel,
       );
     // Kept: the move and its old copy are both still to be decided.
@@ -2468,26 +2509,29 @@ describe("fixture redeploy", () => {
     // By route: asked by the journal entry, or ahead of a move a folder holds.
     for (const route of ["journaled", "ahead"] as const) {
       const ask = async () => {
-        const { handlers, state } = backendFor("redeploy");
+        const { handlers, state } = globalOnly();
         const move = state.redeploy.moves.find((m) => (route === "ahead" ? m.occupied : m.edited))!;
         move.edited = true;
-        const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+        const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
         const copy = report.edited_copies.find((c) => c.path === move.from)!;
+        const occupiedToken = report.moves.find((m) => m.path === move.to)?.identity ?? null;
         const answer = async (identity: string | null, path = copy.path) => {
           const { report } = await handlers.redeployDeployments(
-            [
+            answered([
               ...(route === "ahead"
                 ? [{
                     question: "occupied" as const,
+                    project_id: null,
                     skill_id: move.skillId,
                     folder_key: move.folderKey,
                     row_ids: [copy.entry_id],
                     path: move.to,
+                    identity: occupiedToken,
                     decision: "overwrite" as const,
                   }]
                 : []),
-              { question: "edited_copy", entry_id: copy.entry_id, path, identity, decision: "delete" },
-            ],
+              { question: "edited_copy", project_id: null, entry_id: copy.entry_id, path, identity, decision: "delete" },
+            ]),
             sink<RedeployProgress>().channel,
           );
           return {
@@ -2522,29 +2566,276 @@ describe("fixture redeploy", () => {
     }
   });
 
-  it("answers naming another question are refused and touch nothing (Rust answer identity)", async () => {
+  it("moves a project's assignments in the same run, skips a missing project once and re-keys what is left", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.redeploy.moves = state.redeploy.moves.filter((m) => m.projectId !== undefined);
+    const hub = () => state.projects.find((p) => p.id === "prj-skills-hub")!;
+    const goose = hub().assignments.find((a) => a.tool === "goose")!;
+
+    const first = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+
+    expect(first.report.moves.map((m) => [m.project_id, m.folder_key, m.status.status])).toEqual([
+      ["prj-skills-hub", "kilo_code", "left_old"],
+      ["prj-skills-hub", "kilo_code", "moved"],
+      ["prj-skills-hub", "agents_skills", "failed"],
+      ["prj-skills-hub", "kilo_code", "skipped"],
+    ]);
+    expect(first.report.skipped_projects.map((skip) => skip.project_id)).toEqual(["prj-archived-app"]);
+    expect(first.report.rekeyed).toEqual([{ project_id: "prj-quartermaster", from: "clawdbot", to: "openclaw" }]);
+    // Goose's row is still in its old folder, and its entry stays with it.
+    expect(hub().tools).toContain("goose");
+
+    const occupied = first.report.moves[2];
+    const copy = first.report.edited_copies[0];
+    expect([copy.project_id, copy.readers]).toEqual(["prj-skills-hub", []]);
+    const answer = (projectId: string | null) => ({
+      question: "occupied" as const,
+      project_id: projectId,
+      skill_id: occupied.skill_id,
+      folder_key: occupied.folder_key,
+      row_ids: occupied.rows.map((row) => row.id),
+      path: occupied.path,
+      identity: occupied.identity,
+      decision: "overwrite" as const,
+    });
+    const elsewhere = await handlers.redeployDeployments(answered([answer(null)]), sink<RedeployProgress>().channel);
+    expect(elsewhere.report.refused_answers).toHaveLength(1);
+    const copyNow = first.report.edited_copies[0];
+    const second = await handlers.redeployDeployments(
+      answered([
+        answer("prj-skills-hub"),
+        { question: "edited_copy", project_id: copyNow.project_id, entry_id: copyNow.entry_id, path: copyNow.path, identity: copyNow.identity, decision: "leave" },
+      ]),
+      sink<RedeployProgress>().channel,
+    );
+
+    expect(second.report.refused_answers).toEqual([]);
+    expect(second.preview.projects).toEqual(NO_WORK);
+    expect(second.preview.journal).toBe(0);
+    // The row keeps its identity in the group's folder, and the entry follows it.
+    expect(hub().assignments.find((a) => a.id === goose.id)).toMatchObject({ tool: "agents_skills" });
+    expect(hub().places).toEqual({});
+    expect(hub().tools).toEqual(["claude_code", "agents_skills", "pi", "kilo_code"]);
+
+    // The folder is back: what it held is offered, and moves.
+    state.projects.find((p) => p.id === "prj-archived-app")!.path_exists = true;
+    expect((await handlers.getRedeployLaunchCheck()).preview.projects.moves).toBe(1);
+  });
+
+  it("an Overwrite reaches only the folder its question showed", async () => {
+    const ask = async () => {
+      const { handlers, state } = globalOnly();
+      const move = state.redeploy.moves.find((m) => m.occupied)!;
+      const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+      const shown = report.moves.find((m) => m.path === move.to)!;
+      const answer = async (identity: string | null) => {
+        const { report } = await handlers.redeployDeployments(
+          answered([
+            {
+              question: "occupied",
+              project_id: null,
+              skill_id: move.skillId,
+              folder_key: move.folderKey,
+              row_ids: [move.rowId],
+              path: move.to,
+              identity,
+              decision: "overwrite",
+            },
+          ]),
+          sink<RedeployProgress>().channel,
+        );
+        return [report.moves.find((m) => m.path === move.to)!.status.status, report.refused_answers.map((r) => r.path)];
+      };
+      return { move, shown, answer };
+    };
+    const { move, shown, answer } = await ask();
+    expect(await answer(null)).toEqual(["failed", [move.to]]);
+    expect(await answer("never-issued")).toEqual(["failed", [move.to]]);
+    move.newContent = "edited since";
+    expect(await answer(shown.identity)).toEqual(["failed", [move.to]]);
+    const again = await ask();
+    expect(await again.answer(again.shown.identity)).toEqual(["moved", []]);
+  });
+
+  it("a run does the work its offer showed, or nothing; a retry only what its answers name", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    const archived = state.projects.find((p) => p.id === "prj-archived-app")!;
+    const shown = await offered(handlers);
+    // The missing project's folder is back while the offer is open.
+    archived.path_exists = true;
+    const before = JSON.stringify([state.redeploy, state.projects]);
+    await expect(handlers.redeployDeployments(shown, sink<RedeployProgress>().channel)).rejects.toEqual({
+      code: "REDEPLOY_PREVIEW_CHANGED",
+    });
+    expect(JSON.stringify([state.redeploy, state.projects])).toBe(before);
+
+    archived.path_exists = false;
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    const asked = report.moves.find((m) => m.project_id !== null && m.status.status === "failed")!;
+    archived.path_exists = true;
+    const retry = await handlers.redeployDeployments(
+      answered([
+        {
+          question: "occupied",
+          project_id: asked.project_id,
+          skill_id: asked.skill_id,
+          folder_key: asked.folder_key,
+          row_ids: asked.rows.map((row) => row.id),
+          path: asked.path,
+          identity: asked.identity,
+          decision: "overwrite",
+        },
+      ]),
+      sink<RedeployProgress>().channel,
+    );
+    expect(retry.report.moves.map((m) => [m.project_id, m.status.status])).toEqual([[asked.project_id, "moved"]]);
+    // Goose's entry goes with its last row; what is back waits for the next offer.
+    expect(retry.report.rekeyed.map((entry) => entry.from)).toEqual(["goose"]);
+    expect(retry.report.journal).toEqual([]);
+    expect(retry.preview.projects.moves).toBe(1);
+  });
+
+  it("rows and entries under a retired key wait for their successor, in both scopes", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.settings.global_selected_tools = ["claude_code", "clawdbot"];
+    const entries = async () => (await handlers.getRedeployLaunchCheck()).preview.harness_entries;
+    expect(await entries()).toBe(2);
+    state.installedTools = state.installedTools.filter((tool) => tool !== "openclaw");
+    expect(await entries()).toBe(0);
+    await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(state.settings.global_selected_tools).toContain("clawdbot");
+    expect(state.projects.find((p) => p.id === "prj-quartermaster")!.tools).toContain("clawdbot");
+
+    state.installedTools.push("openclaw");
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(report.rekeyed).toEqual(
+      expect.arrayContaining([
+        { project_id: null, from: "clawdbot", to: "openclaw" },
+        { project_id: "prj-quartermaster", from: "clawdbot", to: "openclaw" },
+      ]),
+    );
+    expect(state.settings.global_selected_tools).toEqual(["claude_code", "openclaw"]);
+  });
+
+  it("a project's view says where a Deployment that waits still is, and which entry awaits its key", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    const view = await handlers.getProjectView("prj-skills-hub");
+    const waiting = view.assignments.filter((a) => a.pending_move_from !== null);
+    expect(waiting.map((a) => [a.tool, a.pending_move_from?.includes("/.kilocode/skills/") || a.pending_move_from?.includes("/.goose/skills/")])).toEqual([
+      ["kilo_code", true],
+      ["kilo_code", true],
+      ["agents_skills", true],
+    ]);
+    // An assignment is told the same of the same Deployment.
+    const [first] = waiting;
+    const { report } = await handlers.bulkAssignSkill("prj-skills-hub", first.skill_id);
+    expect(report.items.find((item) => item.folder_key === first.tool)?.status).toEqual({
+      status: "skipped",
+      reason: { reason: "redeploy_pending", path: first.pending_move_from },
+    });
+    // The switched-off one has nothing on disk to move.
+    expect(view.assignments.find((a) => a.status === "disabled" && a.tool === "kilo_code")?.pending_move_from).toBeNull();
+    expect(view.tools.flatMap((tool) => (tool.rekey ? [[tool.tool, tool.rekey]] : []))).toEqual([
+      ["goose", { to: "agents_skills", waits: "move" }],
+    ]);
+    // An entry with nothing deployed is a record; with no OpenClaw here, it is neither.
+    const waits = async () => (await handlers.getProjectView("prj-quartermaster")).tools.find((tool) => tool.rekey)?.rekey;
+    expect(await waits()).toEqual({ to: "openclaw", waits: "record" });
+    state.installedTools = state.installedTools.filter((tool) => tool !== "openclaw");
+    expect(await waits()).toEqual({ to: "openclaw", waits: "successor" });
+  });
+
+  it("a harness awaiting its new key is dropped under the key it is stored as, its group kept", async () => {
     const { handlers } = backendFor("redeploy");
-    const first = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    const before = await handlers.getProjectView("prj-skills-hub");
+    const keep = [...before.tools.map((tool) => tool.tool).filter((tool) => tool !== "goose"), "agents_skills"];
+    const { view } = await handlers.configureProjectTools("prj-skills-hub", keep, null);
+    expect(view.tools.map((tool) => tool.tool)).toEqual(keep);
+    expect(view.assignments.some((a) => a.pending_move_from?.includes("/.goose/"))).toBe(false);
+    const { preview } = await handlers.getRedeployLaunchCheck();
+    expect(preview.harnesses).not.toContain("goose");
+  });
+
+  it("a harness dropped from a project leaves no move there, and its global ones as they were", async () => {
+    const { handlers } = backendFor("redeploy");
+    const before = (await handlers.getRedeployLaunchCheck()).preview;
+    const { tools } = await handlers.getProjectView("prj-skills-hub");
+    await handlers.configureProjectTools("prj-skills-hub", tools.map((tool) => tool.tool).filter((tool) => tool !== "kilo_code"), null);
+    const { preview } = await handlers.getRedeployLaunchCheck();
+    expect(preview.global).toEqual(before.global);
+    // Goose's alone is left of the three, and no record of Kilo's.
+    expect(preview.projects).toEqual({ moves: 1, records: 0, blocked: 0 });
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(report.moves.filter((m) => m.project_id !== null).map((m) => m.rows[0].tool)).toEqual(["goose"]);
+  });
+
+  it("dropping one awaiting harness keeps the folder another uses", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    const hub = state.projects.find((p) => p.id === "prj-skills-hub")!;
+    hub.tools = ["goose", "openhands"];
+    const shared = () => hub.assignments.filter((a) => a.tool === "agents_skills").length;
+    const before = shared();
+    expect(before).toBeGreaterThan(0);
+    await handlers.configureProjectTools(hub.id, ["openhands"], null);
+    expect(shared()).toBe(before);
+    expect(hub.assignments.some((a) => a.tool === "goose")).toBe(false);
+  });
+
+  it("a Deployment its Disable still holds is no work, and stays as recorded", async () => {
+    const { handlers, state } = globalOnly();
+    const [move] = state.redeploy.moves;
+    state.redeploy.moves = [move];
+    state.skills.find((s) => s.dto.id === move.skillId)!.dto.disabled_at = 1;
+    const blocked = { moves: 0, records: 0, blocked: 1 };
+    expect((await handlers.getRedeployLaunchCheck()).preview).toMatchObject({ global: blocked, harnesses: [], record_harnesses: [], fingerprint: "" });
+    const { report, preview } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(report.moves.map((m) => m.status)).toEqual([{ status: "skipped", reason: "disable_unfinished" }]);
+    expect(preview.global).toEqual(blocked);
+  });
+
+  it("a settings save keeps a harness's retired key while it stays selected", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.settings.global_selected_tools = ["claude_code", "clawdbot"];
+    const read = (await handlers.getSettings()).global_selected_tools!;
+    expect(read).toEqual(["claude_code", "openclaw"]);
+    const save = (selected_tools: string[]) =>
+      handlers.updateSetting({ key: "global_tool_config", value: { selected_tools, scan_selected_only: true } });
+    expect((await save(read)).global_selected_tools).toEqual(read);
+    expect(state.settings.global_selected_tools).toEqual(["claude_code", "clawdbot"]);
+    // The scan is scoped to what Settings answers: OpenClaw's folder included.
+    state.foreign.push({ tool: "openclaw", name: "claw-notes", fingerprint: "claw notes", linkTarget: null });
+    const scanned = await handlers.getOnboardingPlan();
+    expect(scanned.total_tools_scanned).toBe(2);
+    expect(scanned.groups.find((g) => g.name === "claw-notes")?.variants.map((v) => v.tool)).toEqual(["openclaw"]);
+    await save(["claude_code"]);
+    expect(state.settings.global_selected_tools).toEqual(["claude_code"]);
+  });
+
+  it("answers naming another question are refused and touch nothing (Rust answer identity)", async () => {
+    const { handlers } = globalOnly();
+    const first = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     const copy = first.report.edited_copies[0];
     const second = await handlers.redeployDeployments(
-      [
+      answered([
         {
           question: "occupied",
+          project_id: null,
           skill_id: occupied.skill_id,
           folder_key: occupied.folder_key,
           row_ids: ["a-recreated-row"],
           path: occupied.path,
+          identity: occupied.identity,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
-      ],
+        { question: "edited_copy", project_id: null, entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
+      ]),
       sink<RedeployProgress>().channel,
     );
     expect(second.report.moves[0].status).toMatchObject({ status: "failed", error: { code: "NOT_FOUND" } });
-    expect(second.report.journal.map((j) => j.status)).toEqual(["awaiting_answer"]);
+    expect(second.report.journal).toEqual([]);
     expect(second.report.refused_answers.map((r) => r.path)).toEqual([copy.path]);
-    expect(second.preview).toEqual({ global: { correction: 1, migration: 0 }, journal: 1, harnesses: ["kilo_code"] });
+    expect(second.preview).toEqual({ global: { moves: 1, records: 0, blocked: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"], record_harnesses: [], fingerprint: expect.any(String) });
   });
 });
 

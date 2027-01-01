@@ -45,7 +45,6 @@ use super::skill_store::{
     ProjectSkillAssignmentRecord, SkillRecord, SkillStore, SkillTargetRecord,
 };
 use super::sync_status::SyncStatus;
-use super::tool_adapters::adapter_by_key;
 
 /// What one row recorded about what it deployed — the evidence [`check`]
 /// verifies the occupant of its path against. Built from the stored row and
@@ -200,14 +199,10 @@ pub(crate) fn recorded_owner(store: &SkillStore, path: &Path) -> Result<Occupant
             if !live(assignment.status, assignment.owns_artifact()) {
                 continue;
             }
-            let Some(adapter) = adapter_by_key(&assignment.tool) else {
-                continue;
-            };
             let skill = skills.iter().find(|skill| skill.id == assignment.skill_id);
             let live_name = skill.map(|skill| skill.name.clone());
             let Ok(Some(artifact)) = super::project_sync::resolve_assignment_artifact(
                 Path::new(&project.path),
-                adapter,
                 &assignment,
                 || Ok(live_name),
             ) else {
