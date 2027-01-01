@@ -1621,7 +1621,7 @@ export type ProjectSkillAssignmentDto = {
 	 */
 	deployed: boolean,
 	/**
-	 *  Where the Deployment still is, while a redeploy has to move it to the
+	 *  Where the Deployment is recorded, while a redeploy has to move it to the
 	 *  folder this row is listed under (`redeploy::pending_in_project`): `status`
 	 *  speaks of that old place. A re-sync does not move it.
 	 */
