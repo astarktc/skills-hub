@@ -2080,10 +2080,15 @@ fn an_unreadable_entry_counts_as_one_that_stays() {
     assert_eq!(holds((here.clone(), id(&here)), &other), None);
     assert_eq!(holds((here.clone(), unreadable()), &other), Some(false));
     assert_eq!(holds((other.join("gone"), Ok(None)), &other), None);
-    // The candidate's folder is a file: what is there cannot be read.
-    fs::write(dir.path().join("file"), "").unwrap();
-    assert_eq!(
-        holds((here.clone(), id(&here)), &dir.path().join("file/alpha")),
-        Some(false)
-    );
+    // The candidate's folder is a file: what is there cannot be read. Unix
+    // only: Windows reports a path under a file as absent, not unreadable, and
+    // nothing can be written there either.
+    #[cfg(unix)]
+    {
+        fs::write(dir.path().join("file"), "").unwrap();
+        assert_eq!(
+            holds((here.clone(), id(&here)), &dir.path().join("file/alpha")),
+            Some(false)
+        );
+    }
 }
