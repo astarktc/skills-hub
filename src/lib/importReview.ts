@@ -86,6 +86,13 @@ function sameAsChosen(group: OnboardingGroup, variant: OnboardingVariant, chosen
   return chosen?.fingerprint != null && chosen.fingerprint === variant.fingerprint;
 }
 
+/**
+ * The copies this review shows as staying, by harness and path: sent with the
+ * selection, so the import keeps them whatever a plan read later calls them.
+ */
+const stayingCopies = (group: OnboardingGroup) =>
+  group.variants.filter((variant) => variant.former_dir).map(({ tool, path }) => ({ tool, path }));
+
 /** What the import sends: one selection per checked group and per Replace. */
 export function importSelections(plan: OnboardingPlan, choices: ImportChoices): OnboardingSelectionDto[] {
   const selections: OnboardingSelectionDto[] = [];
@@ -93,7 +100,8 @@ export function importSelections(plan: OnboardingPlan, choices: ImportChoices): 
     const chosen = chosenPathOf(group, choices);
     if (!chosen) continue;
     if (group.name_is_managed) {
-      if (choices.replace[group.name]) selections.push({ group_name: group.name, chosen_path: chosen, name: null, replace: true });
+      if (choices.replace[group.name])
+        selections.push({ group_name: group.name, chosen_path: chosen, name: null, replace: true, staying: stayingCopies(group) });
       continue;
     }
     if (!choices.selected[group.name]) continue;
@@ -102,6 +110,7 @@ export function importSelections(plan: OnboardingPlan, choices: ImportChoices): 
       chosen_path: chosen,
       name: null,
       ...(group.has_conflict && choices.removeOthers[group.name] ? { remove_divergent: true } : {}),
+      staying: stayingCopies(group),
     });
   }
   return selections;
@@ -404,7 +413,12 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       return { label: t("importReview.action.import"), refusal: t("importReview.action.nothingImportable") };
     if (imports === 0 && replaces === 0)
       return { label: t("importReview.action.import"), refusal: t("importReview.action.nothing") };
-    if (imports === 0) return { label: t("importReview.action.replace", { count: replaces }), refusal: null };
+    if (imports === 0) {
+      // A Replace with every copy in a former folder replaces none: it deploys.
+      const deployOnly = managedRows.filter((row) => row.replace && row.replaceable === 0).length;
+      const verb = deployOnly === 0 ? "replace" : deployOnly === replaces ? "deploy" : "replaceAndDeploy";
+      return { label: t(`importReview.action.${verb}`, { count: replaces }), refusal: null };
+    }
     if (autoDeploy) return { label: t("importReview.action.importAndDeploy"), refusal: null };
     if (choices.removeOriginals && identical > 0)
       return { label: t("importReview.action.importAndRemove", { count: identical }), refusal: null };
@@ -496,7 +510,8 @@ export function importResultRows(
     const failed = targets.filter(isImportTargetFailure);
     const skipped = targets.filter((row) => row.status.status === "skipped" && !isImportTargetFailure(row));
     if (status.status === "replaced") {
-      if (synced.length > 0) lines.push(t("importReview.result.linked", { harnesses: list(synced) }));
+      if (synced.length > 0)
+        lines.push(t(kind === "deployed" ? "importReview.result.deployed" : "importReview.result.linked", { harnesses: list(synced) }));
     } else if (synced.length > 0) {
       lines.push(t("importReview.result.deployed", { harnesses: list(synced) }));
     } else if (targets.length === 0) {

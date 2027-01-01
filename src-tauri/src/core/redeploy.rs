@@ -28,8 +28,8 @@
 //!
 //! Two entry points, plus the journal finish:
 //!
-//! * [`preview`] — read-only: counts per scope and per cause, and the journal
-//!   entries still owed. Feeds the launch offer, the Harnesses pane's
+//! * [`preview`] — read-only: per scope, what moves, what only changes a record
+//!   and what a Disable holds, and the journal entries a run can settle. Feeds the launch offer, the Harnesses pane's
 //!   "Move N Deployments" line and (tickets 12, 14) every confirmation's
 //!   "would move N".
 //! * [`redeploy`] — the mutation, under `mutation_guard::serialized`, with

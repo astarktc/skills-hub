@@ -239,9 +239,13 @@ const ProjectsPage = ({
   );
   const isRowPending = useCallback((skillId: string) => isPendingSkill(pending, skillId), [pending]);
   const labelOf = useCallback((tool: string) => toolLabelById[tool] ?? tool, [toolLabelById]);
-  const awaiting = useMemo(() => awaitingHarnesses(state.tools, labelOf), [labelOf, state.tools]);
 
   const project = state.projects.find((p) => p.id === state.selectedProjectId) ?? null;
+  const folderMissing = project?.path_exists === false;
+  const awaiting = useMemo(
+    () => awaitingHarnesses(state.tools, labelOf, folderMissing, t),
+    [folderMissing, labelOf, state.tools, t],
+  );
   const shownProject = focusedProjectId && project ? project : null;
   const lastSyncAt = useMemo(() => {
     let max = 0;

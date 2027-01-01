@@ -47,19 +47,21 @@ const mockInvoke = vi.mocked(
 const t = (key: string, opts?: Record<string, unknown>) => (opts && "count" in opts ? `${key} ${opts.count}` : key);
 
 const PREVIEW: RedeployPreview = {
-  global: { moves: 2, records: 0 },
-  projects: { moves: 1, records: 0 },
+  global: { moves: 2, records: 0, blocked: 0 },
+  projects: { moves: 1, records: 0, blocked: 0 },
   harness_entries: 0,
   journal: 0,
   harnesses: ["codex", "kilo_code"],
+  record_harnesses: [],
 };
 const MOVE_THREE = "redeploy.line.moves 3";
 const NONE: RedeployPreview = {
-  global: { moves: 0, records: 0 },
-  projects: { moves: 0, records: 0 },
+  global: { moves: 0, records: 0, blocked: 0 },
+  projects: { moves: 0, records: 0, blocked: 0 },
   harness_entries: 0,
   journal: 0,
   harnesses: [],
+  record_harnesses: [],
 };
 
 const EMPTY_REPORT: RedeployReport = {
@@ -114,7 +116,7 @@ const ASKING: RedeployResultDto = {
     ],
   },
   skills: [],
-  preview: { ...NONE, global: { moves: 1, records: 0 }, journal: 1 },
+  preview: { ...NONE, global: { moves: 1, records: 0, blocked: 0 }, journal: 1 },
 };
 
 const ANSWERED: RedeployResultDto = {
@@ -239,13 +241,23 @@ describe("useRedeploy launch check", () => {
   it.each([
     ["another harness", { ...PREVIEW, harnesses: ["codex"] }],
     ["a harness entry to update", { ...PREVIEW, harness_entries: 1 }],
-    ["a project's Deployments", { ...PREVIEW, projects: { moves: 0, records: 0 } }],
+    ["a project's Deployments", { ...PREVIEW, projects: { moves: 0, records: 0, blocked: 0 } }],
   ])("offers new work although an earlier offer was declined: %s", async (_what, declined) => {
     redeployOfferDeclinedPreference.write(redeployOfferSignature(declined));
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { offerDialog } = render();
 
     await waitFor(() => expect(offerDialog).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers nothing for a Deployment held by a Disable that did not finish, and the line offers no run", async () => {
+    const held = { ...NONE, projects: { moves: 0, records: 0, blocked: 1 } };
+    stubBackend({ check: { finished: null, preview: held }, runs: [] });
+    const { result, offerDialog } = render();
+
+    await waitFor(() => expect(result.current.redeploy.line?.line).toBe("redeploy.line.blocked 1"));
+    expect(result.current.redeploy.line?.action).toBeNull();
+    expect(offerDialog).not.toHaveBeenCalled();
   });
 
   it("re-reads what is left when the Harnesses pane opens, after a running action, and offers nothing", async () => {
@@ -337,7 +349,7 @@ describe("useRedeploy run", () => {
         identity: "token-alpha",
         decision: "overwrite",
       },
-      { question: "edited_copy", entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
+      { question: "edited_copy", project_id: null, entry_id: "entry-beta", path: "/home/op/.codex/skills/beta", identity: null, decision: "delete" },
     ]);
     expect(replaceCatalog).toHaveBeenCalledWith(ANSWERED.skills);
     // The project world answers for its own views: once, after the retry.

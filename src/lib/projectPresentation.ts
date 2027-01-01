@@ -6,7 +6,7 @@
  * legend and the chips never disagree; the marks are the Synced strip's
  * vocabulary (`StripMarkState`, drawn by `StripMarkIcon`).
  */
-import type { ProjectSkillAssignmentDto } from "../bindings";
+import type { HarnessRekey, ProjectSkillAssignmentDto } from "../bindings";
 import { isLiveTarget, type StripMarkState } from "./skillPresentation";
 
 type Translate = (key: string, options?: Record<string, unknown>) => string;
@@ -52,8 +52,13 @@ export type MatrixCell = {
   state: MatrixCellState;
   /** The assignment checkbox's value. */
   assigned: boolean;
-  /** The mark drawn beside the checkbox; null for an unassigned cell. */
+  /**
+   * The mark drawn beside the checkbox; null for an unassigned cell, and for a
+   * Deployment with nothing wrong but its place (`pendingMove` is its mark).
+   */
   mark: StripMarkState | null;
+  /** Its Deployment waits to move: a mark of its own, beside a fault's. */
+  pendingMove: boolean;
   /** The state word shown on focus and hover ("stale"); null when unassigned. */
   word: string | null;
   /** What the state means, in words — the title and part of the name. */
@@ -88,6 +93,8 @@ export type MatrixCellInput = {
   assignment: Pick<ProjectSkillAssignmentDto, "status" | "last_error" | "pending_move_from"> | undefined;
   /** The running action is about this cell (the reporter's pending cells). */
   inFlight: boolean;
+  /** The project's folder is missing: nothing in it can move until it is back. */
+  folderMissing?: boolean;
 };
 
 const STATE_OF: Record<ProjectSkillAssignmentDto["status"], AssignedCellState> = {
@@ -102,7 +109,7 @@ const STATE_OF: Record<ProjectSkillAssignmentDto["status"], AssignedCellState> =
 const REPAIRABLE: ReadonlySet<MatrixCellState> = new Set(["stale", "missing", "failed"]);
 
 /** One matrix cell, folded once. */
-export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInput, t: Translate): MatrixCell {
+export function matrixCell({ skill, tool, assignment, inFlight, folderMissing = false }: MatrixCellInput, t: Translate): MatrixCell {
   // A skill disabled at skill grain is off everywhere: its assignments
   // read disabled whatever their row says (a failed Disable keeps `error`).
   const state: MatrixCellState = !assignment
@@ -114,10 +121,16 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
   const assigned = state !== "unassigned";
   // Switched off, nothing of it is on disk to move.
   const waitsAt = state === "disabled" ? null : (assignment?.pending_move_from ?? null);
+  // What is wrong where it waits: the move repairs it, never a re-deploy there.
+  const faultDetail = !REPAIRABLE.has(state)
+    ? null
+    : state === "failed" && assignment?.last_error
+      ? t("projectsSurface.fault.failedWith", { error: assignment.last_error })
+      : t(`projectsSurface.fault.${state}`);
   const word = inFlight
     ? t("projectsSurface.cell.syncing")
     : waitsAt !== null
-      ? t("projectsSurface.cell.pendingMove")
+      ? [...(faultDetail ? [t(`projectsSurface.state.${state}`)] : []), t("projectsSurface.cell.pendingMove")].join(", ")
       : assigned
         ? t(`projectsSurface.state.${state}`)
         : null;
@@ -132,13 +145,15 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
         : assigned
           ? t(`projectsSurface.detail.${state}`)
           : null;
-  // Where it is comes first; what is wrong there, if anything, after it.
+  // What is wrong with it first, if anything, then where it is and what moves it.
   const detail =
     inFlight || waitsAt === null
       ? stateDetail
       : [
-          t("projectsSurface.detail.pendingMove", { path: waitsAt }),
-          ...(REPAIRABLE.has(state) && stateDetail ? [stateDetail] : []),
+          ...(faultDetail ? [faultDetail] : []),
+          t(folderMissing ? "projectsSurface.detail.pendingMoveFolderMissing" : "projectsSurface.detail.pendingMove", {
+            path: waitsAt,
+          }),
         ].join(" \u2014 ");
   const parts = [word ?? t("projectsSurface.cell.notAssigned"), detail].filter(Boolean).join(" \u2014 ");
   const name = [
@@ -148,13 +163,14 @@ export function matrixCell({ skill, tool, assignment, inFlight }: MatrixCellInpu
   return {
     state,
     assigned,
-    mark: assigned ? MATRIX_CELL_MARK[state as AssignedCellState] : null,
+    mark: assigned && (waitsAt === null || faultDetail !== null) ? MATRIX_CELL_MARK[state as AssignedCellState] : null,
+    pendingMove: waitsAt !== null,
     word,
     detail,
     name,
     alsoGlobal,
     // Kept while the cell's own action runs (its button pends and holds focus).
-    repairs: waitsAt !== null ? ["move"] : REPAIRABLE.has(state) ? ["sync"] : [],
+    repairs: waitsAt !== null ? (folderMissing ? [] : ["move"]) : REPAIRABLE.has(state) ? ["sync"] : [],
     inFlight,
   };
 }
@@ -180,36 +196,58 @@ export function projectToolLabel(tool: { label: string; constituents: readonly s
 export type MatrixColumn = { key: string; folder: string; label: string; detected: boolean };
 
 export function matrixColumns(
-  tools: readonly { tool: string; folder_key: string; awaits_rekey: boolean }[],
+  tools: readonly { tool: string; folder_key: string; rekey: HarnessRekey | null }[],
   labelOf: (tool: string) => string,
   /** Installed project Tool keys; null while the catalog has not loaded (nothing is called "not detected"). */
   installed: readonly string[] | null,
 ): MatrixColumn[] {
-  return tools.map(({ tool, folder_key, awaits_rekey }) => ({
+  return tools.map(({ tool, folder_key, rekey }) => ({
     key: tool,
     folder: folder_key,
     label: labelOf(tool),
     // The project catalog does not list one that awaits its re-key, so it says
     // nothing about it being here.
-    detected: installed === null || awaits_rekey || installed.includes(tool),
+    detected: installed === null || rekey !== null || installed.includes(tool),
   }));
 }
 
 /** A configured harness the project catalog lists no more, as Configure harnesses shows it. */
-export type AwaitingHarness = { key: string; label: string };
+export type AwaitingHarness = {
+  key: string;
+  label: string;
+  /** What its new name waits for, in words. */
+  note: string;
+  /** Moving (or finishing) something is the operator's to do. */
+  actionable: boolean;
+};
 
 /**
  * The project's harnesses stored under a key no catalog row carries (one that
  * joined a group since, or was renamed), each named, so the dialog lists it as
  * a row of its own: seen, and removable, under the very key it is stored as.
  * It is never folded into the row it will become: saving that would drop its
- * Deployments for a choice nobody made.
+ * Deployments for a choice nobody made. Each says what it waits for as it is:
+ * only some of them wait for a move the operator can run.
  */
 export function awaitingHarnesses(
-  tools: readonly { tool: string; awaits_rekey: boolean }[],
+  tools: readonly { tool: string; rekey: HarnessRekey | null }[],
   labelOf: (tool: string) => string,
+  folderMissing: boolean,
+  t: Translate,
 ): AwaitingHarness[] {
-  return tools.filter((tool) => tool.awaits_rekey).map(({ tool }) => ({ key: tool, label: labelOf(tool) }));
+  return tools.flatMap(({ tool, rekey }) => {
+    if (!rekey) return [];
+    // No run works in a project whose folder is missing.
+    const waits = folderMissing && (rekey.waits === "move" || rekey.waits === "record") ? "folderMissing" : rekey.waits;
+    return [
+      {
+        key: tool,
+        label: labelOf(tool),
+        note: t(`projectsSurface.rekey.${waits}`, { to: labelOf(rekey.to) }),
+        actionable: waits === "move" || waits === "disable",
+      },
+    ];
+  });
 }
 
 /** The matrix chips: Assigned · Issues (All is the lens's "all"). */
@@ -220,16 +258,18 @@ const ISSUE_STATUSES: ReadonlySet<ProjectSkillAssignmentDto["status"]> = new Set
 /**
  * Each chip's rule over the project's assignment rows: Assigned — the skill
  * holds any assignment here; Issues — any of them is stale, missing or
- * failed (what **Sync this** repairs). A disabled skill has no issue here.
+ * failed (what **Sync this** repairs), or waits to move (what Move Deployments
+ * does). A disabled skill has no issue here.
  */
 export function matrixFilters(
-  assignments: readonly Pick<ProjectSkillAssignmentDto, "skill_id" | "status">[],
+  assignments: readonly Pick<ProjectSkillAssignmentDto, "skill_id" | "status" | "pending_move_from">[],
 ): Readonly<Record<Exclude<MatrixFilter, "all">, (skill: { id: string; disabled_at: number | null }) => boolean>> {
   const assigned = new Set<string>();
   const issues = new Set<string>();
   for (const row of assignments) {
     assigned.add(row.skill_id);
-    if (ISSUE_STATUSES.has(row.status)) issues.add(row.skill_id);
+    const waits = row.pending_move_from !== null && row.status !== "disabled";
+    if (ISSUE_STATUSES.has(row.status) || waits) issues.add(row.skill_id);
   }
   return {
     assigned: (skill) => assigned.has(skill.id),
@@ -237,14 +277,30 @@ export function matrixFilters(
   };
 }
 
+export type MatrixLegendEntry = {
+  state: AssignedCellState | "pendingMove";
+  /** The strip's mark; null for `pendingMove`, whose mark is the matrix's own. */
+  mark: StripMarkState | null;
+  word: string;
+  detail: string;
+};
+
 /** The legend, from the same vocabulary as the cells: mark + word + meaning. */
-export function matrixLegend(t: Translate): { state: AssignedCellState; mark: StripMarkState; word: string; detail: string }[] {
-  return MATRIX_STATES.map((state) => ({
-    state,
-    mark: MATRIX_CELL_MARK[state],
-    word: t(`projectsSurface.state.${state}`),
-    detail: t(`projectsSurface.detail.${state}`),
-  }));
+export function matrixLegend(t: Translate): MatrixLegendEntry[] {
+  return [
+    ...MATRIX_STATES.map((state) => ({
+      state,
+      mark: MATRIX_CELL_MARK[state],
+      word: t(`projectsSurface.state.${state}`),
+      detail: t(`projectsSurface.detail.${state}`),
+    })),
+    {
+      state: "pendingMove",
+      mark: null,
+      word: t("projectsSurface.cell.pendingMove"),
+      detail: t("projectsSurface.legend.pendingMoveDetail"),
+    },
+  ];
 }
 
 /**

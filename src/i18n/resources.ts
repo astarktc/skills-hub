@@ -262,12 +262,18 @@ export const resources = {
           cannotReplaceSafely:
             "Didn't replace the folder at {{path}}: this disk can't swap folders in one step, so an interruption could leave the skill missing. Nothing was changed and the move is still pending. Move the folder at {{path}} aside yourself, then Move again.",
           localSource:
-            "Didn't deploy to {{path}}: {{resolved}} is the folder you added a skill from, so Skills Hub never takes it over or replaces it. The skill still works from its old folder. To move it, keep that source somewhere else and change the skill's source, then Move again.",
+            "Didn't deploy to {{path}}: you added a skill from {{resolved}}, and that place is in that folder or holds it. Skills Hub never writes into, takes over or replaces a folder you add skills from. Nothing was changed and the move is still pending. To move it, change that skill's source to another folder, then Move again.",
           usedByDeployment:
-            "Didn't replace the folder at {{path}}: it is where another deployment is ({{resolved}}), and it isn't what this move would put there. Nothing was changed. Remove or disable that deployment, then Move again.",
+            "Didn't replace the folder at {{path}}: another deployment is there or is reached through it ({{resolved}}), and it isn't what this move would put there. Nothing was changed. Remove or disable that deployment, then Move again.",
+          useUnknown:
+            "Didn't deploy to {{path}}: Skills Hub couldn't read {{resolved}}, so it couldn't check whether a deployment would be changed. Nothing was changed and the move is still pending. Make sure it can be read, then Move again.",
         },
         redeployPending:
           "Not deployed to {{tool}} here: its deployment at {{path}} waits to move to its new folder. Use Move Deployments in Settings → Harnesses.",
+        destinationKept:
+          "Not deployed to {{tool}} in this import: its folder is where a copy this import leaves alone is ({{path}}). To deploy there, move that copy aside yourself, then deploy the skill.",
+        destinationKeptUnread:
+          "Not deployed to {{tool}} in this import: Skills Hub couldn't check whether {{path}} is a copy this import leaves alone. Nothing was written there.",
         libraryDestination: {
           notAbsolute:
             "Choose a full folder path for the Library — {{path}} is not one.",
@@ -583,6 +589,8 @@ export const resources = {
           imported_other: "{{count}} imported",
           replaced_one: "{{count}} replaced",
           replaced_other: "{{count}} replaced",
+          deployed_one: "{{count}} deployed",
+          deployed_other: "{{count}} deployed",
           kept_one: "{{count}} kept",
           kept_other: "{{count}} kept",
           removed_one: "{{count}} removed",
@@ -625,6 +633,7 @@ export const resources = {
         leftInPlaceLine: "Left {{path}} in place: it isn't what Skills Hub put there",
         keptInUseLine: "Kept {{path}}: still used by {{harnesses}}",
         leftFormerLine: "{{name}}: your original for {{tool}} stays at {{path}}",
+        notDeployedLine: "{{name}}: {{reason}}",
         keptDifferentLine_one: "{{name}}: {{count}} different copy kept in {{harnesses}}",
         keptDifferentLine_other: "{{name}}: {{count}} different copies kept in {{harnesses}}",
       },
@@ -1405,7 +1414,14 @@ export const resources = {
         folderMissingSkip: "{{project}}: folder not found \u2014 Update path or Remove",
         pendingMoveTitle: "{{name}} was not deployed to {{tool}}: its deployment has to move first",
         pendingMoveNamed: "Move {{skill}} for {{tool}}: open Settings → Harnesses",
-        awaitingRekey: "Waiting to move",
+        // What a harness stored under an old name waits for (Configure harnesses).
+        rekey: {
+          move: "Waiting to move",
+          record: "Now {{to}}",
+          successor: "{{to}} not detected",
+          disable: "Disable not finished",
+          folderMissing: "Project folder not found",
+        },
         folderMissingDetail: "Nothing in it was deployed; its deployments are unchanged.",
         removeKept: "Project kept",
         cellSynced: "Deployed",
@@ -1419,7 +1435,9 @@ export const resources = {
           disabled: "disabled",
         },
         detail: {
-          pendingMove: "still at {{path}}; it waits to move to the folder this harness uses now",
+          pendingMove:
+            "still at {{path}}; Move Deployments in Settings → Harnesses moves it to the folder this harness uses now",
+          pendingMoveFolderMissing: "recorded at {{path}}; it can move once the project\u2019s folder is back",
           synced: "the copy matches the skill",
           stale: "the copy differs from the skill \u2014 Deploy this to fix",
           missing: "the deployed copy is gone \u2014 Deploy this to fix",
@@ -1428,6 +1446,14 @@ export const resources = {
           failedWith: "{{error}} \u2014 Deploy this to retry",
           disabled: "not deployed here (disabled)",
           skillDisabled: "the skill is off everywhere \u2014 Enable it to deploy",
+        },
+        // What is wrong where a Deployment that waits to move is: deploying it
+        // there again is not the repair, the move is.
+        fault: {
+          stale: "the copy there differs from the skill",
+          missing: "the copy there is gone",
+          failed: "the last deploy did not complete",
+          failedWith: "{{error}}",
         },
         cell: {
           pendingMove: "waits to move",
@@ -1444,6 +1470,8 @@ export const resources = {
           label: "What the marks mean",
           alsoGlobal: "also global",
           alsoGlobalDetail: "the skill is also deployed globally for this harness",
+          pendingMoveDetail:
+            "deployed in a folder its harness used before \u2014 Move Deployments in Settings → Harnesses moves it",
         },
         matrix: {
           caption: "Skill deployments in {{project}}",
@@ -1710,9 +1738,9 @@ export const resources = {
         removeOthers_other: "Remove the {{count}} other copies of {{name}}",
         // The differing copies go before any deploy (#98): say what that leaves.
         removeOthersOn:
-          "The copies that differ from the one you chose are deleted from their harnesses first, then the Library skill is deployed to your selected harnesses. A harness the deploy doesn't reach, or where it fails, is left without this skill.",
+          "The copies that differ from the one you chose are deleted from the folders their harnesses use now, then the Library skill is deployed to your selected harnesses. A harness the deploy doesn't reach, or where it fails, is left without this skill. A copy in a folder its harness no longer uses stays.",
         removeOthersOnLibraryOnly:
-          "The copies that differ from the one you chose are deleted from their harnesses. Auto-deploy is off, so those harnesses are left without this skill until you deploy it.",
+          "The copies that differ from the one you chose are deleted from the folders their harnesses use now. Auto-deploy is off, so those harnesses are left without this skill until you deploy it. A copy in a folder its harness no longer uses stays.",
         removeOthersOff: "Unchecked, the copies that differ stay where they are.",
         lastFailure: "Last import failed: {{reason}}",
         invalidReason: "Can't be imported: {{reason}}",
@@ -1752,6 +1780,11 @@ export const resources = {
           import: "Import",
           replace_one: "Replace {{count}} skill's copies",
           replace_other: "Replace {{count}} skills' copies",
+          // Every copy is in a folder its harness no longer uses: none is replaced.
+          deploy_one: "Deploy {{count}} managed skill",
+          deploy_other: "Deploy {{count}} managed skills",
+          replaceAndDeploy_one: "Replace and deploy {{count}} skill",
+          replaceAndDeploy_other: "Replace and deploy {{count}} skills",
           nothing: "Select a skill to import, or choose Replace for a name you already manage.",
           nothingImportable: "Nothing here can be imported yet: fix the SKILL.md in its folder, then review again.",
         },
@@ -1759,6 +1792,7 @@ export const resources = {
           status: {
             imported: "Imported",
             replaced: "Replaced",
+            deployed: "Deployed",
             kept: "Kept",
             skipped: "Skipped",
             failed: "Failed",
@@ -1975,20 +2009,24 @@ export const resources = {
           title: {
             moves_one: "Move {{count}} Deployment to its new folder?",
             moves_other: "Move {{count}} Deployments to their new folders?",
-            records_one: "Update {{count}} harness record?",
-            records_other: "Update {{count}} harness records?",
-            journal_one: "Finish {{count}} earlier move?",
-            journal_other: "Finish {{count}} earlier moves?",
+            records_one: "Update {{count}} stored record?",
+            records_other: "Update {{count}} stored records?",
+            journal_one: "Settle {{count}} old copy?",
+            journal_other: "Settle {{count}} old copies?",
           },
           body: {
             moves:
               "Some Deployments belong in a different folder now ({{harnesses}}). Skills Hub deploys each skill to its new folder first, then removes the old copy only if it is still the copy Skills Hub deployed. A copy you edited is asked about, never removed silently.",
             records_one:
-              "{{count}} record names a harness or folder that has changed. Updating it changes no skill and no folder.",
+              "{{count}} record of a harness or its folder is out of date ({{harnesses}}). Updating it changes no skill and no folder.",
             records_other:
-              "{{count}} records name a harness or folder that has changed. Updating them changes no skill and no folder.",
+              "{{count}} records of a harness or its folder are out of date ({{harnesses}}). Updating them changes no skill and no folder.",
             journal_one: "{{count}} old copy from an earlier move is still to be settled.",
             journal_other: "{{count}} old copies from an earlier move are still to be settled.",
+            blocked_one:
+              "{{count}} Deployment can't move yet: its skill is switched off, and that Disable did not finish. Disable the skill again, or enable it.",
+            blocked_other:
+              "{{count}} Deployments can't move yet: their skills are switched off, and that Disable did not finish. Disable those skills again, or enable them.",
           },
           cancel: "Not now",
         },
@@ -2002,13 +2040,17 @@ export const resources = {
           moves_other: "Move {{count}} Deployments",
           records_one: "Update {{count}} record",
           records_other: "Update {{count}} records",
-          journal_one: "Finish {{count}} earlier move",
-          journal_other: "Finish {{count}} earlier moves",
+          journal_one: "Settle {{count}} old copy",
+          journal_other: "Settle {{count}} old copies",
+          blocked_one: "{{count}} waits for its Disable to finish",
+          blocked_other: "{{count}} wait for their Disable to finish",
         },
         lineHint: {
           moves:
             "Some Deployments belong in a different folder now. Moving deploys each to its new folder first, then removes the old copy only if it is still the copy Skills Hub deployed.",
-          records: "A harness was renamed or shares another folder now. Only Skills Hub's records change; nothing moves.",
+          records: "What Skills Hub stored about a harness or its folder is out of date. Only those records change; nothing moves.",
+          blocked:
+            "The skill is switched off, and that Disable did not finish, so its Deployment stays where it is. Disable the skill again, or enable it; then it can move.",
           journal: "An earlier move left an old copy to settle. It is removed only if it is still the copy Skills Hub deployed; one you edited is asked about.",
         },
         checking: "Checking your Deployments",
@@ -2070,14 +2112,19 @@ export const resources = {
           inProject: "{{tool}} in {{project}}",
           projectLine: "{{project}}: {{line}}",
           movedLine: "{{name}} for {{tool}} is now at {{path}}",
+          adoptedLine: "{{name}} for {{tool}} was already at {{path}}; Skills Hub now records it there",
+          recordedLine: "{{name}} for {{tool}} stays at {{path}}; only its record changed",
+          pointedLine: "{{name}} for {{tool}} is disabled or was never deployed; its record now names {{path}}",
+          adopted_one: "{{count}} already in its new folder",
+          adopted_other: "{{count}} already in their new folders",
           recorded_one: "{{count}} record updated",
           recorded_other: "{{count}} records updated",
           pointed_one: "{{count}} pointed to its new folder",
           pointed_other: "{{count}} pointed to their new folders",
           waiting_one: "{{count}} waiting for its Disable to finish",
           waiting_other: "{{count}} waiting for their Disable to finish",
-          waitingTitle: "{{name}} was not moved: it is switched off, but its copy for {{tool}} is still on disk",
-          waitingMessage: "Disable it again to remove that copy, or enable it. Then Move Deployments again.",
+          waitingTitle: "{{name}} for {{tool}} was not moved: its Disable did not finish",
+          waitingMessage: "Disable the skill again to finish that, or enable it. Then Move Deployments again.",
           rekeyed_one: "{{count}} harness entry updated",
           rekeyed_other: "{{count}} harness entries updated",
           rekeyedSelectionLine: "Your selected harnesses: {{from}} is now {{to}}.",

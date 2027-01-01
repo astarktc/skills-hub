@@ -165,7 +165,7 @@ const ProjectToolsBody = ({
                   />
                   <span className="flex items-center gap-2">
                     <FieldLabel>{harness.label}</FieldLabel>
-                    <Badge tone="stale">{t("projectsSurface.awaitingRekey")}</Badge>
+                    <Badge tone={harness.actionable ? "stale" : "neutral"}>{harness.note}</Badge>
                   </span>
                 </Field>
               </li>

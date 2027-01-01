@@ -580,7 +580,7 @@ describe("first-run and empty", () => {
     expect(plan.copy_count).toBeGreaterThan(plan.group_count);
 
     const before = (await handlers.getManagedSkills()).length;
-    const selections = plan.groups.map((g) => ({ group_name: g.name, chosen_path: g.variants[0].path, name: null }));
+    const selections = plan.groups.map((g) => ({ group_name: g.name, chosen_path: g.variants[0].path, name: null, staying: [] }));
     const report = await handlers.importOnboardingSelection(selections, { auto_sync: true, tools: null, remove_originals: true }, sink().channel );
     const byStatus = (s: string) => report.groups.filter((g) => g.status.status === s).map((g) => g.group_name);
     expect(byStatus("skipped")).toEqual(managed);
@@ -593,7 +593,7 @@ describe("first-run and empty", () => {
     const plan = await handlers.getOnboardingPlan();
     const replace = (name: string) => {
       const group = plan.groups.find((g) => g.name === name)!;
-      return { group_name: name, chosen_path: group.variants[0].path, name: null, replace: true };
+      return { group_name: name, chosen_path: group.variants[0].path, name: null, replace: true, staying: [] };
     };
     const report = await handlers.importOnboardingSelection(
       [replace("frontend-design"), replace("tdd")],
@@ -632,7 +632,7 @@ describe("first-run and empty", () => {
       const { handlers } = backendFor("first-run");
       const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "systematic-debugging")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null }],
+        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, staying: [] }],
         { auto_sync: false, tools: null, remove_originals: remove },
         sink().channel,
       );
@@ -669,7 +669,7 @@ describe("first-run and empty", () => {
       const { handlers } = backendFor("first-run");
       const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "handoff")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, remove_divergent: remove }],
+        [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, remove_divergent: remove, staying: [] }],
         { auto_sync: false, tools: null, remove_originals: false },
         sink().channel,
       );
@@ -906,7 +906,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "commit-message")!;
     const codex = group.variants.find((v) => v.tool === "codex")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: codex.path, name: null }],
+      [{ group_name: group.name, chosen_path: codex.path, name: null, staying: [] }],
       { auto_sync: true, tools: ["codex"], remove_originals: true },
       sink().channel,
     );
@@ -930,7 +930,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
       const codex = group.variants.find((v) => v.tool === "codex")!;
       const gemini = group.variants.find((v) => v.tool === "gemini_cli")!;
       const report = await handlers.importOnboardingSelection(
-        [{ group_name: group.name, chosen_path: codex.path, name: null }],
+        [{ group_name: group.name, chosen_path: codex.path, name: null, staying: [] }],
         { auto_sync: true, tools: synced, remove_originals: true },
         sink().channel,
       );
@@ -958,7 +958,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: ["claude_code"], scan_selected_only: false } });
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "pdf")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "pdf", chosen_path: group.variants[0].path, name: null }],
+      [{ group_name: "pdf", chosen_path: group.variants[0].path, name: null, staying: [] }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -973,7 +973,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: [], scan_selected_only: false } });
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "web-design-guidelines")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: group.variants[0].path, name: null }],
+      [{ group_name: group.name, chosen_path: group.variants[0].path, name: null, staying: [] }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -987,7 +987,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     const { handlers } = backendFor("first-run");
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "ego-browser")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "ego-browser", chosen_path: group.variants[0].path, name: null }],
+      [{ group_name: "ego-browser", chosen_path: group.variants[0].path, name: null, staying: [] }],
       { auto_sync: true, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -1131,13 +1131,13 @@ describe("N1: progress ticks only the work that reached each phase", () => {
     const { handlers } = backendFor("failures");
     const plan = await handlers.getOnboardingPlan();
     expect(plan.invalid.map((i) => i.name)).toEqual(["broken-skill"]);
-    const pick = (name: string) => ({ group_name: name, chosen_path: plan.groups.find((g) => g.name === name)!.variants[0].path, name: null });
+    const pick = (name: string) => ({ group_name: name, chosen_path: plan.groups.find((g) => g.name === name)!.variants[0].path, name: null, staying: [] });
     const tddId = plan.groups.find((g) => g.name === "tdd")!.managed_skill_id;
     const progress = sink<{ phase: string; group_name: string }>();
     const report = await handlers.importOnboardingSelection(
       [
         pick("tdd"),
-        { group_name: "vanished", chosen_path: "/nowhere", name: null },
+        { group_name: "vanished", chosen_path: "/nowhere", name: null, staying: [] },
         { ...pick("sql-review"), name: "tdd" },
         pick("commit-message"),
       ],
@@ -1496,7 +1496,7 @@ describe("D9: Skill health and the failed / declined first sync (ticket 02)", ()
     const group = plan.groups.find((g) => g.name === "commit-message")!;
     const chosen = group.variants.find((v) => v.tool === "codex")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: chosen.path, name: null }],
+      [{ group_name: group.name, chosen_path: chosen.path, name: null, staying: [] }],
       { auto_sync: false, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -2159,11 +2159,12 @@ describe("registry", () => {
     const { handlers } = backendFor("registry");
     const check = await handlers.getRedeployLaunchCheck();
     expect(check.preview).toEqual({
-      global: { moves: 1, records: 0 },
-      projects: { moves: 0, records: 0 },
+      global: { moves: 1, records: 0, blocked: 0 },
+      projects: { moves: 0, records: 0, blocked: 0 },
       harness_entries: 0,
       journal: 0,
       harnesses: ["kilo_code"],
+      record_harnesses: [],
     });
     const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
     expect(report.edited_copies.map((copy) => [copy.skill_name, copy.tool])).toEqual([["handoff", "kilo_code"]]);
@@ -2244,7 +2245,7 @@ describe("fixture parity with Rust (#90)", () => {
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "handoff")!;
     const chosen = group.variants.find((v) => v.tool === "claude_code")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: "handoff", chosen_path: chosen.path, name: null, remove_divergent: true }],
+      [{ group_name: "handoff", chosen_path: chosen.path, name: null, remove_divergent: true, staying: [] }],
       { auto_sync: false, tools: null, remove_originals: false },
       sink().channel,
     );
@@ -2401,7 +2402,7 @@ describe("fixture redeploy", () => {
     backend.state.projects = [];
     return backend;
   };
-  const NO_WORK = { moves: 0, records: 0 };
+  const NO_WORK = { moves: 0, records: 0, blocked: 0 };
 
   it("the launch check previews every Kilo Deployment still in its old folder", async () => {
     const { handlers, state } = backendFor("redeploy");
@@ -2413,9 +2414,10 @@ describe("fixture redeploy", () => {
     // folder is missing. Goose is not installed: a project's rows are planned
     // all the same.
     expect(state.installedTools).not.toContain("goose");
-    expect(check.preview.projects).toEqual({ moves: 3, records: 1 });
+    expect(check.preview.projects).toEqual({ moves: 3, records: 1, blocked: 0 });
     expect(check.preview.harness_entries).toBe(1);
-    expect(check.preview.harnesses).toEqual(["kilo_code", "goose", "clawdbot"]);
+    expect(check.preview.harnesses).toEqual(["kilo_code", "goose"]);
+    expect(check.preview.record_harnesses).toEqual(["kilo_code", "clawdbot"]);
     const { preview: none } = await backendFor("rich").handlers.getRedeployLaunchCheck();
     expect([none.global, none.projects]).toEqual([
       NO_WORK,
@@ -2430,7 +2432,7 @@ describe("fixture redeploy", () => {
     const occupied = first.report.moves.find((m) => m.status.status === "failed")!;
     expect(occupied.skill_name).toBe("zod-schema-first");
     expect(first.report.edited_copies.map((c) => c.skill_name)).toEqual(["handoff"]);
-    expect(first.preview).toEqual({ global: { moves: 1, records: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"] });
+    expect(first.preview).toEqual({ global: { moves: 1, records: 0, blocked: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"], record_harnesses: [] });
     expect(first.report.moves.filter((m) => m.status.status === "moved")).toHaveLength(before - 2);
     const handoff = first.skills.find((s) => s.name === "handoff")!;
     expect(handoff.targets.some((t) => t.tool === "kilo_code" && t.target_path.endsWith("/.kilo/skills/handoff"))).toBe(true);
@@ -2448,14 +2450,14 @@ describe("fixture redeploy", () => {
           identity: occupied.identity,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
+        { question: "edited_copy", project_id: null, entry_id: copy.entry_id, path: copy.path, identity: copy.identity, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );
     expect(second.report.moves.map((m) => m.status.status)).toEqual(["moved"]);
     expect(second.report.journal.map((j) => j.status)).toEqual(["finished"]);
     expect(second.report.refused_answers).toEqual([]);
-    expect(second.preview).toEqual({ global: NO_WORK, projects: NO_WORK, harness_entries: 0, journal: 0, harnesses: [] });
+    expect(second.preview).toEqual({ global: NO_WORK, projects: NO_WORK, harness_entries: 0, journal: 0, harnesses: [], record_harnesses: [] });
   });
 
   it("a move with a folder in its way and an edited old copy asks both in one ask (Sol 104)", async () => {
@@ -2479,7 +2481,7 @@ describe("fixture redeploy", () => {
             identity: occupied.identity,
             decision,
           },
-          { question: "edited_copy", entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
+          { question: "edited_copy", project_id: null, entry_id: ahead.entry_id, path: ahead.path, identity: ahead.identity, decision: "delete" },
         ],
         sink<RedeployProgress>().channel,
       );
@@ -2518,7 +2520,7 @@ describe("fixture redeploy", () => {
                     decision: "overwrite" as const,
                   }]
                 : []),
-              { question: "edited_copy", entry_id: copy.entry_id, path, identity, decision: "delete" },
+              { question: "edited_copy", project_id: null, entry_id: copy.entry_id, path, identity, decision: "delete" },
             ],
             sink<RedeployProgress>().channel,
           );
@@ -2592,7 +2594,7 @@ describe("fixture redeploy", () => {
     const second = await handlers.redeployDeployments(
       [
         answer("prj-skills-hub"),
-        { question: "edited_copy", entry_id: copyNow.entry_id, path: copyNow.path, identity: copyNow.identity, decision: "leave" },
+        { question: "edited_copy", project_id: copyNow.project_id, entry_id: copyNow.entry_id, path: copyNow.path, identity: copyNow.identity, decision: "leave" },
       ],
       sink<RedeployProgress>().channel,
     );
@@ -2668,7 +2670,7 @@ describe("fixture redeploy", () => {
   });
 
   it("a project's view says where a Deployment that waits still is, and which entry awaits its key", async () => {
-    const { handlers } = backendFor("redeploy");
+    const { handlers, state } = backendFor("redeploy");
     const view = await handlers.getProjectView("prj-skills-hub");
     const waiting = view.assignments.filter((a) => a.pending_move_from !== null);
     expect(waiting.map((a) => [a.tool, a.pending_move_from?.includes("/.kilocode/skills/") || a.pending_move_from?.includes("/.goose/skills/")])).toEqual([
@@ -2678,7 +2680,14 @@ describe("fixture redeploy", () => {
     ]);
     // The switched-off one has nothing on disk to move.
     expect(view.assignments.find((a) => a.status === "disabled" && a.tool === "kilo_code")?.pending_move_from).toBeNull();
-    expect(view.tools.filter((tool) => tool.awaits_rekey).map((tool) => tool.tool)).toEqual(["goose"]);
+    expect(view.tools.flatMap((tool) => (tool.rekey ? [[tool.tool, tool.rekey]] : []))).toEqual([
+      ["goose", { to: "agents_skills", waits: "move" }],
+    ]);
+    // An entry with nothing deployed is a record; with no OpenClaw here, it is neither.
+    const waits = async () => (await handlers.getProjectView("prj-quartermaster")).tools.find((tool) => tool.rekey)?.rekey;
+    expect(await waits()).toEqual({ to: "openclaw", waits: "record" });
+    state.installedTools = state.installedTools.filter((tool) => tool !== "openclaw");
+    expect(await waits()).toEqual({ to: "openclaw", waits: "successor" });
   });
 
   it("a harness awaiting its new key is dropped under the key it is stored as, its group kept", async () => {
@@ -2692,6 +2701,56 @@ describe("fixture redeploy", () => {
     expect(preview.harnesses).not.toContain("goose");
   });
 
+  it("a harness dropped from a project leaves no move there, and its global ones as they were", async () => {
+    const { handlers } = backendFor("redeploy");
+    const before = (await handlers.getRedeployLaunchCheck()).preview;
+    const { tools } = await handlers.getProjectView("prj-skills-hub");
+    await handlers.configureProjectTools("prj-skills-hub", tools.map((tool) => tool.tool).filter((tool) => tool !== "kilo_code"), null);
+    const { preview } = await handlers.getRedeployLaunchCheck();
+    expect(preview.global).toEqual(before.global);
+    // Goose's alone is left of the three, and no record of Kilo's.
+    expect(preview.projects).toEqual({ moves: 1, records: 0, blocked: 0 });
+    const { report } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    expect(report.moves.filter((m) => m.project_id !== null).map((m) => m.rows[0].tool)).toEqual(["goose"]);
+  });
+
+  it("dropping one awaiting harness keeps the folder another uses", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    const hub = state.projects.find((p) => p.id === "prj-skills-hub")!;
+    hub.tools = ["goose", "openhands"];
+    const shared = () => hub.assignments.filter((a) => a.tool === "agents_skills").length;
+    const before = shared();
+    expect(before).toBeGreaterThan(0);
+    await handlers.configureProjectTools(hub.id, ["openhands"], null);
+    expect(shared()).toBe(before);
+    expect(hub.assignments.some((a) => a.tool === "goose")).toBe(false);
+  });
+
+  it("a Deployment its Disable still holds is no work, and stays as recorded", async () => {
+    const { handlers, state } = globalOnly();
+    const [move] = state.redeploy.moves;
+    state.redeploy.moves = [move];
+    state.skills.find((s) => s.dto.id === move.skillId)!.dto.disabled_at = 1;
+    const blocked = { moves: 0, records: 0, blocked: 1 };
+    expect((await handlers.getRedeployLaunchCheck()).preview).toMatchObject({ global: blocked, harnesses: [], record_harnesses: [] });
+    const { report, preview } = await handlers.redeployDeployments([], sink<RedeployProgress>().channel);
+    expect(report.moves.map((m) => m.status)).toEqual([{ status: "skipped", reason: "disable_unfinished" }]);
+    expect(preview.global).toEqual(blocked);
+  });
+
+  it("a settings save keeps a harness's retired key while it stays selected", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.settings.global_selected_tools = ["claude_code", "clawdbot"];
+    const read = (await handlers.getSettings()).global_selected_tools!;
+    expect(read).toEqual(["claude_code", "openclaw"]);
+    const save = (selected_tools: string[]) =>
+      handlers.updateSetting({ key: "global_tool_config", value: { selected_tools, scan_selected_only: true } });
+    expect((await save(read)).global_selected_tools).toEqual(read);
+    expect(state.settings.global_selected_tools).toEqual(["claude_code", "clawdbot"]);
+    await save(["claude_code"]);
+    expect(state.settings.global_selected_tools).toEqual(["claude_code"]);
+  });
+
   it("an import leaves a copy in a former folder where it is, and says so", async () => {
     const { handlers, state } = backendFor("redeploy");
     const plan = await handlers.getOnboardingPlan();
@@ -2699,7 +2758,7 @@ describe("fixture redeploy", () => {
     expect(group.variants.map((v) => [v.tool, v.former_dir])).toEqual([["kilo_code", true]]);
     const [{ path }] = group.variants;
     const { groups } = await handlers.importOnboardingSelection(
-      [{ group_name: "kilo-notes", chosen_path: path, name: null, remove_divergent: false, replace: false }],
+      [{ group_name: "kilo-notes", chosen_path: path, name: null, remove_divergent: false, replace: false, staying: [] }],
       { auto_sync: false, tools: null, remove_originals: true },
       sink().channel,
     );
@@ -2708,6 +2767,27 @@ describe("fixture redeploy", () => {
       originals: [{ path, tool: "kilo_code", status: { status: "left_in_former_dir" } }],
     });
     expect(state.foreign.some((f) => f.name === "kilo-notes")).toBe(true);
+  });
+
+  it("a copy the review showed as staying is never deployed over, and its harness is skipped", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    // The same path is Amp's own folder now, whatever the review called it.
+    const copy = state.foreign.find((f) => f.name === "release-notes")!;
+    copy.tool = "amp";
+    const path = `${globalRoot("amp")}/release-notes`;
+    const { groups } = await handlers.importOnboardingSelection(
+      [{ group_name: "release-notes", chosen_path: path, name: null, staying: [{ tool: "kimi_cli", path }] }],
+      { auto_sync: true, tools: ["amp", "pi"], remove_originals: true },
+      sink().channel,
+    );
+    const { status } = groups[0];
+    if (status.status !== "imported") throw new Error(status.status);
+    expect(status.targets.map((target) => [target.tool_key, target.status])).toEqual([
+      ["amp", { status: "skipped", error: { code: "DESTINATION_KEPT", tool: "amp", path, known: true } }],
+      ["pi", expect.objectContaining({ status: "synced" })],
+    ]);
+    expect(status.originals).toEqual([{ path, tool: "kimi_cli", status: { status: "left_in_former_dir" } }]);
+    expect(state.foreign).toContain(copy);
   });
 
   it("answers naming another question are refused and touch nothing (Rust answer identity)", async () => {
@@ -2727,14 +2807,14 @@ describe("fixture redeploy", () => {
           identity: occupied.identity,
           decision: "overwrite",
         },
-        { question: "edited_copy", entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
+        { question: "edited_copy", project_id: null, entry_id: "an-earlier-entry", path: copy.path, identity: null, decision: "delete" },
       ],
       sink<RedeployProgress>().channel,
     );
     expect(second.report.moves[0].status).toMatchObject({ status: "failed", error: { code: "NOT_FOUND" } });
     expect(second.report.journal.map((j) => j.status)).toEqual(["awaiting_answer"]);
     expect(second.report.refused_answers.map((r) => r.path)).toEqual([copy.path]);
-    expect(second.preview).toEqual({ global: { moves: 1, records: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"] });
+    expect(second.preview).toEqual({ global: { moves: 1, records: 0, blocked: 0 }, projects: NO_WORK, harness_entries: 0, journal: 1, harnesses: ["kilo_code"], record_harnesses: [] });
   });
 });
 

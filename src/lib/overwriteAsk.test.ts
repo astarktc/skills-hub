@@ -387,7 +387,7 @@ describe("the redeploy's ask", () => {
         identity: "token-a",
         decision: "keep",
       },
-      { question: "edited_copy", entry_id: "e-b", path: "/h/.codex/skills/b", identity: null, decision: "delete" },
+      { question: "edited_copy", project_id: null, entry_id: "e-b", path: "/h/.codex/skills/b", identity: null, decision: "delete" },
     ]);
     expect(redeployAnswers(rows, ["overwrite", "keep"])[1]).toMatchObject({ decision: "leave" });
   });
@@ -411,6 +411,8 @@ describe("the redeploy's ask", () => {
       expect(where).toBe(t("overwriteAsk.inProject", { tool: row.toolLabel, project: "webapp" }));
       expect(labels[i]).toContain("webapp");
     }
+    // And so does each answer, which its refusal is told by.
+    expect(redeployAnswers(rows, ["overwrite", "overwrite"]).map((answer) => answer.project_id)).toEqual(["p1", "p1"]);
     // A global row says its harness alone.
     expect(redeployAskRows(first, {}).map((row) => askRowWhere(row, t))).toEqual(["agents_skills", "codex"]);
   });
@@ -492,7 +494,7 @@ describe("the redeploy's ask", () => {
     expect(rows[1]).toMatchObject({ ahead: true, entryId: "r-a" });
     expect(redeployAnswers(rows, ["overwrite", "overwrite"])).toEqual([
       expect.objectContaining({ question: "occupied", decision: "overwrite" }),
-      { question: "edited_copy", entry_id: "r-a", path: "/h/.codex/skills/a", identity: "token-a", decision: "delete" },
+      { question: "edited_copy", project_id: null, entry_id: "r-a", path: "/h/.codex/skills/a", identity: "token-a", decision: "delete" },
     ]);
   });
 

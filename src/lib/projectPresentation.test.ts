@@ -97,17 +97,28 @@ describe("a Deployment that waits to move (round 20 #108)", () => {
   it("says where it still is, and its one repair is the move, never a re-sync", () => {
     const out = cell({ assignment: { status: "synced", last_error: null, pending_move_from: from } });
     expect(out).toMatchObject({ assigned: true, word: "projectsSurface.cell.pendingMove", detail, repairs: ["move"] });
+    // Its mark at rest is the move's, never the one of a Deployment in place.
+    expect(out).toMatchObject({ mark: null, pendingMove: true });
+    expect(cell({ assignment: { status: "synced", last_error: null, pending_move_from: null } }).pendingMove).toBe(false);
     expect(out.name).toContain(from);
   });
 
   it.each([
-    ["error", "boom", t("projectsSurface.detail.failedWith", { error: "boom" })],
-    ["missing", null, "projectsSurface.detail.missing"],
-  ] as const)("keeps what is wrong with it beside that: %s", (status, last_error, wrong) => {
+    ["error", "boom", "failed", t("projectsSurface.fault.failedWith", { error: "boom" })],
+    ["error", null, "failed", "projectsSurface.fault.failed"],
+    ["missing", null, "missing", "projectsSurface.fault.missing"],
+    ["stale", null, "stale", "projectsSurface.fault.stale"],
+  ] as const)("keeps what is wrong with it beside that, in words that offer no re-deploy: %s", (status, last_error, state, wrong) => {
     const out = cell({ assignment: { status, last_error, pending_move_from: from } });
-    expect(out.detail).toContain(detail);
-    expect(out.detail).toContain(wrong);
-    expect(out.repairs).toEqual(["move"]);
+    expect(out.detail).toBe([wrong, detail].join(" \u2014 "));
+    expect(out.word).toBe(`projectsSurface.state.${state}, projectsSurface.cell.pendingMove`);
+    expect(out).toMatchObject({ mark: state, pendingMove: true, repairs: ["move"] });
+  });
+
+  it("offers no way to a move no run makes: the project's folder is missing", () => {
+    const out = cell({ assignment: { status: "missing", last_error: null, pending_move_from: from }, folderMissing: true });
+    expect(out).toMatchObject({ pendingMove: true, repairs: [] });
+    expect(out.detail).toContain(t("projectsSurface.detail.pendingMoveFolderMissing", { path: from }));
   });
 
   it("switched off for the skill, there is nothing on disk to move", () => {
@@ -115,27 +126,44 @@ describe("a Deployment that waits to move (round 20 #108)", () => {
       skill: skill({ disabled_at: 5 }),
       assignment: { status: "disabled", last_error: null, pending_move_from: from },
     });
-    expect(out).toMatchObject({ repairs: [], detail: "projectsSurface.detail.skillDisabled" });
+    expect(out).toMatchObject({ pendingMove: false, mark: "disabled", repairs: [], detail: "projectsSurface.detail.skillDisabled" });
   });
 });
 
 describe("a harness entry that awaits its new key", () => {
   const tools = [
-    { tool: "agents_skills", folder_key: "agents_skills", awaits_rekey: false },
-    { tool: "goose", folder_key: "goose", awaits_rekey: true },
-    { tool: "clawdbot", folder_key: "clawdbot", awaits_rekey: true },
-  ];
+    { tool: "agents_skills", folder_key: "agents_skills", rekey: null },
+    { tool: "goose", folder_key: "goose", rekey: { to: "agents_skills", waits: "move" } },
+    { tool: "clawdbot", folder_key: "clawdbot", rekey: { to: "openclaw", waits: "successor" } },
+    { tool: "openhands", folder_key: "openhands", rekey: { to: "agents_skills", waits: "record" } },
+    { tool: "moltbot", folder_key: "moltbot", rekey: { to: "openclaw", waits: "disable" } },
+  ] as const;
   const labelOf = (key: string) => key.toUpperCase();
 
-  it("is a row of its own under the key it is stored as, never the group's", () => {
-    expect(awaitingHarnesses(tools, labelOf)).toEqual([
-      { key: "goose", label: "GOOSE" },
-      { key: "clawdbot", label: "CLAWDBOT" },
+  const notes = (folderMissing: boolean) =>
+    awaitingHarnesses(tools, labelOf, folderMissing, t).map(({ key, label, note, actionable }) => [key, label, note, actionable]);
+  const note = (waits: string, to: string) => t(`projectsSurface.rekey.${waits}`, { to });
+
+  it("is a row of its own under the key it is stored as, saying what it waits for", () => {
+    expect(notes(false)).toEqual([
+      ["goose", "GOOSE", note("move", "AGENTS_SKILLS"), true],
+      ["clawdbot", "CLAWDBOT", note("successor", "OPENCLAW"), false],
+      ["openhands", "OPENHANDS", note("record", "AGENTS_SKILLS"), false],
+      ["moltbot", "MOLTBOT", note("disable", "OPENCLAW"), true],
+    ]);
+  });
+
+  it("waits for the project's folder while that is missing: no run works there", () => {
+    expect(notes(true).map(([, , said]) => said)).toEqual([
+      note("folderMissing", "AGENTS_SKILLS"),
+      note("successor", "OPENCLAW"),
+      note("folderMissing", "AGENTS_SKILLS"),
+      note("disable", "OPENCLAW"),
     ]);
   });
 
   it("is not called undetected: the catalog lists it no more and says nothing about it", () => {
-    expect(matrixColumns(tools, labelOf, ["agents_skills"]).map((column) => column.detected)).toEqual([true, true, true]);
+    expect(matrixColumns(tools, labelOf, ["agents_skills"]).every((column) => column.detected)).toBe(true);
   });
 });
 
@@ -143,9 +171,9 @@ describe("matrixColumns", () => {
   it("labels each configured Tool from the catalog and says when detection does not see it", () => {
     const labels: Record<string, string> = { claude_code: "Claude Code", windsurf: "Windsurf" };
     const tools = [
-      { tool: "claude_code", folder_key: "claude_code", awaits_rekey: false },
-      { tool: "windsurf", folder_key: "windsurf", awaits_rekey: false },
-      { tool: "zed", folder_key: "zed", awaits_rekey: false },
+      { tool: "claude_code", folder_key: "claude_code", rekey: null },
+      { tool: "windsurf", folder_key: "windsurf", rekey: null },
+      { tool: "zed", folder_key: "zed", rekey: null },
     ];
     expect(matrixColumns(tools, (key) => labels[key] ?? key, ["claude_code"])).toEqual([
       { key: "claude_code", folder: "claude_code", label: "Claude Code", detected: true },
@@ -156,8 +184,8 @@ describe("matrixColumns", () => {
 
   it("carries the Deployment folder each column reads (two Tools may share one)", () => {
     const tools = [
-      { tool: "trae", folder_key: "trae", awaits_rekey: false },
-      { tool: "trae_cn", folder_key: "trae", awaits_rekey: false },
+      { tool: "trae", folder_key: "trae", rekey: null },
+      { tool: "trae_cn", folder_key: "trae", rekey: null },
     ];
     expect(matrixColumns(tools, (key) => key, null).map((column) => [column.key, column.folder])).toEqual([
       ["trae", "trae"],
@@ -170,29 +198,34 @@ describe("matrixColumns", () => {
 
 describe("matrixFilters", () => {
   const rows = [
-    { skill_id: "a", status: "synced" },
-    { skill_id: "b", status: "stale" },
-    { skill_id: "c", status: "error" },
-    { skill_id: "d", status: "missing" },
-    { skill_id: "e", status: "disabled" },
-    { skill_id: "f", status: "pending" },
+    { skill_id: "a", status: "synced", pending_move_from: null },
+    { skill_id: "b", status: "stale", pending_move_from: null },
+    { skill_id: "c", status: "error", pending_move_from: null },
+    { skill_id: "d", status: "missing", pending_move_from: null },
+    { skill_id: "e", status: "disabled", pending_move_from: null },
+    { skill_id: "f", status: "pending", pending_move_from: null },
+    // Waits to move, for two harnesses; and one switched off, with nothing to move.
+    { skill_id: "g", status: "synced", pending_move_from: "/p/.kilocode/skills/g" },
+    { skill_id: "g", status: "synced", pending_move_from: "/p/.goose/skills/g" },
+    { skill_id: "h", status: "disabled", pending_move_from: "/p/.kilocode/skills/h" },
   ] as const;
   const filters = matrixFilters(rows);
   const live = (id: string) => ({ id, disabled_at: null });
   it("Assigned keeps every skill with a row here", () => {
     expect(["a", "b", "c", "d", "e", "f", "z"].filter((id) => filters.assigned(live(id)))).toEqual(["a", "b", "c", "d", "e", "f"]);
   });
-  it("Issues keeps what Sync this repairs — stale, missing, failed — never a disabled skill", () => {
-    expect(["a", "b", "c", "d", "e", "f"].filter((id) => filters.issues(live(id)))).toEqual(["b", "c", "d"]);
+  it("Issues keeps what Sync this or Move Deployments repairs, never a disabled skill", () => {
+    expect(["a", "b", "c", "d", "e", "f", "g", "h"].filter((id) => filters.issues(live(id)))).toEqual(["b", "c", "d", "g"]);
     expect(filters.issues({ id: "c", disabled_at: 3 })).toBe(false);
   });
 });
 
 describe("matrixLegend", () => {
   it("lists every assigned state with the cell's own mark and word", () => {
-    expect(matrixLegend(t).map(({ state, mark, word }) => [state, mark, word])).toEqual(
-      MATRIX_STATES.map((state) => [state, MATRIX_CELL_MARK[state], `projectsSurface.state.${state}`]),
-    );
+    expect(matrixLegend(t).map(({ state, mark, word }) => [state, mark, word])).toEqual([
+      ...MATRIX_STATES.map((state) => [state, MATRIX_CELL_MARK[state], `projectsSurface.state.${state}`]),
+      ["pendingMove", null, "projectsSurface.cell.pendingMove"],
+    ]);
   });
   it("every state has its word and meaning in the catalog", () => {
     const en = resources.en.translation.projectsSurface;
@@ -200,6 +233,8 @@ describe("matrixLegend", () => {
       expect(en.state[state]).toBeTruthy();
       expect(en.detail[state]).toBeTruthy();
     }
+    for (const fault of ["stale", "missing", "failed"] as const) expect(en.fault[fault]).toBeTruthy();
+    for (const waits of ["move", "record", "successor", "disable", "folderMissing"] as const) expect(en.rekey[waits]).toBeTruthy();
   });
 });
 

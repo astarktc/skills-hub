@@ -147,18 +147,20 @@ export function HarnessesPane({
             </p>
             <p className="m-0 text-xs text-muted-foreground">{redeploy.line.hint}</p>
           </div>
-          <Button
-            variant="outline"
-            tone="accent"
-            size="sm"
-            className="shrink-0"
-            onClick={redeploy.onRun}
-            disabled={blockedReason !== null}
-            focusableWhenDisabled
-            title={blockedReason ?? undefined}
-          >
-            {redeploy.line.action}
-          </Button>
+          {redeploy.line.action ? (
+            <Button
+              variant="outline"
+              tone="accent"
+              size="sm"
+              className="shrink-0"
+              onClick={redeploy.onRun}
+              disabled={blockedReason !== null}
+              focusableWhenDisabled
+              title={blockedReason ?? undefined}
+            >
+              {redeploy.line.action}
+            </Button>
+          ) : null}
         </div>
       ) : null}
 

@@ -216,6 +216,7 @@ export type HeadlineVerb =
   | "imported"
   /** Import: a managed name whose copies were replaced by the managed skill (≥ 1 target deployed). */
   | "replaced"
+  | "deployed"
   /** Import: a managed name the operator chose Replace for and then kept every copy in the ask. */
   | "kept"
   | "removed"
@@ -233,6 +234,7 @@ export const HEADLINE_DONE_KEY: Record<HeadlineVerb, string> = {
   synced: "outcome.done.synced",
   imported: "outcome.done.imported",
   replaced: "outcome.done.replaced",
+  deployed: "outcome.done.deployed",
   kept: "outcome.done.kept",
   removed: "outcome.done.removed",
   assigned: "outcome.done.assigned",
@@ -584,12 +586,13 @@ function projectSyncCounts(report: ProjectSyncReport) {
  * rows and the headline share (audit F3 / F4). An import, a skipped managed
  * name and a failed admission are the group's own status. A Replace is what
  * its settled target rows say: `replaced` when at least one target was
- * deployed; `failed` when none was and a target failed; `kept` when the
+ * deployed over a copy, `deployed` when the skill was deployed and no copy
+ * was replaced (they are all in folders their harnesses no longer use); `failed` when none was and a target failed; `kept` when the
  * operator answered Keep for every collision (and nothing was deployed);
  * otherwise `skipped` — every target skipped (disabled, not installed), no
  * target at all, or a collision nobody answered.
  */
-export type ImportGroupKind = "imported" | "replaced" | "kept" | "skipped" | "failed";
+export type ImportGroupKind = "imported" | "replaced" | "deployed" | "kept" | "skipped" | "failed";
 
 /** A target row that failed outright (a collision is not one; an unwritable harness is). */
 export const isImportTargetFailure = (row: BatchTargetOutcome) =>
@@ -599,7 +602,10 @@ export const isImportTargetFailure = (row: BatchTargetOutcome) =>
 export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
   if (status.status !== "replaced") return status.status;
   const rows = status.targets;
-  if (rows.some((row) => row.status.status === "synced" || row.status.status === "overwritten")) return "replaced";
+  const deployed = rows.flatMap((row) =>
+    row.status.status === "synced" || row.status.status === "overwritten" ? [row.status.outcome] : [],
+  );
+  if (deployed.length > 0) return deployed.some((outcome) => outcome.replaced) ? "replaced" : "deployed";
   if (rows.some(isImportTargetFailure)) return "failed";
   const declined = rows.some((row) => row.status.status === "declined");
   const unanswered = rows.some(
@@ -609,7 +615,7 @@ export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
 }
 
 function importCounts(report: ImportReport) {
-  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, kept: 0, skipped: 0, failed: 0 };
+  const counts: Record<ImportGroupKind, number> = { imported: 0, replaced: 0, deployed: 0, kept: 0, skipped: 0, failed: 0 };
   for (const group of report.groups) counts[importGroupKind(group.status)]++;
   return counts;
 }
@@ -1427,7 +1433,7 @@ export function importOutcome(
     const kind = importGroupKind(group.status);
     // Target-level counts belong to a group that went ahead; a Replace that
     // replaced nothing is counted once, as its own kind.
-    const wentAhead = kind === "imported" || kind === "replaced";
+    const wentAhead = kind === "imported" || kind === "replaced" || kind === "deployed";
     const skill: EntrySubject = { skillId: group.status.skill_id, skillName: group.status.skill_name };
     const forcedTools =
       group.status.status === "imported" ? group.status.forced_tools : [];
@@ -1443,6 +1449,12 @@ export function importOutcome(
       // The same skip policy as the bulk sync fold: a Disabled pair is
       // skipped by design, silently — never a sync failure.
       if (isDisabledSkip(target)) continue;
+      // A harness whose place holds a copy the import leaves alone: by design,
+      // and recorded, with the copy's own line beside it.
+      if (target.status.status === "skipped" && target.status.error.code === "DESTINATION_KEPT") {
+        out.notes.push(t("outcome.notDeployedLine", { name, reason: errorMessage(ctx, target.status.error) }));
+        continue;
+      }
       if (target.status.status === "declined") {
         if (wentAhead) declined++;
         out.notes.push(declinedNote(ctx, name, target.tool_key));
@@ -1521,6 +1533,7 @@ export function importOutcome(
     done: [
       { verb: "imported", count: counts.imported },
       { verb: "replaced", count: counts.replaced },
+      { verb: "deployed", count: counts.deployed },
       { verb: "kept", count: counts.kept },
     ],
     counts: {
@@ -2231,6 +2244,7 @@ export function libraryMoveOutcome(
 /** What a redeploy report counts, per move and per old copy. */
 export function redeployCounts(report: RedeployReport) {
   let moved = 0;
+  let adopted = 0;
   let failed = 0;
   let collisions = 0;
   let kept = 0;
@@ -2242,9 +2256,11 @@ export function redeployCounts(report: RedeployReport) {
     if (move.overwritten) overwritten += 1;
     switch (move.status.status) {
       case "moved":
-      case "adopted":
       case "left_old":
         moved += 1;
+        break;
+      case "adopted":
+        adopted += 1;
         break;
       case "unchanged":
         recorded += 1;
@@ -2269,11 +2285,13 @@ export function redeployCounts(report: RedeployReport) {
     failed,
     collisions,
     kept,
+    /** Recorded at the new place, where the skill already was: nothing moved in. */
+    adopted,
     /** Records that changed with the Deployment where it already was. */
     recorded,
     /** Switched-off or never-deployed records pointed at their folder. */
     pointed,
-    /** Not moved: a Disable left the artifact on disk. Still pending. */
+    /** Not moved: the skill's Disable did not finish. Still pending. */
     waiting,
     /** Moves whose folder in the way the operator's Overwrite replaced. */
     overwritten,
@@ -2307,6 +2325,15 @@ function keptEditedCopies(report: RedeployReport): ReadonlySet<RedeployReport["e
   );
   return new Set(report.edited_copies.filter((copy) => copy.ahead && kept.has(copy.entry_id)));
 }
+
+/** What a project's settled move says of itself (a failed or kept one has its own entry). */
+const SETTLED_MOVE_LINE = {
+  moved: "redeploy.report.movedLine",
+  left_old: "redeploy.report.movedLine",
+  adopted: "redeploy.report.adoptedLine",
+  unchanged: "redeploy.report.recordedLine",
+  skipped: "redeploy.report.pointedLine",
+} as const;
 
 /**
  * Fold a `RedeployReport` (the redeploy's run, or the launch check's journal
@@ -2388,9 +2415,12 @@ export function redeployOutcome(
         message: ctx.t("redeploy.report.waitingMessage"),
         subject: { ...subject, ...inProject(move.project_id, true) },
       });
-    } else if (move.project_id !== null && (status.status === "moved" || status.status === "adopted" || status.status === "left_old")) {
-      // The count alone does not say which project, or where.
-      note(move.project_id, ctx.t("redeploy.report.movedLine", { name: move.skill_name, tool: tool(move.folder_key), path: move.path }));
+    } else if (move.project_id !== null) {
+      // The count alone does not say which project, what changed, or where.
+      note(
+        move.project_id,
+        ctx.t(SETTLED_MOVE_LINE[status.status], { name: move.skill_name, tool: tool(move.folder_key), path: move.path }),
+      );
     }
     if (move.overwritten)
       note(move.project_id, overwrittenNote(ctx, move.skill_name, move.folder_key, move.path));
@@ -2467,7 +2497,11 @@ export function redeployOutcome(
       subject: { skillName: "", projectId: skip.project_id, projectInTitle: true },
     });
   }
-  if (counts.pointed > 0) out.notes.push(ctx.t("redeploy.report.skippedLine", { count: counts.pointed }));
+  // A project's each have a line above.
+  const pointedGlobally = report.moves.filter(
+    ({ project_id, status }) => project_id === null && status.status === "skipped" && status.reason !== "disable_unfinished",
+  ).length;
+  if (pointedGlobally > 0) out.notes.push(ctx.t("redeploy.report.skippedLine", { count: pointedGlobally }));
   for (const entry of report.rekeyed) {
     const names = { from: tool(entry.from), to: tool(entry.to) };
     out.notes.push(
@@ -2482,6 +2516,7 @@ export function redeployOutcome(
     if (count > 0) parts.push(ctx.t(key, { count }));
   };
   part(HEADLINE_DONE_KEY.moved, counts.moved);
+  part("redeploy.report.adopted", counts.adopted);
   part("redeploy.report.removed", counts.removed);
   part("redeploy.report.recorded", counts.recorded);
   part("redeploy.report.pointed", counts.pointed);

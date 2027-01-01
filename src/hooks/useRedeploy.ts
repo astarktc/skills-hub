@@ -55,6 +55,7 @@ export function redeployOfferSignature(preview: RedeployPreview): string {
     preview.harness_entries,
     preview.journal,
     [...preview.harnesses].sort(),
+    [...preview.record_harnesses].sort(),
   ]);
 }
 

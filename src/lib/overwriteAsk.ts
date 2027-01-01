@@ -514,6 +514,7 @@ export function redeployAnswers(
       ? [
           {
             question: "edited_copy",
+            project_id: row.scope.kind === "redeploy" ? row.scope.projectId : null,
             entry_id: row.entryId ?? "",
             path: row.path,
             identity: row.identity ?? null,

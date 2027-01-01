@@ -53,7 +53,7 @@ function toolRecords(projectId: string, tools: string[]): ProjectToolDto[] {
     project_id: projectId,
     tool,
     folder_key: tool,
-    awaits_rekey: false,
+    rekey: null,
   }));
 }
 

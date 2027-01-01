@@ -53,6 +53,9 @@ export type AssignmentMatrixProps = {
   t: TFunction;
 };
 
+/** A Deployment that waits to move: the mark the cells and the legend share. */
+const PendingMoveMark = () => <FolderInput aria-hidden="true" className="size-3 shrink-0 text-stale" />;
+
 const FILTERS: readonly MatrixFilter[] = ["all", "assigned", "issues"];
 
 /**
@@ -208,7 +211,7 @@ const AssignmentMatrix = ({
       >
         {legend.map((entry) => (
           <li key={entry.state} data-legend={entry.state} title={entry.detail} className="flex items-center gap-1.5">
-            <StripMarkIcon state={entry.mark} />
+            {entry.mark ? <StripMarkIcon state={entry.mark} /> : <PendingMoveMark />}
             {entry.word}
           </li>
         ))}
@@ -423,7 +426,10 @@ function MatrixCellView({
   onMove,
   t,
 }: MatrixCellViewProps) {
-  const cell = matrixCell({ skill, tool: { key: column.key, label: column.label }, assignment, inFlight }, t);
+  const cell = matrixCell(
+    { skill, tool: { key: column.key, label: column.label }, assignment, inFlight, folderMissing: pathMissing },
+    t,
+  );
   const blocked = blockedReason !== null;
   const reason = pathMissing ? t("projectsSurface.cell.folderMissing") : blockedReason;
   const toggle = useCallback(() => onToggle(skill.id, column.key), [column.key, onToggle, skill.id]);
@@ -468,9 +474,12 @@ function MatrixCellView({
           />
           {inFlight ? (
             <LoaderCircle aria-hidden="true" className="size-3 shrink-0 text-muted-foreground motion-safe:animate-spin" />
-          ) : cell.mark ? (
-            <StripMarkIcon state={cell.mark} />
-          ) : null}
+          ) : (
+            <>
+              {cell.mark ? <StripMarkIcon state={cell.mark} /> : null}
+              {cell.pendingMove ? <PendingMoveMark /> : null}
+            </>
+          )}
           {cell.alsoGlobal ? (
             <Globe aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
           ) : null}
@@ -515,7 +524,7 @@ function MatrixCellView({
             {...trailingFocus}
             onClick={onMove}
           >
-            <FolderInput />
+            <Settings />
           </Button>
         ) : trailing === "sync" ? (
           <Button
