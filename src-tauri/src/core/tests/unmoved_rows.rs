@@ -24,12 +24,14 @@ use crate::core::global_sync::{
 };
 use crate::core::installer::InstallerPaths;
 use crate::core::project_sync::{assign_skill_to_project_tools, ProjectSyncOutcomeStatus};
-use crate::core::propagation::{propagate_unlocked, PropagationSkip, PropagationStatus};
+use crate::core::propagation::{
+    propagate_unlocked, PropagationScope, PropagationSkip, PropagationStatus,
+};
 use crate::core::redeploy::{
     pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployPreview,
     RedeployReport, RedeployRequest, RedeployStatus,
 };
-use crate::core::settings::{placement_settings, test_placement};
+use crate::core::settings::{placement_settings, test_placement, SharedFolder};
 use crate::core::skill_disable::{
     disable_targets, enable_targets, enable_targets_with, DisableScope, EnableReport,
 };
@@ -745,6 +747,33 @@ fn enabling_a_serving_folder_reaches_the_rows_that_belong_in_it() {
         assert!(!f.present(AGENTS), "{key}");
     }
 
+    // A harness with no row of its own: what keeps it off is the folder's marker, or
+    // that the folder has no row. Its key turns that on, and never Codex's row.
+    for marked in [true, false] {
+        let f = unmoved(&["codex", "pi"], &["codex"]);
+        f.disable(pair("codex"));
+        if marked {
+            recorded(&f, "agents_skills", AGENTS, SyncStatus::Disabled, false);
+        }
+        let report = f.enable(pair("pi"));
+        let synced = [("agents_skills", "synced".to_string())];
+        assert_eq!(told(&report.global), synced, "marked {marked}");
+        assert!(f.present(AGENTS) && !f.present(CODEX), "marked {marked}");
+        assert_eq!(f.row("codex").status, SyncStatus::Disabled);
+    }
+    // The folder's key reaches Codex's too, where it is, and the folder waits.
+    let f = unmoved(&["codex", "pi"], &["codex"]);
+    f.disable(pair("codex"));
+    recorded(&f, "agents_skills", AGENTS, SyncStatus::Disabled, false);
+    let report = f.enable(pair("agents_skills"));
+    assert_eq!(
+        told(&report.global),
+        [
+            ("codex", "synced".to_string()),
+            ("agents_skills", pending_at(&f.at(CODEX))),
+        ]
+    );
+
     // A harness that is gone names nothing of the folder that would serve it.
     let f = unmoved(&["agents_skills", "codex", "pi"], &["agents_skills", "pi"]);
     f.disable(pair("pi"));
@@ -753,6 +782,44 @@ fn enabling_a_serving_folder_reaches_the_rows_that_belong_in_it() {
     f.enable(pair("pi"));
     assert_eq!(f.row("agents_skills").status, SyncStatus::Disabled);
     assert!(!f.present(AGENTS) && !f.present(PI));
+}
+
+/// The same of Codex's row once its key names the serving folder: still recorded in
+/// `~/.codex/skills`, it is Codex's, turned off by itself.
+#[test]
+fn enabling_a_harness_never_reaches_a_corrected_row_of_another() {
+    let f = fixture(&["codex", "pi"]);
+    f.sync(&["codex"]);
+    f.disable(pair("codex"));
+    recorded(&f, "agents_skills", AGENTS, SyncStatus::Disabled, false);
+    codex_moves_to_agents();
+    f.prefer_shared_folders();
+
+    let report = f.enable(pair("pi"));
+
+    let synced = [("agents_skills", "synced".to_string())];
+    assert_eq!(told(&report.global), synced);
+    assert!(f.present(AGENTS) && !f.present(CODEX));
+    assert_eq!(f.row("codex").status, SyncStatus::Disabled);
+
+    // Nor does it keep the folder off for the others, any more than a row of Pi's would
+    // (Q24), while nothing but Enable lifts its own Disable.
+    remove_entry(&f.at(AGENTS));
+    let update = updated(&f);
+    remove_entry(&f.at(AGENTS));
+    let deploy = owned(told(&f.sync(&["pi", "codex"])));
+    for said in [update, deploy] {
+        let of = |key: &str| {
+            said.iter()
+                .find(|row| row.0 == key)
+                .map(|row| row.1.as_str())
+        };
+        assert_eq!(of("agents_skills"), Some("synced"), "{said:?}");
+        let codex = of("codex").unwrap_or_default().to_lowercase();
+        assert!(codex.contains("disabled"), "{said:?}");
+    }
+    assert!(f.present(AGENTS) && !f.present(CODEX));
+    assert_eq!(f.row("codex").status, SyncStatus::Disabled);
 }
 
 /// A Disable that did not finish leaves the row `error` with its Deployment there:
@@ -850,6 +917,133 @@ fn an_unanswered_question_about_the_unmoved_place_holds_the_serving_folder() {
     }
 }
 
+/// A question is not an answer: an Enable that reaches a row it did not turn off, one
+/// whose removal failed (ADR-0002), and meets another folder in its place leaves that
+/// row as it was. Keep gives its claim up, which frees the harness's other row; an
+/// Overwrite deploys it there.
+#[test]
+fn an_unanswered_question_leaves_a_failed_removals_row_as_it_was() {
+    for decision in [
+        None,
+        Some(OverrideDecision::Keep),
+        Some(OverrideDecision::Overwrite),
+    ] {
+        let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
+        f.disable(pair("pi"));
+        let mut failed = f.row("agents_skills");
+        failed.status = SyncStatus::Error;
+        failed.last_error = Some("could not be removed".into());
+        failed.content_hash = Some("recorded".into());
+        f.store.upsert_skill_target(&failed).unwrap();
+        remove_entry(&f.at(AGENTS));
+        foreign_folder(&f.at(AGENTS));
+
+        let asked = f.enable(pair("pi"));
+
+        assert!(
+            asked
+                .global
+                .iter()
+                .any(|row| row.tool_key == "agents_skills"
+                    && matches!(
+                        row.status,
+                        BatchTargetStatus::Failed {
+                            error: CommandError::TargetExists { .. }
+                        }
+                    )),
+            "{asked:?}"
+        );
+        let after = f.row("agents_skills");
+        assert_eq!(
+            (
+                after.status,
+                after.synced_at,
+                &after.content_hash,
+                &after.last_error
+            ),
+            (
+                SyncStatus::Error,
+                failed.synced_at,
+                &failed.content_hash,
+                &failed.last_error
+            ),
+            "{decision:?}"
+        );
+        assert_eq!(f.row("pi").status, SyncStatus::Disabled);
+
+        let Some(decision) = decision else { continue };
+        let answer = BatchOverride {
+            skill_id: "alpha".into(),
+            tool_key: "agents_skills".into(),
+            decision,
+            path: Some(f.at(AGENTS)),
+        };
+        let (central, roots) = (&f.paths.central_dir, &f.paths.roots);
+        let report =
+            enable_targets_with(&f.store, central, roots, &pair("pi"), &[answer], NOW).unwrap();
+        let agents = f.row("agents_skills");
+        match decision {
+            OverrideDecision::Keep => {
+                let said = [
+                    ("agents_skills", "Declined".into()),
+                    ("pi", "synced".into()),
+                ];
+                assert_eq!(told(&report.global), said);
+                assert_eq!(
+                    (agents.status, agents.synced_at),
+                    (SyncStatus::Disabled, None)
+                );
+                assert!(f.present(PI));
+            }
+            OverrideDecision::Overwrite => {
+                let said = [
+                    ("agents_skills", "overwritten".into()),
+                    ("pi", pending_at(&f.at(AGENTS))),
+                ];
+                assert_eq!(told(&report.global), said);
+                assert_eq!(agents.status, SyncStatus::Synced);
+                assert!(!f.present(PI));
+            }
+        }
+    }
+}
+
+/// Import deploys through the same batch: taking over Codex's copy of a skill Pi
+/// still has in its own folder writes nothing to the folder serving them both.
+#[test]
+fn an_import_never_gives_a_harness_a_second_place() {
+    use crate::core::onboarding::OnboardingScanScope;
+    use crate::core::onboarding_import::{
+        import_onboarding_selection, ImportGroupStatus, ImportPolicy, ImportSelection,
+    };
+    let f = unmoved(&["codex", "pi"], &["pi"]);
+    let copy = f.at(CODEX);
+    fs::create_dir_all(&copy).unwrap();
+    fs::copy(f.central().join("SKILL.md"), copy.join("SKILL.md")).unwrap();
+    let replace = ImportSelection {
+        group_name: "alpha".into(),
+        chosen_path: copy,
+        name: None,
+        replace: true,
+        remove_divergent: false,
+    };
+    let policy = ImportPolicy {
+        auto_sync: true,
+        remove_originals: false,
+        tools: None,
+        scan_scope: OnboardingScanScope::Installed,
+    };
+
+    let report =
+        import_onboarding_selection(&f.paths, &f.store, &[replace], &policy, NOW, |_| {}).unwrap();
+
+    let ImportGroupStatus::Replaced { targets, .. } = &report.groups[0].status else {
+        panic!("{report:?}");
+    };
+    assert_eq!(told(targets), [("pi", pending_at(&f.at(PI)))]);
+    assert!(f.present(PI) && !f.present(AGENTS));
+}
+
 // ---------------------------------------------------------------------------
 // Propagation
 // ---------------------------------------------------------------------------
@@ -857,6 +1051,11 @@ fn an_unanswered_question_about_the_unmoved_place_holds_the_serving_folder() {
 /// What an Update said of each row: written, left alone as a link that follows, or
 /// waiting for the move with the place it names.
 fn updated(f: &Fixture) -> Vec<(String, String)> {
+    updated_rows(f)
+}
+
+/// [`updated`], each row by its own key.
+fn updated_rows(f: &Fixture) -> Vec<(String, String)> {
     let report = propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap();
     report
         .targets
@@ -872,7 +1071,10 @@ fn updated(f: &Fixture) -> Vec<(String, String)> {
                 } => format!("pending at {path}"),
                 other => format!("{other:?}"),
             };
-            (target.folder_key, told)
+            let PropagationScope::Global { tool } = target.scope else {
+                panic!("a project row");
+            };
+            (tool, told)
         })
         .collect()
 }
@@ -956,16 +1158,127 @@ enum State {
     NeverDeployed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    /// A deploy, asked for by either key: both name the serving folder.
+    Deploy(&'static str),
+    Update,
+    EnableSkill,
+    Enable(&'static str),
+}
+
+/// What the decisions say an operation does to Pi's two rows: where the skill is
+/// afterwards, each row's status, and what is said of each. Written from the rules,
+/// with nothing of the code: `live` is the two places, `said` the report.
+#[derive(Debug, PartialEq)]
+struct Expected {
+    live: [bool; 2],
+    statuses: [Option<SyncStatus>; 2],
+    said: Vec<(&'static str, &'static str)>,
+}
+
+const PI_ROW: usize = 0;
+const AGENTS_ROW: usize = 1;
+
+fn expected(states: [State; 2], operation: Operation) -> Expected {
+    use State::*;
+    let key = ["pi", "agents_skills"];
+    let mut e = Expected {
+        live: states.map(|state| state == Live),
+        statuses: states.map(|state| match state {
+            NoRow => None,
+            Live | Gone => Some(SyncStatus::Synced),
+            Disabled => Some(SyncStatus::Disabled),
+            NeverDeployed => Some(SyncStatus::Error),
+        }),
+        said: Vec::new(),
+    };
+    // One live place: a row is written only while the other place has nothing, and one
+    // that waits stays what it was. Where the skill already is, it is refreshed.
+    let write = |e: &mut Expected, row: usize| {
+        if e.live[1 - row] && !e.live[row] {
+            e.said.push((key[row], "pending"));
+        } else {
+            e.live[row] = true;
+            e.statuses[row] = Some(SyncStatus::Synced);
+            e.said.push((key[row], "synced"));
+        }
+    };
+    // A deploy goes to the serving folder. Only Enable lifts a Disable, and a folder
+    // whose every row is off is off (Q24). A Deployment still at the old place is said
+    // to wait, and stands for a folder without a row.
+    let deploy = |e: &mut Expected| {
+        match (states[PI_ROW], states[AGENTS_ROW]) {
+            (_, Disabled) => e.said.push(("agents_skills", "disabled")),
+            (Disabled, NoRow) => e.said.push(("pi", "disabled")),
+            (Live, NoRow) => {}
+            _ => write(e, AGENTS_ROW),
+        }
+        if states[PI_ROW] == Live {
+            e.said.push(("pi", "pending"));
+        }
+    };
+    let off_or_failed = |row: usize| matches!(states[row], Disabled | NeverDeployed);
+    match operation {
+        Operation::Deploy(_) => deploy(&mut e),
+        // Every row by itself, the one still to move first.
+        Operation::Update => {
+            for row in [PI_ROW, AGENTS_ROW] {
+                match states[row] {
+                    NoRow => {}
+                    Disabled => e.said.push((key[row], "disabled")),
+                    Live => e.said.push((key[row], "follows")),
+                    Gone | NeverDeployed => write(&mut e, row),
+                }
+            }
+        }
+        // The disabled rows, the one still to move first.
+        Operation::EnableSkill => {
+            for row in [PI_ROW, AGENTS_ROW] {
+                if states[row] == Disabled {
+                    write(&mut e, row);
+                }
+            }
+            if states[AGENTS_ROW] == Disabled && states[PI_ROW] == Live {
+                e.said.push(("pi", "pending"));
+            }
+        }
+        // Either key reaches what is off or failed in both places; with nothing to
+        // turn on, it is a deploy of the place the key names.
+        Operation::Enable(by) => {
+            let names_own = by == "pi" && states[PI_ROW] != NoRow;
+            if off_or_failed(PI_ROW) || off_or_failed(AGENTS_ROW) {
+                for row in [PI_ROW, AGENTS_ROW] {
+                    if off_or_failed(row) {
+                        write(&mut e, row);
+                    }
+                }
+                if off_or_failed(AGENTS_ROW) && states[PI_ROW] == Live {
+                    e.said.push(("pi", "pending"));
+                }
+            } else if names_own {
+                write(&mut e, PI_ROW);
+            } else {
+                deploy(&mut e);
+            }
+        }
+    }
+    e
+}
+
 /// The rule over every state of a harness's two rows and every operation that writes
-/// one: nothing makes a second place, no row is lost, and a disabled pair is enabled
-/// the same by either key.
+/// one, each cell against what the decisions say ([`expected`]). Whatever that is,
+/// nothing makes a second place and no row is lost.
 #[test]
-fn no_operation_gives_a_harness_a_second_place_or_loses_a_row() {
+fn every_operation_does_what_the_rule_says_of_every_pair_of_rows() {
     use State::*;
     let states = [NoRow, Live, Gone, Disabled, NeverDeployed];
-    let arrange = |pi: State, agents: State| {
+    let arrange = |pair: [State; 2]| {
         let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
-        for (key, place, state) in [("pi", PI, pi), ("agents_skills", AGENTS, agents)] {
+        for ((key, place), state) in [("pi", PI), ("agents_skills", AGENTS)]
+            .into_iter()
+            .zip(pair)
+        {
             if state != Live {
                 remove_entry(&f.at(place));
             }
@@ -982,67 +1295,265 @@ fn no_operation_gives_a_harness_a_second_place_or_loses_a_row() {
         }
         f
     };
-    type Operation = (&'static str, fn(&Fixture));
-    let operations: [Operation; 6] = [
-        ("deploy pi", |f| drop(f.sync(&["pi"]))),
-        ("deploy agents", |f| drop(f.sync(&["agents_skills"]))),
-        ("update", |f| {
-            drop(propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap())
-        }),
-        ("enable skill", |f| drop(f.enable(whole_skill()))),
-        ("enable pi", |f| drop(f.enable(pair("pi")))),
-        ("enable agents", |f| drop(f.enable(pair("agents_skills")))),
+    let kind = |said: String| match said.split(' ').next() {
+        Some("pending") => "pending",
+        Some("synced") => "synced",
+        Some("follows") => "follows",
+        _ if said.to_lowercase().contains("disabled") => "disabled",
+        _ => panic!("{said}"),
+    };
+    let of_batch = |outcomes: Vec<BatchTargetOutcome>| -> Vec<(String, &'static str)> {
+        told(&outcomes)
+            .into_iter()
+            .map(|(key, said)| (key.to_string(), kind(said)))
+            .collect()
+    };
+    let operations = [
+        Operation::Deploy("pi"),
+        Operation::Deploy("agents_skills"),
+        Operation::Update,
+        Operation::EnableSkill,
+        Operation::Enable("pi"),
+        Operation::Enable("agents_skills"),
     ];
     for pi in states {
         for agents in states {
-            let both_before = pi == Live && agents == Live;
-            let mut enabled = Vec::new();
-            for (name, operation) in operations {
-                let case = format!("pi {pi:?}, agents {agents:?}, {name}");
-                let f = arrange(pi, agents);
+            for operation in operations {
+                let case = format!("pi {pi:?}, agents {agents:?}, {operation:?}");
+                let f = arrange([pi, agents]);
                 let ids = |f: &Fixture| -> Vec<String> {
                     let rows = f.store.list_skill_targets("alpha").unwrap();
                     rows.into_iter().map(|row| row.id).collect()
                 };
                 let before = ids(&f);
 
-                operation(&f);
+                let said = match operation {
+                    Operation::Deploy(key) => of_batch(f.sync(&[key])),
+                    Operation::Update => updated(&f)
+                        .into_iter()
+                        .map(|(key, said)| (key, kind(said)))
+                        .collect(),
+                    Operation::EnableSkill => of_batch(f.enable(whole_skill()).global),
+                    Operation::Enable(key) => of_batch(f.enable(pair(key)).global),
+                };
 
+                let rows = f.rows();
+                let status = |key: &str| rows.iter().find(|row| row.0 == key).map(|row| row.2);
+                let live = [f.present(PI), f.present(AGENTS)];
+                let expected = expected([pi, agents], operation);
+                assert_eq!(live, expected.live, "{case}: {said:?}");
+                assert_eq!(
+                    [status("pi"), status("agents_skills")],
+                    expected.statuses,
+                    "{case}"
+                );
+                let said: Vec<_> = said
+                    .iter()
+                    .map(|(key, said)| (key.as_str(), *said))
+                    .collect();
+                assert_eq!(said, expected.said, "{case}");
                 let after = ids(&f);
                 assert!(
                     before.iter().all(|id| after.contains(id)),
                     "{case}: a row lost"
                 );
-                let places = (f.present(PI), f.present(AGENTS));
-                assert!(places != (true, true) || both_before, "{case}: two places");
-                if matches!(name, "enable pi" | "enable agents") && [pi, agents].contains(&Disabled)
-                {
-                    let rows: Vec<_> = f.rows().into_iter().map(|(k, _, s)| (k, s)).collect();
-                    enabled.push((places, rows));
-                }
-            }
-            if let [by_harness, by_folder] = &enabled[..] {
-                assert_eq!(by_harness, by_folder, "pi {pi:?}, agents {agents:?}");
+                assert!(
+                    live != [true, true] || [pi, agents] == [Live, Live],
+                    "{case}"
+                );
             }
         }
     }
 }
 
-/// A row keyed by the serving folder holds nothing from another place: Codex's, whose
-/// own folder is corrected to `~/.agents/skills` here as ticket 12's next pull request
-/// has it, is still in `~/.codex/skills`, which Pi does not read.
+/// A live link row of `key` recorded at `rel`, as an earlier version left it.
+fn recorded(f: &Fixture, key: &str, rel: &str, status: SyncStatus, claims: bool) {
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: format!("row-{key}"),
+            skill_id: "alpha".into(),
+            tool: key.into(),
+            target_path: f.at(rel).to_string_lossy().into_owned(),
+            mode: SyncMode::Symlink,
+            status,
+            last_error: (status == SyncStatus::Error).then(|| "an earlier failure".to_string()),
+            synced_at: claims.then_some(1),
+            content_hash: None,
+        })
+        .unwrap();
+}
+
+const SHARED: &str = ".config/agents/skills/alpha";
+
+/// Amp's and Kimi Code's rows both record the folder they shared before 1.3.5, its
+/// artifact gone. Amp belongs in Claude Code's folder here, where the skill is live.
+fn amp_and_kimi_in_one_place() -> Fixture {
+    let f = fixture(&["amp", "claude_code", "kimi_cli"]);
+    f.sync(&["claude_code"]);
+    for key in ["amp", "kimi_cli"] {
+        recorded(&f, key, SHARED, SyncStatus::Synced, true);
+    }
+    test_placement::prefer_shared_folders_with(&f.store, SharedFolder::Claude);
+    f
+}
+
+/// The rule is about where a write lands, not whose row it is for: written for Kimi
+/// Code, whose own two folders hold nothing, the place they share would be Amp's
+/// second.
 #[test]
-fn a_row_still_outside_the_serving_folder_does_not_hold_the_other_harness_back() {
+fn an_update_is_judged_by_every_row_that_records_its_place() {
+    let f = amp_and_kimi_in_one_place();
+    let before = f.rows();
+    let said = updated(&f);
+    let held = |key: &str| (key.to_string(), pending_at(&f.at(CLAUDE)));
+    assert_eq!(said[..2], [held("amp"), held("kimi_cli")]);
+    assert!(!f.present(SHARED));
+    assert_eq!(f.rows(), before);
+}
+
+#[test]
+fn an_answer_is_judged_by_every_row_that_records_its_place() {
+    use crate::core::propagation::{resolve_target_collisions, TargetDecision};
+    let f = amp_and_kimi_in_one_place();
+    foreign_folder(&f.at(SHARED));
+    let decision = TargetDecision {
+        skill_id: "alpha".into(),
+        tool: "kimi_cli".into(),
+        path: f.at(SHARED).to_string_lossy().into_owned(),
+        decision: OverrideDecision::Overwrite,
+    };
+    let answered = resolve_target_collisions(&f.store, &f.paths, &[decision], NOW).unwrap();
+    assert_eq!(told(&answered), [("kimi_cli", pending_at(&f.at(CLAUDE)))]);
+}
+
+/// Where the registry still has the two share the folder, an Enable of Kimi Code's row
+/// writes there too.
+#[test]
+fn an_enable_is_judged_by_every_row_that_records_its_place() {
+    crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
+    let f = amp_and_kimi_in_one_place();
+    recorded(&f, "kimi_cli", SHARED, SyncStatus::Disabled, false);
+    let report = f.enable(pair("kimi_cli"));
+    let held = [("kimi_cli", pending_at(&f.at(CLAUDE)))];
+    assert_eq!(told(&report.global), held);
+    assert!(!f.present(SHARED));
+    assert_eq!(f.row("kimi_cli").status, SyncStatus::Disabled);
+}
+
+/// Pi's skills folder is a link to Claude Code's, so one entry, gone here, is recorded
+/// by both under two spellings, while Pi is served by `~/.agents/skills` and has the
+/// skill there. What is written for Claude Code would be Pi's second place.
+#[cfg(unix)]
+fn pi_through_claudes_folder(claude: SyncStatus) -> Fixture {
+    let f = fixture(&["agents_skills", "claude_code", "pi"]);
+    fs::create_dir_all(f.at(".claude/skills")).unwrap();
+    fs::create_dir_all(f.at(".pi/agent")).unwrap();
+    std::os::unix::fs::symlink(f.at(".claude/skills"), f.at(".pi/agent/skills")).unwrap();
+    f.sync(&["agents_skills"]);
+    recorded(&f, "pi", PI, SyncStatus::Synced, true);
+    let claims = claude != SyncStatus::Disabled;
+    recorded(&f, "claude_code", CLAUDE, claude, claims);
+    f.prefer_shared_folders();
+    f
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_is_judged_by_an_alias_of_its_place() {
+    let f = pi_through_claudes_folder(SyncStatus::Synced);
+    let said = updated(&f);
+    for key in ["pi", "claude_code"] {
+        let held = (key.to_string(), pending_at(&f.at(AGENTS)));
+        assert!(said.contains(&held), "{said:?}");
+    }
+    assert!(!f.present(CLAUDE));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_deploy_is_judged_by_an_alias_of_its_place() {
+    let f = pi_through_claudes_folder(SyncStatus::Synced);
+    let held = [("claude_code", pending_at(&f.at(AGENTS)))];
+    assert_eq!(told(&f.sync(&["claude_code"])), held);
+    assert!(!f.present(CLAUDE));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_enable_is_judged_by_an_alias_of_its_place() {
+    let f = pi_through_claudes_folder(SyncStatus::Disabled);
+    let report = f.enable(pair("claude_code"));
+    let held = [("claude_code", pending_at(&f.at(AGENTS)))];
+    assert_eq!(told(&report.global), held);
+    assert!(!f.present(CLAUDE));
+    assert_eq!(f.row("claude_code").status, SyncStatus::Disabled);
+}
+
+/// Codex's own folder corrected to `~/.agents/skills`, as ticket 12's next pull
+/// request has it: the row that is still in `~/.codex/skills` has not moved, though its
+/// key names the serving folder.
+fn codex_moves_to_agents() {
     use crate::core::tool_adapters::{test_overrides, RegistryPath, ToolAdapter};
     const FORMER: &[RegistryPath] = &[RegistryPath::home(".codex/skills")];
-    let f = fixture(&["codex", "pi"]);
-    f.sync(&["codex", "pi"]);
-    f.disable(pair("pi"));
     test_overrides::shadow(ToolAdapter {
         skills_dir: RegistryPath::home(".agents/skills"),
         former_skills_dirs: FORMER,
         ..adapter_by_key("codex").unwrap().clone()
     });
+}
+
+/// "Not moved yet" is read from the recorded place, so a correction of the registry
+/// does not hide a row: nothing is deployed to `~/.agents/skills` beside Codex's old
+/// Deployment, whichever operation would.
+#[test]
+fn a_corrected_row_at_its_old_place_holds_the_folder_it_belongs_in() {
+    let mut wrong = Vec::new();
+    let cases = [
+        (SyncStatus::Error, Operation::Deploy("pi")),
+        (SyncStatus::Error, Operation::Update),
+        (SyncStatus::Disabled, Operation::Enable("agents_skills")),
+        (SyncStatus::Disabled, Operation::Enable("pi")),
+        (SyncStatus::Disabled, Operation::EnableSkill),
+    ]
+    .map(|(agents, operation)| {
+        let f = fixture(&["codex", "pi"]);
+        f.sync(&["codex"]);
+        recorded(&f, "agents_skills", AGENTS, agents, false);
+        f.prefer_shared_folders();
+        (f, agents, operation)
+    });
+    codex_moves_to_agents();
+    for (f, agents, operation) in cases {
+        let said: Vec<(String, String)> = match operation {
+            Operation::Update => updated_rows(&f),
+            Operation::Deploy(key) => owned(told(&f.sync(&[key]))),
+            Operation::Enable(key) => owned(told(&f.enable(pair(key)).global)),
+            Operation::EnableSkill => owned(told(&f.enable(whole_skill()).global)),
+        };
+
+        let held = ("agents_skills".to_string(), pending_at(&f.at(CODEX)));
+        let kept = f.present(CODEX) && !f.present(AGENTS);
+        if !said.contains(&held) || !kept || f.row("agents_skills").status != agents {
+            wrong.push((operation, said));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+fn owned(said: Vec<(&str, String)>) -> Vec<(String, String)> {
+    said.into_iter()
+        .map(|(key, said)| (key.to_string(), said))
+        .collect()
+}
+
+/// A row that is in no folder a harness has does not hold that harness back: Codex's,
+/// still in `~/.codex/skills`, is none of Pi's.
+#[test]
+fn a_row_still_outside_the_serving_folder_does_not_hold_the_other_harness_back() {
+    let f = fixture(&["codex", "pi"]);
+    f.sync(&["codex", "pi"]);
+    f.disable(pair("pi"));
+    codex_moves_to_agents();
     f.prefer_shared_folders();
 
     let report = f.enable(pair("pi"));

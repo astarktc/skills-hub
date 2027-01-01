@@ -77,6 +77,7 @@ use super::global_sync::{
     first_sync_rows_unlocked, BatchOverride, BatchPolicy, BatchSkill, BatchTargetOutcome,
     BatchTargetStatus, FirstSyncGrain, FirstSyncRow, GlobalSyncError,
 };
+use super::live_places::LivePlaces;
 use super::mutation_guard;
 use super::placement::{self, row_folder, Placement, ScopeKind};
 use super::project_sync::{first_sync_assignments_unlocked, ProjectSyncReport};
@@ -406,16 +407,22 @@ fn enable_unlocked(
 /// One pair. A skill disabled at skill grain stays off: only a skill-grain
 /// Enable lifts that, so the pair is reported skipped and nothing changes.
 ///
-/// Otherwise it reaches the folder `tool` names ([`folder_named`]) and what belongs
-/// in the same one: for a folder, the rows its harnesses still have in their own; for
-/// a harness with such a row, the row of the folder serving it. So the key a folder is
-/// named by makes no difference, and a harness's own key never names another one the
-/// folder serves. In each of those folders every `disabled` row is taken out of the
-/// store and planned for a first sync under its own key ([`take_disabled`]), as Enable
-/// always cleared and re-synced them, and one with none but a failed row (a Disable
-/// that did not finish) is synced as it is. With neither anywhere, the named folder is
-/// synced as an ordinary first sync. Of two rows that would give a harness the skill
-/// twice only one is deployed (`core::live_places`).
+/// Otherwise what it reaches depends on what `tool` names:
+///
+/// - a **folder** (its key): every row of it, and the rows of the harnesses it serves
+///   that are still in a folder of their own;
+/// - a **harness** another folder serves: its own row, and the serving folder's as that
+///   harness's place. Never a row another harness still has elsewhere: that one was
+///   turned off by itself. With no row of its own, the serving folder is where the
+///   harness is turned on, whether a marker there keeps it off or it has no row yet.
+///
+/// A key that is both (`claude_code`) names the folder. In each folder reached every
+/// `disabled` row is taken out of the store and planned for a first sync under its own
+/// key ([`take_disabled`]), as Enable always cleared and re-synced them, and one with
+/// none but a failed row (a Disable that did not finish) is synced as it is. With
+/// neither anywhere, the folder `tool` names ([`folder_named`]) is synced as an ordinary
+/// first sync. Of two rows that would give a harness the skill twice only one is
+/// deployed (`core::live_places`).
 fn enable_pair(
     store: &SkillStore,
     central_dir: &Path,
@@ -442,16 +449,23 @@ fn enable_pair(
             projects: ProjectSyncReport::default(),
         });
     }
-    // The serving folder, when `tool` names a harness whose row is still to move.
-    let moves_to = layout.moves_to(tool).filter(|serving| *serving != folder);
-    let reached = |key: &str| {
-        let row_is_in = row_folder(ScopeKind::Global, key);
-        row_is_in == folder
-            || moves_to == Some(row_is_in.as_str())
-            || layout.moves_to(key) == Some(folder.as_str())
-    };
     // Read before any row is taken out: a failed read must not lose one.
     let rows = store.list_skill_targets(&skill.id)?;
+    let serving = layout.harness(tool).map(|harness| harness.folder_key);
+    let own = row_folder(ScopeKind::Global, tool);
+    let names_harness = serving.is_some_and(|serving| serving != own);
+    // The serving folder, where that harness has its place: not for one nothing
+    // installed reaches.
+    let served_in = serving.filter(|_| names_harness && layout.row_reachable(tool));
+    let elsewhere = LivePlaces::of(layout, &rows, &[]);
+    let reached = |key: &str| {
+        let row_is_in = row_folder(ScopeKind::Global, key);
+        if names_harness {
+            row_is_in == own || (served_in == Some(row_is_in.as_str()) && !elsewhere.to_move(key))
+        } else {
+            row_is_in == folder || layout.moves_to(key) == Some(folder.as_str())
+        }
+    };
     let of_status = |status: SyncStatus| {
         rows.iter()
             .filter(move |row| row.status == status)
@@ -614,14 +628,26 @@ fn first_sync_global(
     // answer (its asked path is no longer the row's destination) or a name
     // that is not one folder name, both refused before anything was touched —
     // is restored exactly as it was taken: still `disabled`, same id, same
-    // path. So is one that waits: its harness has the skill in the other of its
+    // path. So is one the batch found off after all, and one that waits: its harness has the skill in the other of its
     // two folders until the redeploy moves it (`core::live_places`). Any other
     // failure is the batch's own `error` row.
+    //
+    // A row that was there and was not taken (a failed removal's, still `error`) is
+    // not this Enable's to turn off: a question leaves it as it was, its claim
+    // included (ADR-0002), and only the answer settles it. While every harness is
+    // served by its own folder that one is still recorded `disabled`, as it always
+    // was: the shared-folder preference is what this Enable's reach came with.
+    let not_ours = |key: &str| {
+        layout.any_harness_moves()
+            && taken.iter().all(|row| row.tool != key)
+            && !matches!(store.get_skill_target(&skill.id, key), Ok(None))
+    };
     for outcome in &outcomes {
         let error = match &outcome.status {
             BatchTargetStatus::Failed { error }
             | BatchTargetStatus::Skipped {
-                error: error @ CommandError::RedeployPending { .. },
+                error:
+                    error @ (CommandError::RedeployPending { .. } | CommandError::TargetDisabled { .. }),
             } => error,
             _ => continue,
         };
@@ -629,6 +655,7 @@ fn first_sync_global(
             .iter()
             .find(|row| row.skill_id == skill.id && row.tool == outcome.tool_key);
         let restored = match error {
+            CommandError::TargetExists { .. } if not_ours(&outcome.tool_key) => Ok(()),
             CommandError::TargetExists { path, .. } => store.transition_skill_target(
                 &taken_row
                     .map(|row| row.id.clone())

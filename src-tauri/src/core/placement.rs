@@ -204,13 +204,18 @@ pub struct Placement {
 impl Placement {
     /// The folder serving `harness`, `None` for a key the scope does not admit.
     pub fn folder_of(&self, harness: &str) -> Option<&DeploymentFolder> {
-        let harness = current_key(harness);
-        let placed = self.harnesses.iter().find(|h| h.key == harness)?;
-        self.folder(placed.folder_key)
+        self.folder(self.harness(harness)?.folder_key)
     }
 
     pub fn folder(&self, key: &str) -> Option<&DeploymentFolder> {
         self.folders.iter().find(|folder| folder.key == key)
+    }
+
+    /// What `harness` was answered (a retired key's successor), `None` as for
+    /// [`Self::folder_of`].
+    pub fn harness(&self, harness: &str) -> Option<&HarnessPlacement> {
+        let harness = current_key(harness);
+        self.harnesses.iter().find(|placed| placed.key == harness)
     }
 
     /// The detected set it was computed over.

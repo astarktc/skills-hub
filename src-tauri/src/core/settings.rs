@@ -268,15 +268,30 @@ pub(crate) mod test_placement {
     /// Every operation on `store` from now on loads the preference on, with
     /// `.agents` as the both-folders choice.
     pub(crate) fn prefer_shared_folders(store: &SkillStore) {
+        prefer_shared_folders_with(store, SharedFolder::Agents);
+    }
+
+    /// [`prefer_shared_folders`] with the both-folders choice.
+    pub(crate) fn prefer_shared_folders_with(store: &SkillStore, both_folders: SharedFolder) {
+        let choice = match both_folders {
+            SharedFolder::Agents => "agents",
+            SharedFolder::Claude => CLAUDE,
+        };
         store
-            .set_setting(KEY, "agents")
+            .set_setting(KEY, choice)
             .expect("store the preference");
     }
 
+    const CLAUDE: &str = "claude";
+
     pub(super) fn read(store: &SkillStore) -> Result<Option<PlacementSettings>> {
-        Ok(store
-            .get_setting(KEY)?
-            .map(|_| shared_folders(SharedFolder::Agents)))
+        Ok(store.get_setting(KEY)?.map(|choice| {
+            shared_folders(if choice == CLAUDE {
+                SharedFolder::Claude
+            } else {
+                SharedFolder::Agents
+            })
+        }))
     }
 }
 
