@@ -292,6 +292,7 @@ mod seams {
             assign_skill_to_project_tools(
                 &self.store,
                 &central_repo_of(&self.store),
+                &Default::default(),
                 "p1",
                 &self.skill_id,
                 NOW,

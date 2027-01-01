@@ -44,6 +44,13 @@ pub enum GlobalSyncError {
         tool_key: String,
         path: PathBuf,
     },
+    /// The destination is an entry the caller keeps as it is ([`Spare`]): a
+    /// skip, never attempted and never asked about.
+    DestinationKept {
+        tool_key: String,
+        path: PathBuf,
+        known: bool,
+    },
     TargetExists {
         target_path: PathBuf,
         /// The folder in the way, as the overwrite ask shows it (D12).
@@ -67,6 +74,9 @@ impl fmt::Display for GlobalSyncError {
             }
             GlobalSyncError::RedeployPending { tool_key, path } => {
                 write!(f, "redeploy pending: {} at {}", tool_key, path.display())
+            }
+            GlobalSyncError::DestinationKept { tool_key, path, .. } => {
+                write!(f, "destination kept: {} at {}", tool_key, path.display())
             }
             GlobalSyncError::TargetExists { target_path, .. } => {
                 write!(f, "target already exists: {}", target_path.display())
@@ -353,6 +363,17 @@ pub struct BatchPolicy {
     pub overrides: Vec<BatchOverride>,
 }
 
+/// Whether a destination is an entry the batch's caller keeps as it is, asked of
+/// each destination before anything is done about it: `Some(known)` withholds the
+/// write, `known` false when only an unreadable entry says so. Onboarding
+/// import's alone (`onboarding_import::Kept`); every other batch writes wherever
+/// placement says ([`spare_nothing`]).
+pub(crate) type Spare<'a> = &'a dyn Fn(&Path) -> Option<bool>;
+
+pub(crate) fn spare_nothing(_: &Path) -> Option<bool> {
+    None
+}
+
 /// A probed Deployment folder: its folder key, the registry entry whose
 /// capability governs it, its resolved skills root, whether the folder is
 /// reachable (any harness it serves is installed) and the detected set a
@@ -621,6 +642,7 @@ pub(crate) fn sync_skills_to_planned_tools(
         skills,
         targets,
         RowSelection::Stored,
+        &spare_nothing,
         policy,
         now,
         on_progress,
@@ -634,6 +656,7 @@ fn run_planned(
     skills: &[BatchSkill],
     targets: &[PlannedToolTarget],
     selection: RowSelection<'_>,
+    spare: Spare<'_>,
     policy: &BatchPolicy,
     now: i64,
     mut on_progress: impl FnMut(BatchProgress),
@@ -740,8 +763,17 @@ fn run_planned(
             for row in &unreached {
                 outcomes.push(not_installed(skill, &row.key, &target.folder_key));
             }
+            let kept = spare(&destination(target, skill));
             for row in &acted {
-                let status = if folder_off {
+                let status = if let Some(known) = kept {
+                    BatchTargetStatus::Skipped {
+                        error: CommandError::from(GlobalSyncError::DestinationKept {
+                            tool_key: row.key.clone(),
+                            path: destination(target, skill),
+                            known,
+                        }),
+                    }
+                } else if folder_off {
                     BatchTargetStatus::Skipped {
                         error: CommandError::from(GlobalSyncError::TargetDisabled {
                             tool_key: row.key.clone(),
@@ -1065,9 +1097,37 @@ pub(crate) fn sync_skills_to_tools_unlocked(
         skills,
         tool_keys,
         RowSelection::Stored,
+        &spare_nothing,
         policy,
         now,
         on_progress,
+    )
+}
+
+/// [`sync_skills_to_tools_unlocked`], leaving every destination `spare` answers
+/// for untouched and unasked.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sync_skills_to_tools_sparing_unlocked(
+    roots: &HostRoots,
+    store: &SkillStore,
+    central_dir: &Path,
+    skills: &[BatchSkill],
+    tool_keys: &[String],
+    spare: Spare<'_>,
+    policy: &BatchPolicy,
+    now: i64,
+) -> Vec<BatchTargetOutcome> {
+    plan_and_run(
+        roots,
+        store,
+        central_dir,
+        skills,
+        tool_keys,
+        RowSelection::Stored,
+        spare,
+        policy,
+        now,
+        |_| {},
     )
 }
 
@@ -1102,6 +1162,7 @@ pub(crate) fn first_sync_rows_unlocked(
         skills,
         &folders,
         RowSelection::FirstSync(plan, grain),
+        &spare_nothing,
         policy,
         now,
         |_| {},
@@ -1116,6 +1177,7 @@ fn plan_and_run(
     skills: &[BatchSkill],
     tool_keys: &[String],
     selection: RowSelection<'_>,
+    spare: Spare<'_>,
     policy: &BatchPolicy,
     now: i64,
     on_progress: impl FnMut(BatchProgress),
@@ -1148,6 +1210,7 @@ fn plan_and_run(
         skills,
         &targets,
         selection,
+        spare,
         policy,
         now,
         on_progress,

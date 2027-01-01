@@ -52,8 +52,8 @@ use super::tool_adapters::reads::{
 };
 use super::tool_adapters::{
     adapter_by_key, catalog_rows, current_key, deletable_skills_dirs_in, former_skills_dirs_in,
-    join_relative, project_skills_dir_in, reader_only_harnesses, skills_dir_in, ToolAdapter,
-    ToolId,
+    is_retired_key, join_relative, project_skills_dir_in, reader_only_harnesses, skills_dir_in,
+    ToolAdapter, ToolId,
 };
 
 /// The two deployment scopes, without their roots (folder identity needs none).
@@ -104,6 +104,17 @@ impl InstalledSet {
     pub fn contains(&self, key: &str) -> bool {
         self.keys.contains(current_key(key))
     }
+}
+
+/// Whether what is recorded under `key` — a row, a journal entry, a project's
+/// harness entry, a place in the saved selection — stays exactly as it is
+/// because `key` is a **retired** harness's and the harness it became is not
+/// detected: only the old install, if there is one, can be reading its old
+/// folder, and it knows nothing of the new one. The one predicate of that rule;
+/// every consumer of a retired key that would move, remove, rewrite or offer
+/// anything asks here.
+pub fn waits_for_successor(key: &str, installed: &InstalledSet) -> bool {
+    is_retired_key(key) && !installed.contains(key)
 }
 
 /// The settings placement reads. Empty today: every harness is served by its

@@ -788,9 +788,15 @@ fn a_project_first_sync_collision_is_typed_target_exists() {
     fs::create_dir_all(&target).unwrap();
     fs::write(target.join("SKILL.md"), "foreign").unwrap();
 
-    let report =
-        assign_skill_to_project_tools(&f.store, &central_repo_of(&f.store), "p1", &f.id, 1000)
-            .unwrap();
+    let report = assign_skill_to_project_tools(
+        &f.store,
+        &central_repo_of(&f.store),
+        &Default::default(),
+        "p1",
+        &f.id,
+        1000,
+    )
+    .unwrap();
     let ProjectSyncOutcomeStatus::Failed {
         error:
             CommandError::TargetExists {

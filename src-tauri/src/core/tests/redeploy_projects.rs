@@ -22,9 +22,9 @@ use crate::core::global_sync::OverrideDecision;
 use crate::core::placement::PlacementSettings;
 use crate::core::project_sync::{ProjectSkipReason, ProjectSkipped};
 use crate::core::redeploy::{
-    finish_journal, pending_places, redeploy_unlocked, take_finished_journal, test_seams,
+    finish_journal, pending_in_project, redeploy_unlocked, take_finished_journal, test_seams,
     EditedCopyDecision, JournalStatus, RedeployAnswer, RedeployCause, RedeployCounts, RedeployKept,
-    RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus,
+    RedeployLeftReason, RedeployPreview, RedeployReport, RedeploySkip, RedeployStatus, RekeyWait,
     RekeyedHarness,
 };
 use crate::core::skill_store::{
@@ -119,6 +119,14 @@ fn rows(f: &Fixture, id: &str) -> Vec<(String, String, PathBuf, SyncStatus)> {
     rows
 }
 
+fn pending_places(
+    store: &crate::core::skill_store::SkillStore,
+    roots: &crate::core::environment::HostRoots,
+    id: &str,
+) -> anyhow::Result<std::collections::HashMap<(String, String), String>> {
+    pending_in_project(store, roots, id).map(|pending| pending.places)
+}
+
 fn skipped_missing(report: &RedeployReport) -> Vec<&str> {
     report
         .skipped_projects
@@ -156,7 +164,7 @@ fn a_project_deployment_moves_with_the_global_ones() {
     let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/before-the-rename");
     let once = RedeployCounts {
         moves: 1,
-        records: 0,
+        ..Default::default()
     };
     let preview = f.preview();
     assert_eq!((&preview.global, &preview.projects), (&once, &once));
@@ -208,7 +216,12 @@ fn a_project_deploys_for_a_harness_that_is_not_detected() {
     let place = under(&root, ".kilo/skills/alpha");
 
     let assigned = crate::core::project_sync::assign_skill_to_project_tools(
-        &f.store, &central, "p1", "alpha", NOW,
+        &f.store,
+        &central,
+        &Default::default(),
+        "p1",
+        "alpha",
+        NOW,
     )
     .unwrap();
     assert_eq!(assigned.synced(), 1, "{assigned}");
@@ -393,15 +406,9 @@ fn a_harness_entry_follows_its_last_row() {
         .remove_project_skill_assignment("p1", "alpha", "goose")
         .unwrap();
     let preview = f.preview();
-    assert_eq!(
-        preview.projects,
-        RedeployCounts {
-            moves: 0,
-            records: 0
-        }
-    );
+    assert_eq!(preview.projects, RedeployCounts::default());
     assert_eq!(preview.harness_entries, 1);
-    assert_eq!(preview.harnesses, vec!["goose"]);
+    assert_eq!(preview.record_harnesses, vec!["goose"]);
     let report = f.run(&[]);
     assert!(report.moves.is_empty());
     assert_eq!(report.rekeyed.len(), 1);
@@ -423,17 +430,8 @@ fn a_harness_awaiting_its_rekey_can_be_dropped_under_its_own_key() {
         add_tools(&f, "p1", &[key, "claude_code"]);
         let old = deployed(&f, "p1", key, dir);
         let kept = deployed(&f, "p1", "claude_code", ".claude/skills/alpha");
-        let awaiting: Vec<_> = crate::core::project_ops::project_tool_dtos(&f.store, "p1")
-            .unwrap()
-            .into_iter()
-            .map(|tool| (tool.tool, tool.awaits_rekey))
-            .collect();
-        assert_eq!(
-            awaiting.iter().filter(|(_, awaits)| *awaits).count(),
-            1,
-            "{awaiting:?}"
-        );
-        assert!(awaiting.contains(&(key.to_string(), true)));
+        let listed = pending_in_project(&f.store, &f.roots, "p1").unwrap();
+        assert_eq!(listed.harnesses.keys().collect::<Vec<_>>(), vec![key]);
 
         crate::core::project_ops::configure_project_tools(
             &f.store,
@@ -448,6 +446,113 @@ fn a_harness_awaiting_its_rekey_can_be_dropped_under_its_own_key() {
         assert!(present(&kept));
         assert_eq!(tools(&f, "p1"), vec!["claude_code"]);
         assert_eq!(f.preview(), RedeployPreview::default(), "{key}");
+    }
+}
+
+/// What an entry's new key waits for is said as it is: a move a run makes, only
+/// its record, the harness it became (no run touches it until that is here), or a
+/// Disable that did not finish.
+#[test]
+fn an_awaiting_harness_says_what_its_new_key_waits_for() {
+    let f = fixture(&[]);
+    project(&f, "p1");
+    add_tools(
+        &f,
+        "p1",
+        &["goose", "openhands", "clawdbot", "moltbot", "pi"],
+    );
+    deployed(&f, "p1", "goose", ".goose/skills/alpha");
+    deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let waits = || {
+        let pending = pending_in_project(&f.store, &f.roots, "p1").unwrap();
+        let mut waits: Vec<_> = pending
+            .harnesses
+            .into_iter()
+            .map(|(key, rekey)| (key, rekey.to, rekey.waits))
+            .collect();
+        waits.sort_by(|a, b| a.0.cmp(&b.0));
+        waits
+    };
+    let expected = |clawdbot, goose, moltbot, openhands| {
+        vec![
+            ("clawdbot".to_string(), "openclaw".to_string(), clawdbot),
+            ("goose".to_string(), "agents_skills".to_string(), goose),
+            ("moltbot".to_string(), "openclaw".to_string(), moltbot),
+            (
+                "openhands".to_string(),
+                "agents_skills".to_string(),
+                openhands,
+            ),
+        ]
+    };
+    use RekeyWait::{Disable, Move, Record, Successor};
+    assert_eq!(waits(), expected(Successor, Move, Successor, Record));
+
+    f.install("openclaw");
+    assert_eq!(waits(), expected(Move, Move, Record, Record));
+
+    f.store.set_skill_disabled_at("alpha", Some(1)).unwrap();
+    assert_eq!(waits(), expected(Disable, Disable, Record, Record));
+}
+
+/// Two harnesses whose folder is one now, both still stored under their old
+/// keys, and a skill assigned since, written in that folder. Dropping one of
+/// them leaves the other served there: the new Deployment and its row stay, and
+/// only the dropped one's own goes. Dropping the other too takes it.
+#[test]
+fn dropping_one_awaiting_harness_keeps_the_folder_another_uses() {
+    for (dropped, kept, dir, entry) in [
+        ("goose", "openhands", ".agents/skills", "agents_skills"),
+        ("clawdbot", "moltbot", "skills", "openclaw"),
+    ] {
+        let f = fixture(&["openclaw"]);
+        let root = project(&f, "p1");
+        add_tools(&f, "p1", &[dropped, kept]);
+        let own = deployed(&f, "p1", dropped, &format!(".{dropped}/skills/alpha"));
+        let mut beta = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+        beta.id = "beta".into();
+        beta.name = "beta".into();
+        beta.central_path = f.central_dir().join("beta").to_string_lossy().into_owned();
+        copy_of(&f.central, Path::new(&beta.central_path));
+        f.store.upsert_skill(&beta).unwrap();
+        crate::core::project_sync::assign_skill_to_project_tools(
+            &f.store,
+            &f.central_dir(),
+            &Default::default(),
+            "p1",
+            "beta",
+            NOW,
+        )
+        .unwrap();
+        let new = under(&root, &format!("{dir}/beta"));
+        assert!(new.join("SKILL.md").is_file(), "{dropped}: assigned");
+        let configure = |tools: &[&str]| {
+            let tools: Vec<String> = tools.iter().map(|tool| tool.to_string()).collect();
+            crate::core::project_ops::configure_project_tools(
+                &f.store,
+                &f.central_dir(),
+                "p1",
+                &tools,
+                None,
+            )
+            .unwrap()
+        };
+        let folder_rows = || {
+            rows(&f, "p1")
+                .into_iter()
+                .filter(|(_, tool, _, _)| tool == entry)
+                .count()
+        };
+
+        configure(&[kept]);
+
+        assert!(new.join("SKILL.md").is_file(), "{dropped}: {kept} uses it");
+        assert_eq!(folder_rows(), 1, "{dropped}");
+        assert!(!present(&own), "{dropped}'s own goes");
+
+        configure(&[]);
+        assert!(!present(&new), "{kept}: nobody uses it any more");
+        assert_eq!(folder_rows(), 0, "{kept}");
     }
 }
 
@@ -564,6 +669,51 @@ fn a_retired_harness_waits_until_its_successor_is_detected() {
     }
 }
 
+/// The same rule answers an assignment: while OpenClaw is not here, Clawdbot's
+/// Deployment is where it lives and the skill is assigned; once it is, the
+/// Deployment is out of place, and a bulk assign says what the matrix does, that
+/// it has to move first.
+#[test]
+fn assigning_over_a_retired_harness_s_deployment_follows_its_successor() {
+    use crate::core::project_sync::{
+        assign_skill_to_project_tools, ProjectSyncOutcomeStatus as Status, ProjectSyncSkip,
+    };
+    let f = fixture(&[]);
+    project(&f, "p1");
+    add_tools(&f, "p1", &["clawdbot"]);
+    let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+    let assign = || {
+        let installed = crate::core::tool_adapters::installed_set_in(&f.roots);
+        let report = assign_skill_to_project_tools(
+            &f.store,
+            &f.central_dir(),
+            &installed,
+            "p1",
+            "alpha",
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(report.items.len(), 1, "{report}");
+        report.items.into_iter().next().unwrap().status
+    };
+    let pending = || pending_places(&f.store, &f.roots, "p1").unwrap().len();
+
+    assert!(matches!(assign(), Status::AlreadyAssigned));
+    assert_eq!(pending(), 0);
+
+    f.install("openclaw");
+
+    let status = assign();
+    assert!(
+        matches!(&status, Status::Skipped {
+            reason: ProjectSyncSkip::RedeployPending { path }
+        } if Path::new(path) == old),
+        "{status:?}"
+    );
+    assert_eq!(pending(), 1);
+    assert!(present(&old));
+}
+
 /// The preview tells moves from records, and the project view what waits: a live
 /// Deployment out of place moves; a switched-off one, or rows collapsing where
 /// they are, only change a record.
@@ -586,7 +736,8 @@ fn the_preview_tells_a_move_from_a_record() {
         f.preview().projects,
         RedeployCounts {
             moves: 1,
-            records: 2
+            records: 2,
+            blocked: 0,
         }
     );
     let pending = pending_places(&f.store, &f.roots, "p1").unwrap();
@@ -620,6 +771,16 @@ fn a_project_row_whose_disable_did_not_finish_is_not_re_recorded() {
     copy_of(&f.central, &old);
     f.store.set_skill_disabled_at("alpha", Some(1)).unwrap();
     let before = rows(&f, "p1");
+    // Known, and no work a run could do: never offered as a move.
+    let waiting = RedeployPreview {
+        projects: RedeployCounts {
+            blocked: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    assert_eq!(f.preview(), waiting);
+    assert!(pending_places(&f.store, &f.roots, "p1").unwrap().is_empty());
 
     let report = f.run(&[]);
 
@@ -631,6 +792,7 @@ fn a_project_row_whose_disable_did_not_finish_is_not_re_recorded() {
     ));
     assert!(present(&old));
     assert_eq!(rows(&f, "p1"), before);
+    assert_eq!(f.preview(), waiting);
 }
 
 /// Trae and Trae CN's rows record one link in the folder they share. The run
@@ -1029,6 +1191,7 @@ fn an_edited_project_copy_is_asked_about_and_answered_by_its_token() {
         assert_eq!(copy.project_id.as_deref(), Some("p1"));
         assert!(copy.readers.is_empty(), "{copy:?}");
         let answer = |identity: Option<String>| RedeployAnswer::EditedCopy {
+            project_id: copy.project_id.clone(),
             entry_id: copy.entry_id.clone(),
             path: copy.path.clone(),
             identity,
@@ -1053,6 +1216,71 @@ fn an_edited_project_copy_is_asked_about_and_answered_by_its_token() {
         }
         assert_eq!(f.preview(), RedeployPreview::default());
     }
+}
+
+/// An edited-copy answer names its question's project, so one refused because
+/// its question is gone still says which project it was about; one naming a live
+/// question in another scope is not that question's.
+#[test]
+fn a_refused_edited_copy_answer_names_its_project() {
+    let f = fixture(&["kilo_code"]);
+    let old: Vec<PathBuf> = ["p1", "p2"]
+        .into_iter()
+        .map(|id| {
+            project(&f, id);
+            let old = deployed(&f, id, "kilo_code", ".kilocode/skills/alpha");
+            fs::write(old.join("local.txt"), "mine").unwrap();
+            old
+        })
+        .collect();
+    let answers = |asked: &RedeployReport, scope: fn(&str) -> Option<String>| -> Vec<_> {
+        asked
+            .edited_copies
+            .iter()
+            .map(|copy| RedeployAnswer::EditedCopy {
+                project_id: scope(copy.project_id.as_deref().unwrap()),
+                entry_id: copy.entry_id.clone(),
+                path: copy.path.clone(),
+                identity: copy.identity.clone(),
+                decision: EditedCopyDecision::Delete,
+            })
+            .collect()
+    };
+    let refused = |report: &RedeployReport| -> Vec<(Option<String>, String)> {
+        let refused = report.refused_answers.iter();
+        refused
+            .map(|refused| (refused.project_id.clone(), refused.path.clone()))
+            .collect()
+    };
+    let named = |project: Option<&str>, old: &Path| {
+        (
+            project.map(str::to_string),
+            old.to_string_lossy().into_owned(),
+        )
+    };
+    let asked = f.run(&[]);
+    assert_eq!(asked.edited_copies.len(), 2);
+
+    let misnamed = f.run(&answers(&asked, |_| None));
+    assert_eq!(
+        refused(&misnamed),
+        vec![named(None, &old[0]), named(None, &old[1])]
+    );
+    assert!(present(&old[0]) && present(&old[1]));
+
+    // p1's question goes: the skill is taken out of the project.
+    crate::core::project_sync::unassign_skill_from_project(
+        &f.store,
+        &f.central_dir(),
+        "p1",
+        "alpha",
+    )
+    .unwrap();
+    f.run(&[]);
+    let report = f.run(&answers(&misnamed, |id| Some(id.to_string())));
+    assert_eq!(refused(&report), vec![named(Some("p1"), &old[0])]);
+    assert!(present(&old[0]), "never under that answer");
+    assert!(!present(&old[1]), "p2's answer applied");
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1430,55 @@ fn an_interrupted_project_move_is_finished_at_startup() {
         assert!(under(&root, ".kilo/skills/alpha/SKILL.md").is_file());
         assert!(f.store.list_redeploy_journal().unwrap().is_empty());
         assert!(take_finished_journal(&f.store).unwrap().is_some());
+    }
+}
+
+/// A move out of a retired harness's folder, cut short after its row switched,
+/// and then the harness it became is gone again: the old install reads the old
+/// folder, so what the journal owes there waits, in both scopes, whoever finishes
+/// the journal. Offered by nobody meanwhile, its entry intact, it is finished
+/// once the successor is back.
+#[test]
+fn a_retired_harness_s_journal_waits_while_its_successor_is_gone() {
+    for (in_project, at_launch) in [(true, true), (true, false), (false, true), (false, false)] {
+        let case = format!("in a project {in_project}, at launch {at_launch}");
+        let f = fixture(&["openclaw"]);
+        project(&f, "p1");
+        let old = if in_project {
+            deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha")
+        } else {
+            f.copy_row("clawdbot", ".clawdbot/skills/alpha")
+        };
+        interrupt(&f, test_seams::crash_after_switch);
+        let owed = || format!("{:?}", f.store.list_redeploy_journal().unwrap());
+        let before = owed();
+        fs::remove_file(f.at(".openclaw/installed.marker")).unwrap();
+        // (An empty folder left by an uninstall would still be detected.)
+        let _ = fs::remove_dir(f.at(".openclaw"));
+
+        if at_launch {
+            let finished = finish_journal(&f.store, &f.roots, &f.central_dir(), NOW).unwrap();
+            assert!(finished.is_none(), "{case}: {finished:#?}");
+        } else {
+            assert!(f.run(&[]).is_empty(), "{case}");
+        }
+
+        assert!(old.join("SKILL.md").is_file(), "{case}: still read there");
+        assert_eq!(owed(), before, "{case}: the entry as it was");
+        assert_eq!(f.preview(), RedeployPreview::default(), "{case}");
+
+        f.install("openclaw");
+        assert_eq!(f.preview().journal, 1, "{case}");
+        let report = if at_launch {
+            finish_journal(&f.store, &f.roots, &f.central_dir(), NOW)
+                .unwrap()
+                .expect("settled")
+        } else {
+            f.run(&[])
+        };
+        assert_eq!(report.journal[0].status, JournalStatus::Finished, "{case}");
+        assert!(!present(&old), "{case}");
+        assert!(f.store.list_redeploy_journal().unwrap().is_empty());
     }
 }
 
@@ -1403,6 +1680,51 @@ fn set_local_source(f: &Fixture, source: &Path) {
     f.store.upsert_skill(&skill).unwrap();
 }
 
+/// A recorded Deployment that could not be read refuses the move too, and the
+/// refusal says that it was not checked, never that it is the one in the way:
+/// neither the nesting check nor the replacement check knows.
+#[cfg(unix)]
+#[test]
+fn a_move_refused_for_an_unread_deployment_says_it_was_not_checked() {
+    for looping in [false, true] {
+        let f = fixture(&[]);
+        let root = project(&f, "p1");
+        let old = deployed(&f, "p1", "kilo_code", ".kilocode/skills/alpha");
+        foreign_at(&under(&root, ".kilo/skills/alpha"));
+        project(&f, "p2");
+        // A link to itself is there, and leads nowhere that can be followed; a
+        // path through a file cannot be read at all.
+        let unread = if looping {
+            let at = seed(&f, "p2", "pi", ".pi/skills/alpha", SyncStatus::Synced, true);
+            fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::os::unix::fs::symlink(&at, &at).unwrap();
+            at
+        } else {
+            let at = seed(&f, "p2", "pi", "file/alpha", SyncStatus::Synced, true);
+            fs::write(at.parent().unwrap(), "").unwrap();
+            at
+        };
+
+        let report = f.run(&[]);
+
+        let refused = report.moves.iter().find_map(|moved| match &moved.status {
+            RedeployStatus::Failed {
+                error:
+                    CommandError::DestinationRefused {
+                        reason, resolved, ..
+                    },
+            } if moved.folder_key == "kilo_code" => Some((*reason, PathBuf::from(resolved))),
+            _ => None,
+        });
+        assert_eq!(
+            refused,
+            Some((DestinationRefusal::UseUnknown, unread)),
+            "a loop {looping}: {report:#?}"
+        );
+        assert!(present(&old));
+    }
+}
+
 /// A2: the project is a skills repository and `skills/alpha` in it is the
 /// folder the skill was added from. It is byte-identical to the Library copy,
 /// and it is the operator's: adopted, it would be ours to delete. The move is
@@ -1443,6 +1765,69 @@ fn a_local_source_at_the_new_place_is_never_adopted() {
             .unwrap();
         assert!(new.join("SKILL.md").is_file(), "{source}: the operator's");
         assert!(!present(&old), "{source}: ours");
+    }
+}
+
+/// The same with nothing at the new place yet: a first write into the
+/// operator's source is a write into it all the same. Refused before any folder
+/// is made, whichever way the source is reached or its path was recorded.
+#[test]
+fn nothing_is_written_into_a_local_source() {
+    // (the source, its path as recorded, the alias the new folder is)
+    for (source, from_home, aliased) in [
+        ("skills", false, false),
+        ("", false, false),
+        ("skills", true, false),
+        #[cfg(unix)]
+        ("repo", false, true),
+    ] {
+        let case = format!("{source:?}, from home {from_home}, aliased {aliased}");
+        let f = fixture(&["openclaw"]);
+        let root = project(&f, "p1");
+        let source = under(&root, source);
+        copy_of(&f.central, &source);
+        #[cfg(unix)]
+        if aliased {
+            link(&source, &root.join("skills"));
+        }
+        set_local_source(&f, &source);
+        if from_home {
+            // As the operator typed it: `~` and what follows.
+            let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+            skill.source_ref = Some("~/../p1/skills".into());
+            f.store.upsert_skill(&skill).unwrap();
+        }
+        let old = deployed(&f, "p1", "clawdbot", ".clawdbot/skills/alpha");
+        let before = rows(&f, "p1");
+        let listing = |dir: &Path| {
+            let mut names: Vec<_> = fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let (at_root, at_source) = (listing(&root), listing(&source));
+
+        let report = f.run(&[]);
+
+        assert!(
+            matches!(
+                &only_move(&report).status,
+                RedeployStatus::Failed {
+                    error: CommandError::DestinationRefused {
+                        reason: DestinationRefusal::LocalSource,
+                        ..
+                    }
+                }
+            ),
+            "{case}: {report:#?}"
+        );
+        assert_eq!(listing(&root), at_root, "{case}: no folder made");
+        assert_eq!(listing(&source), at_source, "{case}: nothing written");
+        assert!(present(&old), "{case}");
+        assert_eq!(rows(&f, "p1"), before, "{case}: nothing recorded");
+        assert_eq!(f.preview().projects.moves, 1, "{case}: pending");
     }
 }
 

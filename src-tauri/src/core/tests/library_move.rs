@@ -109,6 +109,7 @@ impl Fixture {
         assign_skill_to_project_tools(
             &self.store,
             &self.paths.central_dir,
+            &Default::default(),
             project_id,
             skill_id,
             NOW,

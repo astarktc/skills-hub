@@ -252,6 +252,7 @@ fn toggle_skill_assignment_is_serialized() {
         project_sync::toggle_skill_assignment(
             &store,
             &central_repo_of(&store),
+            &Default::default(),
             &project_id,
             &skill_id,
             "claude_code",

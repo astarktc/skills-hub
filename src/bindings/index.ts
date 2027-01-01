@@ -457,6 +457,22 @@ tool: string;
 /**  Where the row records its artifact. */
 path: string } |
 /**
+ *  An import did not deploy here: the destination is a copy it leaves where
+ *  it is (one the review showed in a folder its harness no longer uses,
+ *  which is this harness's folder). Nothing was written and nothing is
+ *  asked. A skip reason, never a failure.
+ */
+{ code: "DESTINATION_KEPT";
+/**  The key of the row that was not written. */
+tool: string;
+/**  The harness's place for the skill. */
+path: string;
+/**
+ *  Read and found to be that copy; `false`: one of the two could not be
+ *  read, so it could not be told apart from it.
+ */
+known: boolean } |
+/**
  *  A sync target is occupied by a folder the app does not own. Every
  *  producer's row carries what the one overwrite ask shows (D12): the
  *  path, the folder's modification time and whether its content is
@@ -646,7 +662,14 @@ export type DestinationRefusal =
  *  what is there is not what this move would deploy: replacing it would
  *  take that Deployment. Raised by the redeploy.
  */
-"usedByDeployment";
+"usedByDeployment" |
+/**
+ *  What is at `resolved` (a recorded Deployment, or the new place itself)
+ *  could not be read, so whether writing at the new place would change or
+ *  take a Deployment is not known: refused rather than guessed, and never
+ *  said to be in the way. Raised by the redeploy.
+ */
+"useUnknown";
 
 /**
  *  What the operator asked to disable or enable. Crosses the wire as itself:
@@ -829,6 +852,13 @@ export type GitSourceResolution = {
 export type GitignoreStatusDto = {
 	in_gitignore: boolean,
 	in_exclude: boolean,
+};
+
+/**  A harness entry stored under a key the project catalog lists no more. */
+export type HarnessRekey = {
+	/**  The catalog entry it becomes. */
+	to: string,
+	waits: RekeyWait,
 };
 
 /**
@@ -1492,6 +1522,12 @@ export type OnboardingSelectionDto = {
 	 *  them in place.
 	 */
 	remove_divergent?: boolean,
+	/**
+	 *  Every copy of the group the reviewed plan marked `former_dir`: what the
+	 *  review showed as staying. Required — an import that did not say would
+	 *  not know. It only ever makes an import do less.
+	 */
+	staying: StayingCopyDto[],
 };
 
 export type OnboardingVariant = {
@@ -1560,8 +1596,9 @@ export type OriginalStatus =
 { status: "kept_divergent" } |
 /**
  *  It is in a folder its harness used before a correction
- *  (`OnboardingVariant::former_dir`): left there whatever it holds and
- *  whatever was chosen.
+ *  (`OnboardingVariant::former_dir`), in the plan the operator reviewed or
+ *  in the import's own: left there whatever it holds and whatever was
+ *  chosen ([`Kept`]).
  */
 { status: "left_in_former_dir" } |
 /**
@@ -1626,7 +1663,7 @@ export type ProjectSkillAssignmentDto = {
 	deployed: boolean,
 	/**
 	 *  Where the Deployment still is, while a redeploy has to move it to the
-	 *  folder this row is listed under (`redeploy::pending_places`): `status`
+	 *  folder this row is listed under (`redeploy::pending_in_project`): `status`
 	 *  speaks of that old place. A re-sync does not move it.
 	 */
 	pending_move_from: string | null,
@@ -1753,11 +1790,11 @@ export type ProjectToolDto = {
 	folder_key: string,
 	/**
 	 *  `tool` is no entry of the project catalog any more (a harness absorbed
-	 *  into a group since, or a retired one): the redeploy re-keys it once no
-	 *  assignment carries it. Until then it is configured, and can be dropped,
-	 *  under this very key.
+	 *  into a group since, or a retired one): what it becomes, and what that
+	 *  waits for (`redeploy::pending_in_project`). Until then it is configured,
+	 *  and can be dropped, under this very key.
 	 */
-	awaits_rekey: boolean,
+	rekey: HarnessRekey | null,
 };
 
 /**
@@ -1878,9 +1915,11 @@ export type RedeployAnswer =
  *  the question that asked (`EditedCopy.entry_id`): its journal entry,
  *  or — asked ahead of its move — the moved row whose old artifact it
  *  is. `identity` is the token that question carried: the answer is about
- *  what was shown then, never about what its path holds since.
+ *  what was shown then, never about what its path holds since. `project_id`
+ *  is the question's scope (`EditedCopy.project_id`), checked with the rest
+ *  and carried on a refusal: by then the question may be gone.
  */
-{ question: "edited_copy"; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
+{ question: "edited_copy"; project_id: string | null; entry_id: string; path: string; identity: string | null; decision: EditedCopyDecision };
 
 /**
  *  Why a move is planned: its rows' place is wrong (`correction`), or only
@@ -1898,6 +1937,12 @@ export type RedeployCounts = {
 	 *  its folder.
 	 */
 	records: number,
+	/**
+	 *  What no run would do anything about yet: the skill is switched off and
+	 *  its Disable did not finish (`RedeploySkip::DisableUnfinished`). Known, and
+	 *  never offered as work.
+	 */
+	blocked: number,
 };
 
 export type RedeployKept = "declined";
@@ -1996,10 +2041,15 @@ export type RedeployPreview = {
 	 */
 	journal: number,
 	/**
-	 *  The harnesses (registry keys) whose Deployments move, in first-seen
-	 *  order — what the launch offer names.
+	 *  The harnesses (stored keys) whose Deployments move, in first-seen
+	 *  order: what the launch offer says moves.
 	 */
 	harnesses: string[],
+	/**
+	 *  The harnesses only records of which change: what it says is updated. One
+	 *  with a Deployment to move is in `harnesses` too.
+	 */
+	record_harnesses: string[],
 };
 
 /**  A streamed step of the redeploy. */
@@ -2134,15 +2184,26 @@ export type RefreshSkipReason =
  *  question's identity — the journal entry, or the move's rows).
  */
 export type RefusedAnswer = {
-	/**
-	 *  The project it was about; `None`: a global Deployment, or an answer
-	 *  whose question is not known any more.
-	 */
+	/**  The project the answer named; `None`: a global Deployment. */
 	project_id: string | null,
 	/**  The path the answer's ask showed. */
 	path: string,
 	error: CommandError,
 };
+
+/**  What an entry's new key waits for. */
+export type RekeyWait =
+/**  A Deployment of it that a redeploy moves. */
+"move" |
+/**  Nothing but the run that updates the record. */
+"record" |
+/**
+ *  The harness it became, which is not detected: no run touches it
+ *  ([`waits_for_successor`]).
+ */
+"successor" |
+/**  A Disable that did not finish, which holds the Deployment where it is. */
+"disable";
 
 /**  One stored harness key rewritten ([`RedeployReport::rekeyed`]). */
 export type RekeyedHarness = {
@@ -2585,6 +2646,16 @@ export type SkillTargetDto = {
 	 *  ownership).
 	 */
 	deployed: boolean,
+};
+
+/**  One copy the review showed as staying where it is. */
+export type StayingCopyDto = {
+	/**
+	 *  The harness it was listed under: named on the report's line, and
+	 *  nothing else.
+	 */
+	tool: string,
+	path: string,
 };
 
 /**

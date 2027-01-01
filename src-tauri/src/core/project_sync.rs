@@ -8,7 +8,9 @@ use crate::core::{
     errors::{CommandError, SignalError},
     mutation_guard,
     ownership::{self, Deployed, Occupancy},
-    placement::{self, row_folder, PlacementSettings, ScopeKind},
+    placement::{
+        self, row_folder, waits_for_successor, InstalledSet, PlacementSettings, ScopeKind,
+    },
     project_ops,
     removal_fence::ProtectedLibrary,
     skill_store::{
@@ -242,6 +244,7 @@ pub(crate) fn folder_assignments(
 /// when some row is at the folder, or records nothing that is there.
 fn unmoved_deployment(
     store: &SkillStore,
+    installed: &InstalledSet,
     project: &ProjectRecord,
     skill: &SkillRecord,
     folder: &str,
@@ -259,9 +262,9 @@ fn unmoved_deployment(
         else {
             return Ok(None);
         };
-        // A retired harness's row waits for its successor, not for the operator:
-        // whoever deployed it reads it where it is.
-        if tool_adapters::is_retired_key(&row.tool)
+        // A row waiting for its harness's successor waits for no operator: until
+        // the successor is detected it is simply where it lives.
+        if waits_for_successor(&row.tool, installed)
             || !row.owns_artifact()
             || at.parent() == Some(&dir)
             || at.symlink_metadata().is_err()
@@ -607,7 +610,8 @@ impl std::fmt::Display for ProjectSyncReport {
 /// skill is already assigned to (`AlreadyAssigned`, `Skipped { Disabled }`
 /// for a disabled row or any row of a skill disabled at skill grain, or
 /// `Skipped { RedeployPending }` for a Deployment still in the folder's former
-/// place, [`unmoved_deployment`]), otherwise assign and sync — or, for a skill
+/// place, [`unmoved_deployment`] — `installed` answers whether a retired
+/// harness's may move at all), otherwise assign and sync — or, for a skill
 /// disabled at skill grain, record the assignment `Disabled` without syncing
 /// it (the operator's intent survives; Enable materialises it).
 ///
@@ -623,6 +627,7 @@ impl std::fmt::Display for ProjectSyncReport {
 pub(crate) fn assign_skill_to_tools(
     store: &SkillStore,
     central_dir: &Path,
+    installed: &InstalledSet,
     project: &ProjectRecord,
     skill: &SkillRecord,
     tool_keys: &[String],
@@ -666,7 +671,7 @@ pub(crate) fn assign_skill_to_tools(
             ),
             Some(existing) => (
                 Some(existing.row.id),
-                match unmoved_deployment(store, project, skill, tool_key)? {
+                match unmoved_deployment(store, installed, project, skill, tool_key)? {
                     Some(at) => ProjectSyncOutcomeStatus::Skipped {
                         reason: ProjectSyncSkip::RedeployPending {
                             path: at.to_string_lossy().into_owned(),
@@ -768,6 +773,7 @@ pub fn lookup_project_and_skill(
 pub fn assign_skill_to_project_tools(
     store: &SkillStore,
     central_dir: &Path,
+    installed: &InstalledSet,
     project_id: &str,
     skill_id: &str,
     now: i64,
@@ -779,7 +785,15 @@ pub fn assign_skill_to_project_tools(
             .into_iter()
             .map(|t| t.tool)
             .collect();
-        assign_skill_to_tools(store, central_dir, &project, &skill, &tool_keys, now)
+        assign_skill_to_tools(
+            store,
+            central_dir,
+            installed,
+            &project,
+            &skill,
+            &tool_keys,
+            now,
+        )
     })
 }
 
@@ -795,6 +809,7 @@ pub fn assign_skill_to_project_tools(
 pub(crate) fn assign_skill_to_project_tool_unlocked(
     store: &SkillStore,
     central_dir: &Path,
+    installed: &InstalledSet,
     project_id: &str,
     skill_id: &str,
     tool_key: &str,
@@ -804,6 +819,7 @@ pub(crate) fn assign_skill_to_project_tool_unlocked(
     let report = assign_skill_to_tools(
         store,
         central_dir,
+        installed,
         &project,
         &skill,
         &[tool_key.to_string()],
@@ -1557,6 +1573,7 @@ pub enum ToggleOutcome {
 pub fn toggle_skill_assignment(
     store: &SkillStore,
     central_dir: &Path,
+    installed: &InstalledSet,
     project_id: &str,
     skill_id: &str,
     tool_key: &str,
@@ -1575,6 +1592,7 @@ pub fn toggle_skill_assignment(
         let report = assign_skill_to_project_tool_unlocked(
             store,
             central_dir,
+            installed,
             project_id,
             skill_id,
             tool_key,

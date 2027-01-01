@@ -373,6 +373,7 @@ fn unassign_failure_keeps_the_row_as_error_and_reports_the_path() {
     let outcome = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1296,6 +1297,7 @@ fn fanout_assigns_every_tool_in_caller_order() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "cursor"]),
@@ -1353,6 +1355,7 @@ fn fanout_reports_already_assigned_as_data_and_does_not_duplicate() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "cursor"]),
@@ -1399,6 +1402,7 @@ fn fanout_isolates_an_unknown_tool_and_continues() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["claude_code", "no-such-tool", "cursor"]),
@@ -1456,6 +1460,7 @@ fn fanout_reports_a_sync_failure_with_the_kept_error_row() {
     let report = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["cursor"]),
@@ -1517,6 +1522,7 @@ fn fanout_propagates_a_refused_settlement_instead_of_reporting_it_settled() {
     let err = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["cursor"]),
@@ -1664,6 +1670,7 @@ fn project_fanout_uses_persisted_project_tools() {
     let report = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -1705,6 +1712,7 @@ fn project_fanout_raises_typed_not_found_for_project_and_skill() {
     let err = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         "missing-project",
         &skill.id,
         1,
@@ -1721,6 +1729,7 @@ fn project_fanout_raises_typed_not_found_for_project_and_skill() {
     let err = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         "missing-skill",
         1,
@@ -1752,6 +1761,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let report = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1768,6 +1778,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let err = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1788,6 +1799,7 @@ fn single_tool_assign_reports_one_item_and_raises_assignment_exists_on_repeat() 
     let report = assign_skill_to_project_tool_unlocked(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "no-such-tool",
@@ -1878,6 +1890,7 @@ fn toggle_assigns_then_unassigns_from_the_stored_state() {
     let first = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1904,6 +1917,7 @@ fn toggle_assigns_then_unassigns_from_the_stored_state() {
     let second = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -1934,6 +1948,7 @@ fn toggle_raises_typed_not_found_for_unknown_project() {
     let err = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         "missing",
         "skill",
         "claude_code",
@@ -2061,6 +2076,7 @@ fn toggle_on_reports_a_sync_failure_with_the_kept_row() {
     let outcome = toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2113,6 +2129,7 @@ fn unassign_skill_from_project_clears_every_tool_of_that_skill_only() {
     let assigned = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -2267,6 +2284,7 @@ fn bulk_assign_into_a_missing_project_folder_skips_the_project() {
     let report = project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2291,6 +2309,7 @@ fn toggle_on_into_a_missing_project_folder_skips_the_project() {
     let outcome = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2320,6 +2339,7 @@ fn colliding_row(store: &SkillStore, project: &ProjectRecord, skill: &SkillRecor
     project_sync::toggle_skill_assignment(
         store,
         &central_repo_of(store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "claude_code",
@@ -2576,6 +2596,7 @@ fn enable_first_sync_into_a_missing_project_folder_skips_the_project() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &gone.id,
         &skill.id,
         "pi",
@@ -2649,6 +2670,7 @@ fn a_project_path_that_is_a_file_is_a_missing_folder() {
     let report = project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2677,6 +2699,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         2000,
@@ -2685,6 +2708,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "pi",
@@ -2694,6 +2718,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     project_sync::assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &other.id,
         2000,
@@ -2706,6 +2731,7 @@ fn removal_still_works_for_a_missing_project_folder() {
     match project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "pi",
@@ -2781,6 +2807,7 @@ fn a_project_root_that_vanishes_at_parent_creation_is_not_recreated() {
         let report = assign_skill_to_tools(
             &store,
             &central_repo_of(&store),
+            &Default::default(),
             &project,
             &skill,
             &keys(&[tool]),
@@ -2904,6 +2931,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let report = assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -2927,6 +2955,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let again = assign_skill_to_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project,
         &skill,
         &keys(&["trae_cn"]),
@@ -2942,6 +2971,7 @@ fn harnesses_sharing_a_project_folder_get_one_row_keyed_by_the_folder() {
     let toggled = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae_cn",
@@ -2968,6 +2998,7 @@ fn dropping_one_of_two_harnesses_sharing_a_folder_keeps_its_deployments() {
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3021,6 +3052,7 @@ fn dropping_a_harness_removes_its_legacy_assignment_and_keeps_the_folders_row() 
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3090,6 +3122,7 @@ fn dropping_the_last_harness_serving_a_folder_removes_the_folders_rows() {
     assign_skill_to_project_tools(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         3000,
@@ -3342,6 +3375,7 @@ fn a_settlement_never_makes_a_sibling_naming_another_artifact_its_owner() {
     let toggled = project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae",
@@ -3421,6 +3455,7 @@ fn hard_linked_names_never_share_ownership() {
     project_sync::toggle_skill_assignment(
         &store,
         &central_repo_of(&store),
+        &Default::default(),
         &project.id,
         &skill.id,
         "trae",
@@ -4065,9 +4100,15 @@ fn a_folder_whose_only_row_has_not_moved_is_pending_not_assigned() {
         .unwrap();
     add_tools(&store, &project, &["goose", "agents_skills"]);
 
-    let report =
-        project_sync::assign_skill_to_project_tools(&store, &central, &project.id, &skill.id, 2000)
-            .unwrap();
+    let report = project_sync::assign_skill_to_project_tools(
+        &store,
+        &central,
+        &Default::default(),
+        &project.id,
+        &skill.id,
+        2000,
+    )
+    .unwrap();
 
     assert_eq!(report.items.len(), 1, "one folder: {report}");
     assert!(
@@ -4093,9 +4134,15 @@ fn a_folder_whose_only_row_has_not_moved_is_pending_not_assigned() {
             ..goose
         })
         .unwrap();
-    let report =
-        project_sync::assign_skill_to_project_tools(&store, &central, &project.id, &skill.id, 2000)
-            .unwrap();
+    let report = project_sync::assign_skill_to_project_tools(
+        &store,
+        &central,
+        &Default::default(),
+        &project.id,
+        &skill.id,
+        2000,
+    )
+    .unwrap();
     assert!(
         matches!(
             report.items[0].status,

@@ -466,11 +466,13 @@ pub fn apply_setting(
             {
                 bail!(SignalError::UnknownTool { tool: tool.clone() });
             }
-            // Stored as the folders serving the named harnesses (or folders).
+            // Stored as the folders serving the named harnesses (or folders),
+            // a retired key it stays under kept.
+            let folders = keep_retired_keys(store, folders_serving(&selected_tools))?;
             write_str(
                 store,
                 keys::GLOBAL_SELECTED_FOLDERS,
-                &serde_json::to_string(&folders_serving(&selected_tools))?,
+                &serde_json::to_string(&folders)?,
             )?;
             write_bool(store, keys::SCAN_SELECTED_TOOLS_ONLY, scan_selected_only)?;
         }
@@ -816,6 +818,39 @@ fn current_keys(keys: &[String]) -> Vec<String> {
     current
 }
 
+/// `folders`, about to be saved, with each one the saved selection names under a
+/// retired key still named so. A reader answers a retired key as what it became,
+/// so a save made for any other reason would rewrite it here, which is the
+/// redeploy's to do and only once the successor is detected
+/// ([`rekey_folder_selection`], `placement::waits_for_successor`). Detected or
+/// not, the key loses nothing by waiting for that. A folder no longer selected
+/// takes its retired key with it.
+fn keep_retired_keys(store: &SkillStore, folders: Vec<String>) -> Result<Vec<String>> {
+    let (key, raw) = match store.get_setting(keys::GLOBAL_SELECTED_FOLDERS)? {
+        Some(raw) => (keys::GLOBAL_SELECTED_FOLDERS, Some(raw)),
+        None => (
+            keys::GLOBAL_SELECTED_TOOLS,
+            store.get_setting(keys::GLOBAL_SELECTED_TOOLS)?,
+        ),
+    };
+    let stored = raw
+        .and_then(|raw| parse_selection_row(key, &raw).configured())
+        .unwrap_or_default();
+    let (retired, current): (Vec<String>, Vec<String>) =
+        stored.into_iter().partition(|key| is_retired_key(key));
+    let serves =
+        |key: &String, folder: &String| folders_serving(std::slice::from_ref(key)).contains(folder);
+    let mut kept: Vec<String> = Vec::new();
+    for folder in folders {
+        let under: Vec<&String> = retired.iter().filter(|key| serves(key, &folder)).collect();
+        if under.is_empty() || current.iter().any(|key| serves(key, &folder)) {
+            kept.push(folder.clone());
+        }
+        kept.extend(under.into_iter().cloned());
+    }
+    Ok(kept)
+}
+
 /// The retired keys the stored folder selection still holds whose harness's
 /// successor is detected, each `(from, to)`: what the redeploy re-keys
 /// ([`rekey_folder_selection`]), and its preview counts. Reading already treats
@@ -835,7 +870,7 @@ pub(crate) fn retired_selection_keys(
     };
     Ok(stored
         .into_iter()
-        .filter(|from| is_retired_key(from) && installed.contains(from))
+        .filter(|from| is_retired_key(from) && !placement::waits_for_successor(from, installed))
         .map(|from| {
             let to = current_key(&from).to_string();
             (from, to)

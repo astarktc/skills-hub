@@ -12,6 +12,7 @@ use crate::core::project_ops::{
 use crate::core::project_sync::{self, ProjectSyncReport, ToggleOutcome};
 use crate::core::redeploy;
 use crate::core::skill_store::{ProjectSkillAssignmentRecord, SkillStore};
+use crate::core::tool_adapters::installed_set_in;
 
 use super::CommandError;
 use crate::core::artifact_removal::RemovalReport;
@@ -41,7 +42,7 @@ pub struct ProjectViewDto {
 }
 
 /// `pending`: where the project's Deployments still are that a redeploy would
-/// move, by skill and folder (`redeploy::pending_places`).
+/// move, by skill and folder (`redeploy::pending_in_project`).
 fn to_project_view_dto(
     view: ProjectView,
     mut pending: HashMap<(String, String), String>,
@@ -65,10 +66,10 @@ fn to_project_view_dto(
 
 /// The view of `project_id`, read outside any critical section.
 fn view_of(store: &SkillStore, project_id: &str) -> anyhow::Result<ProjectViewDto> {
-    let pending = redeploy::pending_places(store, &HostRoots::resolve()?, project_id)?;
+    let pending = redeploy::pending_in_project(store, &HostRoots::resolve()?, project_id)?;
     Ok(to_project_view_dto(
-        project_ops::project_view(store, project_id)?,
-        pending,
+        project_ops::project_view(store, &pending.harnesses, project_id)?,
+        pending.places,
     ))
 }
 
@@ -250,6 +251,7 @@ pub async fn toggle_project_skill_assignment(
         let outcome = project_sync::toggle_skill_assignment(
             &store,
             &central_dir,
+            &installed_set_in(&HostRoots::resolve()?),
             &projectId,
             &skillId,
             &tool,
@@ -428,6 +430,7 @@ pub async fn bulk_assign_skill(
         let report = project_sync::assign_skill_to_project_tools(
             &store,
             &central_dir,
+            &installed_set_in(&HostRoots::resolve()?),
             &projectId,
             &skillId,
             now_ms(),

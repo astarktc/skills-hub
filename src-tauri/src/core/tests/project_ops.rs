@@ -1145,7 +1145,7 @@ fn project_view_reports_the_projects_row_tools_and_reconciled_assignments() {
     let tmpdir = tempfile::tempdir().expect("tmpdir");
     let (project, _skill, _target) = setup_pi_assignment(tmpdir.path(), &store, "pv-basic");
 
-    let view = project_ops::project_view(&store, &project.id).expect("view");
+    let view = project_ops::project_view(&store, &Default::default(), &project.id).expect("view");
 
     assert_eq!(view.project.id, project.id);
     assert_eq!(view.project.tool_count, 1);
@@ -1183,7 +1183,7 @@ fn view_after_configure_tools_reflects_the_assignment_cascade() {
         None,
     )
     .expect("configure tools");
-    let view = project_ops::project_view(&store, &project.id).expect("view");
+    let view = project_ops::project_view(&store, &Default::default(), &project.id).expect("view");
 
     assert!(
         target.symlink_metadata().is_err(),
@@ -1210,7 +1210,8 @@ fn view_after_configure_tools_reflects_the_assignment_cascade() {
 #[test]
 fn project_view_raises_typed_not_found_for_unknown_project() {
     let (_dir, store) = make_store();
-    let err = project_ops::project_view(&store, "missing").expect_err("must fail");
+    let err =
+        project_ops::project_view(&store, &Default::default(), "missing").expect_err("must fail");
     assert_eq!(
         err.downcast_ref::<SignalError>(),
         Some(&SignalError::NotFound {

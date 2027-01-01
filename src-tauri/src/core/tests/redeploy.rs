@@ -584,6 +584,7 @@ fn edited_answer(asked: &RedeployReport, decision: EditedCopyDecision) -> Redepl
     assert_eq!(asked.edited_copies.len(), 1, "{asked:#?}");
     let copy = &asked.edited_copies[0];
     RedeployAnswer::EditedCopy {
+        project_id: None,
         entry_id: copy.entry_id.clone(),
         path: copy.path.clone(),
         identity: copy.identity.clone(),
@@ -656,6 +657,7 @@ fn an_edited_copy_answer_that_does_not_name_its_question_is_refused() {
     for (wrong, path, identity) in misnamed(&f, &asked) {
         for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
             let report = f.run(&[RedeployAnswer::EditedCopy {
+                project_id: None,
                 entry_id: asked.entry_id.clone(),
                 path: path.clone(),
                 identity: identity.clone(),
@@ -674,6 +676,7 @@ fn an_edited_copy_answer_that_does_not_name_its_question_is_refused() {
     }
     // The question as it was asked still answers.
     f.run(&[RedeployAnswer::EditedCopy {
+        project_id: None,
         entry_id: asked.entry_id,
         path: asked.path,
         identity: asked.identity,
@@ -811,6 +814,7 @@ fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
         let retry = f.run(&[
             occupied(&f, OverrideDecision::Overwrite),
             RedeployAnswer::EditedCopy {
+                project_id: None,
                 entry_id: ahead.entry_id.clone(),
                 path: ahead.path.clone(),
                 identity: ahead.identity.clone(),
@@ -854,6 +858,7 @@ fn an_ahead_answer_that_does_not_name_its_question_is_refused() {
         let retry = f.run(&[
             occupied(&f, OverrideDecision::Overwrite),
             RedeployAnswer::EditedCopy {
+                project_id: None,
                 entry_id: asked.entry_id,
                 path,
                 identity,
@@ -993,6 +998,7 @@ fn an_edited_copy_whose_move_did_not_go_ahead_is_still_reported_undecided() {
         let retry = f.run(&[
             occupied(&f, decision),
             RedeployAnswer::EditedCopy {
+                project_id: None,
                 entry_id: ahead.entry_id.clone(),
                 path: ahead.path,
                 identity: ahead.identity,
@@ -1277,7 +1283,8 @@ fn a_disabled_skill_with_an_artifact_left_is_not_touched() {
         &only_move(&report).status,
         RedeploySkip::DisableUnfinished
     ));
-    assert_eq!(f.preview().global.moves, 1);
+    let global = f.preview().global;
+    assert_eq!((global.moves, global.blocked), (0, 1), "no run's work");
     assert!(present(&old));
     assert!(!present(&f.at(".agents/skills/alpha")));
     assert_eq!(f.row("codex").unwrap().status, SyncStatus::Error);
@@ -1948,6 +1955,7 @@ fn f14_an_answered_delete_keeps_an_old_copy_holding_the_new_deployment() {
     assert_eq!(report.edited_copies.len(), 1, "{report:#?}");
     let asked = &report.edited_copies[0];
     let answer = RedeployAnswer::EditedCopy {
+        project_id: None,
         entry_id: asked.entry_id.clone(),
         path: asked.path.clone(),
         identity: asked.identity.clone(),

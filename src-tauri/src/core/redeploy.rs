@@ -113,7 +113,7 @@ use super::artifact_removal::{
     RecordedArtifact, RowRef, Superseded, SupersededAuthority,
 };
 use super::content_identity::{self, Source};
-use super::environment::HostRoots;
+use super::environment::{expand_home_path_in, HostRoots};
 use super::errors::{CommandError, DestinationRefusal, SignalError};
 use super::global_sync::OverrideDecision;
 use super::mutation_guard;
@@ -122,8 +122,8 @@ use super::ownership::{self, Deployed, Occupancy};
 use super::placement::{
     self, capability_entry, duplicate_readers_of_global_dirs, duplicate_readers_of_project_dirs,
     managed_global_dirs, managed_project_dirs, readers_of_global_dir, readers_of_project_dir,
-    row_reachable, DeployMode, InstalledSet, Placement, PlacementScope, PlacementSettings,
-    ScopeKind,
+    row_reachable, waits_for_successor, DeployMode, InstalledSet, Placement, PlacementScope,
+    PlacementSettings, ScopeKind,
 };
 use super::project_ops;
 use super::project_sync::{ProjectSkipReason, ProjectSkipped};
@@ -138,7 +138,7 @@ use super::skill_store::{
 };
 use super::sync_engine::{self, Occupant, Replace, TargetExistsError};
 use super::sync_status::{SyncMode, SyncStatus};
-use super::tool_adapters::{installed_set_in, is_retired_key, project_entry_key, ToolAdapter};
+use super::tool_adapters::{installed_set_in, project_entry_key, ToolAdapter};
 
 // ---------------------------------------------------------------------------
 // Wire types
@@ -163,9 +163,12 @@ pub struct RedeployPreview {
     /// Journal entries still owed: an old artifact a crash left, or an edited
     /// copy awaiting the operator's answer (a missing project's aside).
     pub journal: u32,
-    /// The harnesses (registry keys) whose Deployments move, in first-seen
-    /// order — what the launch offer names.
+    /// The harnesses (stored keys) whose Deployments move, in first-seen
+    /// order: what the launch offer says moves.
     pub harnesses: Vec<String>,
+    /// The harnesses only records of which change: what it says is updated. One
+    /// with a Deployment to move is in `harnesses` too.
+    pub record_harnesses: Vec<String>,
 }
 
 /// A scope's planned work, by whether anything on disk moves.
@@ -177,6 +180,10 @@ pub struct RedeployCounts {
     /// where they already are, a switched-off or never-deployed one pointed at
     /// its folder.
     pub records: u32,
+    /// What no run would do anything about yet: the skill is switched off and
+    /// its Disable did not finish (`RedeploySkip::DisableUnfinished`). Known, and
+    /// never offered as work.
+    pub blocked: u32,
 }
 
 /// Why a move is planned: its rows' place is wrong (`correction`), or only
@@ -265,8 +272,7 @@ impl RedeployReport {
 /// question's identity — the journal entry, or the move's rows).
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct RefusedAnswer {
-    /// The project it was about; `None`: a global Deployment, or an answer
-    /// whose question is not known any more.
+    /// The project the answer named; `None`: a global Deployment.
     pub project_id: Option<String>,
     /// The path the answer's ask showed.
     pub path: String,
@@ -509,8 +515,11 @@ pub enum RedeployAnswer {
     /// the question that asked (`EditedCopy.entry_id`): its journal entry,
     /// or — asked ahead of its move — the moved row whose old artifact it
     /// is. `identity` is the token that question carried: the answer is about
-    /// what was shown then, never about what its path holds since.
+    /// what was shown then, never about what its path holds since. `project_id`
+    /// is the question's scope (`EditedCopy.project_id`), checked with the rest
+    /// and carried on a refusal: by then the question may be gone.
     EditedCopy {
+        project_id: Option<String>,
         entry_id: String,
         path: String,
         identity: Option<String>,
@@ -537,17 +546,10 @@ pub fn preview(
 ) -> Result<RedeployPreview> {
     let installed = installed_set_in(roots);
     let mut preview = RedeployPreview::default();
-    for entry in store.list_redeploy_journal()? {
-        if !matches!(
-            Scope::of_entry(store, &entry)?,
-            EntryScope::ProjectMissing(_)
-        ) {
-            preview.journal += 1;
-        }
-    }
-    let name = |key: &str, preview: &mut RedeployPreview| {
-        if !preview.harnesses.iter().any(|named| named == key) {
-            preview.harnesses.push(key.to_string());
+    preview.journal = workable_journal(store, &installed)?.entries.len() as u32;
+    let name = |key: &str, harnesses: &mut Vec<String>| {
+        if !harnesses.iter().any(|named| named == key) {
+            harnesses.push(key.to_string());
         }
     };
     let plan = plan(store, roots, &installed, settings)?;
@@ -556,20 +558,25 @@ pub fn preview(
             Scope::Global => &mut preview.global,
             Scope::Project(_) => &mut preview.projects,
         };
-        if planned.moves_on_disk() {
+        let harnesses = if planned.blocked {
+            counts.blocked += 1;
+            continue;
+        } else if planned.moves_on_disk() {
             counts.moves += 1;
+            &mut preview.harnesses
         } else {
             counts.records += 1;
-        }
+            &mut preview.record_harnesses
+        };
         for row in &planned.rows {
-            name(&row.tool, &mut preview);
+            name(&row.tool, harnesses);
         }
     }
     let selection = settings::retired_selection_keys(store, &installed)?;
     let project_entries = plan.stale_tools.iter().map(|stale| stale.from.clone());
     for from in project_entries.chain(selection.into_iter().map(|(from, _)| from)) {
         preview.harness_entries += 1;
-        name(&from, &mut preview);
+        name(&from, &mut preview.record_harnesses);
     }
     Ok(preview)
 }
@@ -621,7 +628,13 @@ pub(crate) fn redeploy_unlocked(
         now,
     };
     let mut report = RedeployReport::default();
-    let journal = workable_journal(store, &mut report)?;
+    let Workable {
+        entries: journal,
+        missing_projects,
+    } = workable_journal(store, &installed)?;
+    for project_id in &missing_projects {
+        report.skip_folder_missing(project_id);
+    }
     // The layout is read once per scope for the whole operation.
     let plan = plan(store, roots, &installed, settings)?;
     for project_id in &plan.missing_projects {
@@ -668,18 +681,28 @@ pub(crate) fn redeploy_unlocked(
     Ok(report)
 }
 
-/// The journal entries a run can settle now: every global one, and those of
-/// each project whose folder is there. A missing project's are left exactly as
-/// they are and the project is reported once.
-fn workable_journal(
-    store: &SkillStore,
-    report: &mut RedeployReport,
-) -> Result<Vec<RedeployJournalRecord>> {
-    let mut workable = Vec::new();
+/// The journal entries a run can settle now ([`workable_journal`]).
+struct Workable {
+    entries: Vec<RedeployJournalRecord>,
+    /// The projects entries wait for, their folder missing.
+    missing_projects: Vec<String>,
+}
+
+/// The one door to the journal: what the preview counts, a run finishes first
+/// and the launch check finishes. Left out, exactly as they are: the entries of a
+/// project whose folder is missing, and those owing the removal of what a
+/// **retired** key recorded while the harness it became is gone
+/// ([`waits_for_successor`]) — the old install reads that folder.
+fn workable_journal(store: &SkillStore, installed: &InstalledSet) -> Result<Workable> {
+    let mut workable = Workable {
+        entries: Vec::new(),
+        missing_projects: Vec::new(),
+    };
     for entry in store.list_redeploy_journal()? {
-        match Scope::of_entry(store, &entry)? {
-            EntryScope::ProjectMissing(project_id) => report.skip_folder_missing(&project_id),
-            _ => workable.push(entry),
+        if let EntryScope::ProjectMissing(project_id) = Scope::of_entry(store, &entry)? {
+            workable.missing_projects.push(project_id);
+        } else if !waits_for_successor(&entry.tool, installed) {
+            workable.entries.push(entry);
         }
     }
     Ok(workable)
@@ -770,7 +793,11 @@ pub(crate) fn finish_journal_unlocked(
         now,
     };
     let mut report = RedeployReport::default();
-    for entry in workable_journal(store, &mut report)? {
+    let workable = workable_journal(store, &installed)?;
+    for project_id in &workable.missing_projects {
+        report.skip_folder_missing(project_id);
+    }
+    for entry in workable.entries {
         let settled = settle_entry(&ctx, &entry, None)?;
         let status = record_settled(&ctx, &entry, settled, &mut report)?;
         report.journal.push(JournalOutcome {
@@ -1052,6 +1079,9 @@ struct Planned {
     refused: Option<CommandError>,
     rows: Vec<Row>,
     cause: RedeployCause,
+    /// The skill is off everywhere and a row still holds its artifact: a Disable
+    /// that did not finish (ADR-0002). A run leaves it as recorded.
+    blocked: bool,
 }
 
 /// Every move placement asks for under `settings`, global ones first, then
@@ -1089,6 +1119,7 @@ fn plan(
         plan.moves.extend(plan_rows(
             &Scope::Global,
             skill,
+            store.skill_disabled_at(&skill.id)?.is_some(),
             |_| skill.name.clone(),
             rows,
             &layout,
@@ -1137,39 +1168,73 @@ fn plan_project(
                 .unwrap_or_else(|| skill.name.clone())
         };
         let rows = of_skill().cloned().filter_map(Row::of_assignment).collect();
-        moves.extend(plan_rows(&scope, skill, name_of, rows, &layout));
+        moves.extend(plan_rows(
+            &scope,
+            skill,
+            store.skill_disabled_at(&skill.id)?.is_some(),
+            name_of,
+            rows,
+            &layout,
+        ));
     }
     Ok(moves)
 }
 
-/// Whether what is stored under `key` stays as it is because `key` is a retired
-/// harness's and the harness it became is not on this machine: the old install,
-/// if there is one, reads its old folder and knows nothing of the new one.
-fn waits_for_successor(key: &str, installed: &InstalledSet) -> bool {
-    is_retired_key(key) && !installed.contains(key)
+/// What one project waits for a redeploy to settle ([`pending_in_project`]).
+#[derive(Debug, Default)]
+pub struct PendingInProject {
+    /// Where its Deployments still are that a redeploy would move, by
+    /// `(skill id, folder key)`. A row that deployed nothing has nothing to move.
+    pub places: HashMap<(String, String), String>,
+    /// Its harness entries stored under a key its catalog lists no more.
+    pub harnesses: HashMap<String, HarnessRekey>,
 }
 
-/// Where a project's Deployments still are that a redeploy would move, by
-/// `(skill id, folder key)`: what the project view marks pending. Read-only,
-/// and the plan's own answer, so a surface never calls pending what no run
-/// would move. A row that deployed nothing has nothing to move.
-pub fn pending_places(
+/// A harness entry stored under a key the project catalog lists no more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct HarnessRekey {
+    /// The catalog entry it becomes.
+    pub to: String,
+    pub waits: RekeyWait,
+}
+
+/// What an entry's new key waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RekeyWait {
+    /// A Deployment of it that a redeploy moves.
+    Move,
+    /// Nothing but the run that updates the record.
+    Record,
+    /// The harness it became, which is not detected: no run touches it
+    /// ([`waits_for_successor`]).
+    Successor,
+    /// A Disable that did not finish, which holds the Deployment where it is.
+    Disable,
+}
+
+/// What `project_id` waits for a redeploy to settle: what the project view marks.
+/// Read-only, and the plan's own answer, so a surface never calls pending what
+/// no run would do.
+pub fn pending_in_project(
     store: &SkillStore,
     roots: &HostRoots,
     project_id: &str,
-) -> Result<HashMap<(String, String), String>> {
+) -> Result<PendingInProject> {
     let Some(project) = store.get_project_by_id(project_id)? else {
-        return Ok(HashMap::new());
+        return Ok(PendingInProject::default());
     };
+    let installed = installed_set_in(roots);
     let moves = plan_project(
         store,
         &project,
         &store.list_skills()?,
-        &installed_set_in(roots),
+        &installed,
         &PlacementSettings::default(),
     )?;
-    Ok(moves
+    let places = moves
         .iter()
+        .filter(|planned| !planned.blocked)
         .filter_map(|planned| {
             let unmoved = planned.live().find(|row| !planned.holds(row))?;
             Some((
@@ -1177,16 +1242,49 @@ pub fn pending_places(
                 unmoved.target_path.clone(),
             ))
         })
-        .collect())
+        .collect();
+    let waits = |key: &str| {
+        let of_key = |blocked: bool| {
+            moves.iter().any(|planned| {
+                planned.blocked == blocked
+                    && planned
+                        .live()
+                        .any(|row| row.tool == key && (blocked || !planned.holds(row)))
+            })
+        };
+        if waits_for_successor(key, &installed) {
+            RekeyWait::Successor
+        } else if of_key(true) {
+            RekeyWait::Disable
+        } else if of_key(false) {
+            RekeyWait::Move
+        } else {
+            RekeyWait::Record
+        }
+    };
+    let harnesses = store
+        .list_project_tools(&project.id)?
+        .into_iter()
+        .filter_map(|entry| {
+            let to = project_entry_key(&entry.tool).to_string();
+            (to != entry.tool).then(|| {
+                let waits = waits(&entry.tool);
+                (entry.tool, HarnessRekey { to, waits })
+            })
+        })
+        .collect();
+    Ok(PendingInProject { places, harnesses })
 }
 
 /// The moves of one skill's `rows` in one scope: grouped by the folder that
 /// serves each row's harness (an unknown key has no placement and is left as it
 /// is), keeping a group only when some row differs from its place there. The folder's own row survives,
-/// else the first; `name_of` answers the name that row's place is under.
+/// else the first; `name_of` answers the name that row's place is under, and
+/// `skill_disabled` whether the skill is off everywhere.
 fn plan_rows(
     scope: &Scope,
     skill: &SkillRecord,
+    skill_disabled: bool,
     name_of: impl Fn(&str) -> String,
     rows: Vec<Row>,
     layout: &Placement,
@@ -1232,6 +1330,7 @@ fn plan_rows(
             mode: folder.mode,
             dest,
             refused,
+            blocked: skill_disabled && rows.iter().any(Row::owns_artifact),
             rows,
             cause,
         });
@@ -1355,13 +1454,12 @@ fn execute(
         return Ok(moved);
     }
 
-    let skill_disabled = store.skill_disabled_at(&skill.id)?.is_some();
     let live: Vec<&Row> = planned.live().collect();
     // A skill off everywhere whose Disable left an artifact (its rows kept
     // `error`, ADR-0002): nothing is written for it and nothing re-recorded,
     // or the artifact would lose its row. Finishing the Disable or Enable
     // settles it; the move stays pending.
-    if skill_disabled && planned.rows.iter().any(Row::owns_artifact) {
+    if planned.blocked {
         moved.status = RedeployStatus::Skipped {
             reason: RedeploySkip::DisableUnfinished,
         };
@@ -1376,7 +1474,7 @@ fn execute(
         .collect();
     let dest = planned.dest.to_string_lossy().into_owned();
 
-    if live.is_empty() || skill_disabled {
+    if live.is_empty() {
         // Nothing deployed: re-record at the new place, nothing written.
         let all_disabled = planned
             .rows
@@ -1524,11 +1622,9 @@ fn execute(
     // it. Refused before anything is touched; the move stays pending.
     if let Some(blocking) = overlapping_deployment(ctx, &planned.dest)? {
         moved.status = RedeployStatus::Failed {
-            error: CommandError::from(SignalError::DestinationRefused {
-                path: dest.clone(),
-                resolved: blocking.to_string_lossy().into_owned(),
-                reason: DestinationRefusal::OverlapsDeployment,
-            }),
+            error: CommandError::from(
+                blocking.refusal(&planned.dest, DestinationRefusal::OverlapsDeployment),
+            ),
         };
         return Ok(moved);
     }
@@ -1612,7 +1708,7 @@ fn execute(
                 // An answer given ahead is about the folder its ask showed:
                 // that one is journaled, so another folder there since is
                 // settled as `Replaced`, never removed under the answer.
-                let id = ahead_answer(answers, &row.id, &row.target_path)
+                let id = ahead_answer(answers, planned, &row.id, &row.target_path)
                     .map_or(id, |(shown, _)| shown.entry);
                 entry_rows.push((entry_id.clone(), row.id.clone()));
                 journal.push(RedeployJournalRecord {
@@ -1666,7 +1762,8 @@ fn execute(
             .iter()
             .find(|(entry_id, _)| *entry_id == entry.id)
             .map(|(_, row_id)| row_id.as_str());
-        let answer = row_id.and_then(|row_id| ahead_answer(answers, row_id, &entry.old_path));
+        let answer =
+            row_id.and_then(|row_id| ahead_answer(answers, planned, row_id, &entry.old_path));
         let settled = settle_answered(ctx, entry, answer, report)?;
         let stays = match &settled {
             Settled::Awaiting => Some(true),
@@ -1738,8 +1835,8 @@ enum Judged {
 /// the ask.
 ///
 /// Two things are never taken, whatever they hold and whatever was answered: a
-/// folder a skill was added from ([`local_source_at`]), neither adopted nor
-/// replaced, and a live Deployment another row records ([`recorded_by_other`]),
+/// folder a skill was added from ([`local_source_at`]), neither written into,
+/// adopted nor replaced, and a live Deployment another row records ([`recorded_by_other`]),
 /// not replaced (adopting writes nothing there). Refused before the ask, so no
 /// answer is raised that could not be carried out.
 fn deploy(
@@ -1767,6 +1864,15 @@ fn deploy(
             .flatten()
     };
     let Some(occupant) = JournaledEntry::of(&planned.dest)? else {
+        // Nothing is there, and nothing of ours is recorded there either: a
+        // first write into a source is refused before any folder is made.
+        if let Some(source) = local_source_at(ctx, &planned.dest, false)? {
+            anyhow::bail!(refuse_place(
+                &planned.dest,
+                &source,
+                DestinationRefusal::LocalSource
+            ));
+        }
         let outcome = planned.scope.sync(
             capability,
             Path::new(&skill.central_path),
@@ -1797,8 +1903,7 @@ fn deploy(
     // A link of ours leads to the Library: it is never the operator's folder.
     let foreign = matches!(judged, Judged::Foreign);
     if foreign || !occupant.link {
-        if let Some(source) =
-            local_source_at(store, &planned.dest, !foreign && !at_dest.is_empty())?
+        if let Some(source) = local_source_at(ctx, &planned.dest, !foreign && !at_dest.is_empty())?
         {
             anyhow::bail!(refuse_place(
                 &planned.dest,
@@ -1809,11 +1914,7 @@ fn deploy(
     }
     if !matches!(judged, Judged::Acceptable { .. }) {
         if let Some(other) = recorded_by_other(ctx, planned, occupant)? {
-            anyhow::bail!(refuse_place(
-                &planned.dest,
-                &other,
-                DestinationRefusal::UsedByDeployment
-            ));
+            anyhow::bail!(other.refusal(&planned.dest, DestinationRefusal::UsedByDeployment));
         }
     }
     let (shown, evidence_hash) = match judged {
@@ -1933,7 +2034,7 @@ fn judge_occupant(
 /// `dest`. An artifact physically at `dest` is the destination itself, never
 /// a nesting. One that cannot be read counts as nesting (refused, never
 /// guessed).
-fn overlapping_deployment(ctx: &Ctx<'_>, dest: &Path) -> Result<Option<PathBuf>> {
+fn overlapping_deployment(ctx: &Ctx<'_>, dest: &Path) -> Result<Option<Blocking>> {
     let Some(parent) = dest.parent() else {
         return Ok(None);
     };
@@ -1947,7 +2048,7 @@ fn overlapping_deployment(ctx: &Ctx<'_>, dest: &Path) -> Result<Option<PathBuf>>
         Ok((Place::of(parent)?, EntryId::of(dest)?, dest_dir))
     })();
     let Ok((into, dest_id, dest_dir)) = placed else {
-        return Ok(Some(dest.to_path_buf()));
+        return Ok(Some(Blocking::Unread(dest.to_path_buf())));
     };
     for path in recorded_target_paths(ctx.store, ctx.roots)? {
         if path == dest {
@@ -1956,7 +2057,7 @@ fn overlapping_deployment(ctx: &Ctx<'_>, dest: &Path) -> Result<Option<PathBuf>>
         let id = match EntryId::of(&path) {
             Ok(Some(id)) => id,
             Ok(None) => continue,
-            Err(_) => return Ok(Some(path)),
+            Err(_) => return Ok(Some(Blocking::Unread(path))),
         };
         if Some(id) == dest_id {
             continue;
@@ -1970,8 +2071,10 @@ fn overlapping_deployment(ctx: &Ctx<'_>, dest: &Path) -> Result<Option<PathBuf>>
                 _ => false,
             })
         })();
-        if nests.unwrap_or(true) {
-            return Ok(Some(path));
+        match nests {
+            Ok(false) => {}
+            Ok(true) => return Ok(Some(Blocking::Known(path))),
+            Err(_) => return Ok(Some(Blocking::Unread(path))),
         }
     }
     Ok(None)
@@ -2188,6 +2291,24 @@ fn staged_replace(
     })
 }
 
+/// What keeps the new place from being written: a recorded Deployment known to
+/// be in the way, or something that could not be read to tell.
+enum Blocking {
+    Known(PathBuf),
+    Unread(PathBuf),
+}
+
+impl Blocking {
+    /// The refusal to take `dest`: for `known` when it is, else saying that it
+    /// could not be checked.
+    fn refusal(&self, dest: &Path, known: DestinationRefusal) -> SignalError {
+        match self {
+            Blocking::Known(path) => refuse_place(dest, path, known),
+            Blocking::Unread(path) => refuse_place(dest, path, DestinationRefusal::UseUnknown),
+        }
+    }
+}
+
 /// The refusal to take the place `dest`, naming what is in the way.
 fn refuse_place(dest: &Path, resolved: &Path, reason: DestinationRefusal) -> SignalError {
     SignalError::DestinationRefused {
@@ -2202,9 +2323,9 @@ fn refuse_place(dest: &Path, resolved: &Path, reason: DestinationRefusal) -> Sig
 /// ours a row records inside a repository the operator added a skill from is no
 /// source). Taking such a folder over would make the operator's own files the
 /// app's to delete.
-fn local_source_at(store: &SkillStore, dest: &Path, recorded: bool) -> Result<Option<PathBuf>> {
+fn local_source_at(ctx: &Ctx<'_>, dest: &Path, recorded: bool) -> Result<Option<PathBuf>> {
     let at = Place::of(dest)?;
-    for source in local_sources(store)? {
+    for source in local_sources(ctx)? {
         let place = Place::of(&source)?;
         if place.within(&at) || (!recorded && at.within(&place)) {
             return Ok(Some(source));
@@ -2213,13 +2334,16 @@ fn local_source_at(store: &SkillStore, dest: &Path, recorded: bool) -> Result<Op
     Ok(None)
 }
 
-/// Every folder a `local` skill was added from.
-fn local_sources(store: &SkillStore) -> Result<Vec<PathBuf>> {
-    Ok(store
+/// Every folder a `local` skill was added from, a recorded `~` expanded. One
+/// recorded relative to nothing known names no folder.
+fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<PathBuf>> {
+    Ok(ctx
+        .store
         .list_skills()?
         .into_iter()
         .filter(|skill| skill.source_type == "local")
-        .filter_map(|skill| skill.source_ref.map(PathBuf::from))
+        .filter_map(|skill| skill.source_ref)
+        .filter_map(|source| expand_home_path_in(&ctx.roots.home, &source).ok())
         .filter(|source| source.is_absolute())
         .collect())
 }
@@ -2228,17 +2352,28 @@ fn local_sources(store: &SkillStore) -> Result<Vec<PathBuf>> {
 /// any skill) that the occupant of the new place is, or is reached through:
 /// replacing the occupant would take it. Asked before the occupant is touched:
 /// once it is set aside under another name, no row finds it any more. One that
-/// cannot be read counts.
+/// cannot be read counts, as unread, when none is known to be it.
 fn recorded_by_other(
     ctx: &Ctx<'_>,
     planned: &Planned,
     occupant: JournaledEntry,
-) -> Result<Option<PathBuf>> {
-    Ok(recorded_artifacts(ctx.store, ctx.roots)?
-        .into_iter()
-        .filter(|artifact| rows_besides(&artifact.rows, &planned.rows).next().is_some())
-        .map(|artifact| artifact.path)
-        .find(|path| *path == planned.dest || resolves_through(path, occupant.id).unwrap_or(true)))
+) -> Result<Option<Blocking>> {
+    let mut unread = None;
+    for artifact in recorded_artifacts(ctx.store, ctx.roots)? {
+        if rows_besides(&artifact.rows, &planned.rows).next().is_none() {
+            continue;
+        }
+        let path = artifact.path;
+        if path == planned.dest {
+            return Ok(Some(Blocking::Known(path)));
+        }
+        match resolves_through(&path, occupant.id) {
+            Ok(true) => return Ok(Some(Blocking::Known(path))),
+            Ok(false) => {}
+            Err(_) => unread = unread.or(Some(Blocking::Unread(path))),
+        }
+    }
+    Ok(unread)
 }
 
 /// The refusal to replace the occupant at `dest` (`cannotReplaceSafely`):
@@ -2699,7 +2834,7 @@ fn remove_old(
         at: Some(old.to_path_buf()),
     };
     // A folder the operator added a skill from is theirs, whatever a row says.
-    if real_dir(old) && local_source_at(store, old, true)?.is_some() {
+    if real_dir(old) && local_source_at(ctx, old, true)?.is_some() {
         return Ok(left_at(RedeployLeftReason::NotOurs, old));
     }
     if entry.state == STATE_OVERWRITTEN {
@@ -2949,7 +3084,7 @@ fn record_settled(
 }
 
 /// The answer to the edited-copy question `entry` raised, with what it
-/// showed: one naming this journal entry, the path it showed and the token
+/// showed: one naming this journal entry, its scope, the path it showed and the token
 /// issued for it, while the entry still awaits it. Any other answer naming
 /// the entry is refused (report data), never applied.
 fn edited_answer(
@@ -2957,45 +3092,54 @@ fn edited_answer(
     entry: &RedeployJournalRecord,
     report: &mut RedeployReport,
 ) -> Option<(ShownCopy, EditedCopyDecision)> {
-    let (path, identity, decision) = answers.iter().find_map(|answer| match answer {
-        RedeployAnswer::EditedCopy {
-            entry_id,
-            path,
-            identity,
-            decision,
-        } if *entry_id == entry.id => Some((path, identity.as_deref(), *decision)),
-        _ => None,
-    })?;
-    if entry.state == STATE_EDITED && *path == entry.old_path {
+    let (project_id, path, identity, decision) =
+        answers.iter().find_map(|answer| match answer {
+            RedeployAnswer::EditedCopy {
+                project_id,
+                entry_id,
+                path,
+                identity,
+                decision,
+            } if *entry_id == entry.id => Some((project_id, path, identity.as_deref(), *decision)),
+            _ => None,
+        })?;
+    if entry.state == STATE_EDITED && *project_id == entry.project_id && *path == entry.old_path {
         if let Some(shown) = shown_copies::shown(identity, &entry.id, path) {
             return Some((shown, decision));
         }
     }
     report
         .refused_answers
-        .push(refused(entry.project_id.clone(), path, &entry.id));
+        .push(refused(project_id.clone(), path, &entry.id));
     None
 }
 
 /// The answer to an edited-copy question asked **ahead** of its move (Sol
-/// 104), with what it showed: one naming the moved row (`row_id`), the old
+/// 104), with what it showed: one naming the moved row (`row`) in its scope, the old
 /// artifact's path and the token issued for that question. The folder shown
 /// is what the journal then records as the old artifact.
 fn ahead_answer(
     answers: &[RedeployAnswer],
+    planned: &Planned,
     row_id: &str,
     old_path: &str,
 ) -> Option<(ShownCopy, EditedCopyDecision)> {
     answers.iter().find_map(|answer| match answer {
         RedeployAnswer::EditedCopy {
+            project_id,
             entry_id,
             path,
             identity,
             decision,
-        } if entry_id == row_id && path == old_path => Some((
-            shown_copies::shown(identity.as_deref(), row_id, path)?,
-            *decision,
-        )),
+        } if *project_id == planned.scope.project_id()
+            && entry_id == row_id
+            && path == old_path =>
+        {
+            Some((
+                shown_copies::shown(identity.as_deref(), row_id, path)?,
+                *decision,
+            ))
+        }
         _ => None,
     })
 }
@@ -3050,7 +3194,7 @@ fn edited_ahead(ctx: &Ctx<'_>, planned: &Planned, row: &Row) -> Result<bool> {
     if old == planned.dest || same_entry(old, &planned.dest) || !real_dir(old) {
         return Ok(false);
     }
-    if local_source_at(ctx.store, old, true)?.is_some() {
+    if local_source_at(ctx, old, true)?.is_some() {
         return Ok(false);
     }
     let Ok(Some(entry)) = JournaledEntry::of(old) else {
@@ -3117,6 +3261,7 @@ fn refuse_unasked_answers(
     for answer in answers {
         match answer {
             RedeployAnswer::EditedCopy {
+                project_id,
                 entry_id,
                 path,
                 identity,
@@ -3128,13 +3273,16 @@ fn refuse_unasked_answers(
                 let journaled = journal.iter().any(|entry| entry.id == *entry_id);
                 let ahead = shown_copies::shown(identity.as_deref(), entry_id, path).is_some()
                     && planned.iter().any(|move_| {
-                        move_
-                            .rows
-                            .iter()
-                            .any(|row| row.id == *entry_id && row.target_path == *path)
+                        move_.scope.project_id() == *project_id
+                            && move_
+                                .rows
+                                .iter()
+                                .any(|row| row.id == *entry_id && row.target_path == *path)
                     });
                 if !journaled && !ahead {
-                    report.refused_answers.push(refused(None, path, entry_id));
+                    report
+                        .refused_answers
+                        .push(refused(project_id.clone(), path, entry_id));
                 }
             }
             RedeployAnswer::Occupied {
