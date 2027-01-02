@@ -11,8 +11,9 @@ grill Q14–Q17, Q20, Q24, Q26, Q30, Q31; user stories 20–32, 38–41. Absorbs
 **What to build:** with the preference on (the default), choose one intended folder per harness. One Deployment
 per intended folder is the end state, not a restriction during migration (spec § While a move is pending). The
 Harnesses pane shows one **folder card** per folder written: one switch per card, harness names first, and every
-installed harness that sees the folder listed. Changing the preference, the both-folders choice or a card switch
-previews "would move N" and runs as one redeploy action with a report.
+installed harness that sees the folder listed. **Save and Apply are separate** (operator 2027-01-02, spec § Save
+and Apply; supersedes mandatory redeploy in earlier comments). Save for future deployments, optionally Apply to
+existing ones.
 
 ## Acceptance criteria
 
@@ -34,13 +35,14 @@ previews "would move N" and runs as one redeploy action with a report.
   - Table tests cover every branch, plus a snapshot of the operator's machine (Claude Code, Codex, Pi → two cards).
 - [ ] **Settings.**
   - `prefer_shared_folders` (default on) and the both-folders choice are typed `AppSettings` fields.
-  - Each is written only through its own command, which previews and then runs the redeploy's unlocked seam inside
-    one guarded section, never through `update_setting`.
+  - Save each through its own typed command, never `update_setting`. Saving the preference, dropdown or a card
+    selection leaves existing deployments and their files untouched. No project access required.
   - Existing installs start with the preference on. The launch check (10) offers the move (Q17). Declining never
     turns the preference off.
 - [ ] **Turning the preference off (Q30).** The confirmation lists every installed harness currently served by an on
-      folder, all ticked. Unticking keeps that harness's own-folder card off. The answer becomes the card selection in
-      the same action.
+      folder, all ticked. Unticking keeps that harness's own-folder card off. Save the resulting selection without
+      redistributing skills. On Apply, preview the current shared skills going to each confirmed destination, not an
+      inferred historical split. Cover one-to-many, a still-needed shared folder and a failed destination.
 - [ ] **Folder catalog on the wire.** Per card:
   - folder key, display path, on/off;
   - served harnesses, other installed readers and reader-only harnesses, **detected only**;
@@ -59,11 +61,14 @@ previews "would move N" and runs as one redeploy action with a report.
   - every consequence is in one "Seen twice (N)" section;
   - amber only for `LoadsNone` (fx);
   - the shadowed-own-copy flag and `FlagsConflict` are notes.
-- [ ] **Confirmations** state "would move N" from the preview.
+- [ ] **Apply to existing deployments now** is optional at Save and available later. Confirm the scoped preview
+      (counts, destinations and readers), then run Redeploy bound to that work. Test both directions. Cancel, stale
+      preview and partial failure keep the preference saved; report actual results. Never fold unrelated work into
+      confirmation. Saving or deselecting a card is not consent to deploy new skills or remove existing ones.
 - [ ] **Primitives.** New variants are documented in DESIGN.md (ADR-0006), with their `ui/*.test.tsx` contract kept.
       `npm run styles:check` is green.
-- [ ] **Frontend tests:** the folder-card presentation fold; the "Seen twice" fold; settings-world confirm → preview →
-      run; Q30's all-ticked default; i18n coverage.
+- [ ] **Frontend tests:** the folder-card presentation fold; the "Seen twice" fold; settings-world save → optional
+      preview → confirm → apply; Q30's all-ticked default; i18n coverage.
 - [ ] **Fixture.** The `registry` scenario shows cards, and a new scenario carries the prototype's data set (the
       operator's machine plus Cursor, Gemini CLI, Cortex Code, fx, Deep Agents Code, Antigravity, Zed and Warp).
 - [ ] **CONTEXT.md** gains **Shared-folder preference**, **both-folders choice**, **Served harness** / **reader**.

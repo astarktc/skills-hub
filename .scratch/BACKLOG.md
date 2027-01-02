@@ -21,6 +21,9 @@ the code that day (`archive/round19/closure/extract-{A..G}.md`).
    **Release split (operator 2026-11-06): 1.3.5** = tickets 09, 18, 19 and 10 (minus the `.agents` moves) → ticket 20;
    **released 2026-11-07** (`28252e75`, tag `v1.3.5`). **1.4.0** = 11–16, 21 and 22 → ticket 17; next. 11, 16 and 21
    are merged; 12 is in progress (pending moves: `round20/spec.md` § While a move is pending). Then 13–15 and 22.
+   **Stream A (operator 2027-01-02):** before the settings and folder controls, read `CONTEXT.md` § Deployment
+   decisions and `round20/spec.md` § Save and Apply. Ticket 13 absorbs #125; agree #126's transition before
+   building those controls. Ticket 22 absorbs #113. These are product decisions, not completed implementations.
    For file ownership see
    `reviews/round20-pre-11-15-read-only-studies.md` § File ownership.
 3. **After 1.4.0:** #85/#86, #93.
@@ -106,19 +109,13 @@ code before scheduling.)
   behaviour, and consider dropping the guards. All from reading, nothing run; the one scoped proof is in
   `reviews/round20-pre-11-15-read-only-studies.md` § S4. Not a deletion list: the same study found that a stricter
   keep threshold would drop three behaviours' only proof.
-- **#125 A newly detected harness has no "deploy like the others" path.** Operator, 2026-12-09, work Mac: turning on
-  Antigravity and deploying to it deployed the whole library globally (114 skills: the 46 already global on Pi, Claude
-  Code, Codex and `.agents`, plus 17 skills assigned only to projects and 51 assigned nowhere). Wanted: a new Tool takes
-  the deployment pattern of an existing one (pick a reference Tool, or "match the global set"), and a project-only or
-  unassigned skill is never offered as a global deploy by default. State then: `skill_targets` antigravity 63 synced;
-  QM-485 has the operator side. Re-verify against the Sync-to-Tools pick and onboarding of a newly detected Tool.
-- **#126 Bulk Disable is skill-grain only, and Enable resurrects every disabled pair.** `BulkRail.tsx:73` runs
-  `disable` over the selection with `disableCounts(selected, null)` (null = whole skill): it removes every global target
-  and every project assignment and sets `skills.disabled_at`, so "take these off Antigravity" from My Skills took them
-  off everywhere (operator, 2026-12-09: 49 skills disabled that day on the work Mac). The only pair-grain path is per
-  skill. Enable then re-syncs every `disabled` row of the skill (`skill_disable.rs` `take_disabled`, module doc :60),
-  so there is no UI route back to "enabled, not on Tool X" short of Enable plus a pair Disable per skill. Wanted: a
-  bulk pair-grain off ("Disable on <Tool>…") and an Enable that can leave chosen pairs off.
+- **#126 Separate Pause from deployment selection** (`CONTEXT.md` § Deployment decisions, operator 2027-01-02).
+  Before ticket 13, agree the workflow and legacy transition. Today `BulkRail.tsx` disables everywhere (49 skills
+  on the work Mac, operator 2026-12-09); `skill_disable::enable_skill` takes every disabled row, including an
+  earlier individual exclusion. Support bulk Undeploy from a folder and a later explicit Deploy, not a permanent
+  prohibition. Prove that single and bulk edits during Pause change only remembered destinations, survive restart,
+  and Resume honours the latest list. Include project edits, pre-existing exclusions and unfinished removals.
+  Do not silently reinterpret old disabled rows or count remembered choices as successful writes.
 - **#127 Detect Antigravity when it runs only as T3 Code's managed runtime** (QM-486). The adapter's `detect_dirs` are
   `~/.gemini/antigravity` and `~/.gemini/antigravity-cli` (`tool_adapters/mod.rs:504`); T3 runs `agy` with a private
   home under `~/.t3/userdata/providers/antigravity/<id>/`, so both Macs carry an empty hand-made `~/.gemini/antigravity-cli`
@@ -146,10 +143,6 @@ code before scheduling.)
 - **#112 The matrix's whole-cell hit area makes un-assign misclicks likelier.** Since 1.3.0 (ticket 17) the whole cell
   (36 px × ≥144 px) toggles, and it is the same area hovered to read the state word; in 1.2.x only the 18 px checkbox
   did. 1.3.3's 5 s Undo (#75) mitigates; shrinking or splitting the hit area is a design call. Source: 1.3.3 L5 report.
-- **#113 Import deletes a divergent original before deploying over it.** The deploy cannot go first (the copy occupies
-  the target path); a safe order is move-aside → deploy → delete on success / restore on failure
-  (`onboarding_import.rs` original removal). 1.3.3 only made the copy say a failed deploy leaves the harness without the
-  skill (#98). Source: 1.3.3 L5 report.
 - **#114 My Skills' sort mode is not remembered.** `useListLens` keeps sort in `useState` (`src/hooks/useListLens.ts`
   ~:126), so "Problems first" (1.3.3) and the others reset on relaunch; persist it through `preferences.ts` (a new key;
   keep `name` / `updated` / `added` / `issues` values). Source: 1.3.3 L4 review.
@@ -205,7 +198,9 @@ code before scheduling.)
   before releasing its own lease (`git_acquisition.rs` ~:501–502). Check `readers` under the held lock and refuse, or
   fetch into a new directory. Two more of the same kind: a successful refetch resets the tree in place under a reader
   (`git_fetcher.rs` ~:213–225), and the first failed fetch deletes a usable entry even when the cause is the network
-  (`git_cache.rs` ~:369–383). Source: round 20 t04 report; `reviews/round20-pre-11-15-read-only-studies.md` § S3.
+  (`git_cache.rs` ~:369–383). Operator 2027-01-02: one logical key may temporarily have multiple physical
+  checkouts. Preserve a reader's version until released; publish a successful refresh for new readers before
+  retiring the old version. Source: round 20 t04 report; `reviews/round20-pre-11-15-read-only-studies.md` § S3.
 - **#111 Registry drift check.** A scheduled workflow (like `update-featured-skills.yml`) diffs `vercel-labs/skills`'
   `src/agents.ts`, the ACP registry (`agentclientprotocol/registry`) and the upstream fork's registry against
   `TOOL_ADAPTERS`, and opens an issue on a new or changed row — replacing manual audits like this session's. Operator
@@ -226,9 +221,16 @@ code before scheduling.)
   the ⌘K palette's selection verbs are My Skills-only, and the bulk rail cannot exist on Projects. Decide whether the
   matrix should have a selection (checked rows → bulk assign / unassign / resync through the door) and, if so, build
   it with #85's keymap. Source: ticket 23 Result "Deliberately left", 2026-11-02.
-- **#66 One multi-skill delete command (round 19 ticket 13)** — `delete_managed_skill` takes one skill; the bulk rail's Remove loops it inside one `runAction` (failures collected, one `RemovalReport` fold — the rail's report dialog counts "N of M not deleted"). Add `delete_managed_skills(ids)` under one `serialized` section answering one report so a whole-command failure mid-batch still carries the settled rows (same class as #64 (1)). Source: ticket 13 Result "Delete batch shape".
+- **#66 Preserve settled results on bulk Delete** (round 19 ticket 13, Result “Delete batch shape”). The rail loops
+  `delete_managed_skill` inside one `runAction`. Ensure an interruption after earlier successes retains those results
+  and names outstanding work. A backend batch is an option, not the acceptance test (see #64).
 - **#65 Inspector metadata the wire does not carry (round 19 ticket 12, audit I9)** — three D15/D18/D22 clauses shipped honestly degraded because `ManagedSkillDto` / `SkillTargetDto` lack the fields: (1) a **typed settled error per target row** (`last_error` classified as `CommandError` where it settles, exported through specta, folded once by `skillHealth`) so a target row can read "permission denied" / "Overwrite and retry" instead of state words — today the inspector's Retry raises the ask from its fresh report and the row shows product-state copy only; (2) the **recorded git ref/SHA** on the skill (the store has it; the DTO does not) for the Upstream section's revision line (also #62's input); (3) a **detached-origin path** kept on Detach so the provenance line can read "Detached from ~/…" (today Detach clears source metadata and the line reads "No upstream — Refresh skips it"). Never hand-mirror these in TS; each is derive + `cargo test` + shim re-export. Source: `archive/round19/review/ticket-12-audit.md` § I9; ticket 12 Result "BACKLOG follow-ups".
-- **#64 Four accepted command-API compromises from round 19 ticket 09** — each ships in 1.3.0 under one outer lifecycle action with one ask/fold/run, but falls short of one-command-per-operator-action: (1) project assign/unassign over several skills is one `bulk_assign_skill` / `bulk_unassign_skill` per skill → a multi-skill command that still carries settled partial reports when a later skill fails whole-command; (2) Deploy all is Enable then first sync, two commands over disjoint partitions (no atomic cross-partition promise) → a combined backend surface; (3) a successfully answered project collision row is dropped from the Update/Edit report (`resolve_project_collisions` returns no sync mode; views are re-read) → a lossless typed settled-target representation before any consumer treats the array as a complete audit (narrower since round 20 ticket 16: `mergePropagationRetry` keeps `declined`, `overwritten` and `failed`; an answered row that came back `synced`, `skipped` or `already_assigned` still disappears); (4) the Enable retry re-runs the whole scope with overrides (it reselects only still-disabled rows) → a pair-exact answered-pair Enable API, keeping the tests that unrelated completed pairs stay untouched. Source: `archive/round19/review/ticket-09-review.md` § Re-review ("Four command-API compromises").
+- **#64 Preserve scope and results across commands** (`archive/round19/review/ticket-09-review.md` § Re-review).
+  Operator 2027-01-02: group known conflicts; a new one may be asked or left for review. No exact dialog or
+  command count. (1) Multi-skill project assign/unassign must retain earlier results on a later failure. (2) Deploy
+  all's separate Enable and first-sync batches are acceptable if the same holds. (3) Check `mergePropagationRetry`:
+  answered project rows returning `synced`, `skipped` or `already_assigned` can disappear from Update/Edit.
+  (4) Enable retries the whole scope with overrides; prove only answered pairs are acted on, never unrelated rows.
 - **#48 Network-boundary lint** — a build-failing script that finds every `reqwest::Client` / `git2::FetchOptions` / `Repository::clone`
   outside one module (we construct clients in several). The proxy feature it guards upstream is not wanted. Source: `docs/design-inputs/2026-09-24-upstream-v0.10-and-field-survey.md` §B4.
 - **#62 Passive upstream update check** — a read-only "check upstream" that compares the recorded SHA with the remote (Contents API /
@@ -262,7 +264,7 @@ code before scheduling.)
   ZH was removed in round 18 (unverifiable upstream inheritance; `git show <sha>:src/i18n/resources.ts` recovers it). Source: operator,
   2026-09-24, `archive/round18/issues/03`.
 - **#60 Smaller peer-derived ideas, one line so they stay findable**: provenance backfill for imported skills from `npx skills`
-  lockfiles (§C10); `metadata.targets` frontmatter as per-harness routing (§C11); per-tool "hold at previous central copy" pin (§C12);
+  lockfiles (§C10); `metadata.targets` frontmatter as per-harness routing (§C11);
   web mode from the CLI binary after #54 (§E10). Source: `docs/design-inputs/2026-09-24-upstream-v0.10-and-field-survey.md`.
 
 ## Future efforts — decided as "yes, someday", each needs its own grill/spec before it is work
@@ -294,6 +296,8 @@ code before scheduling.)
 
 ## Dropped by name (recorded so nobody requeues them)
 
+- Per-harness version pins from #60 (field survey §C12) are not a requirement. If distinct versions are needed,
+  prefer separately managed variants; a shared folder cannot distinguish readers (operator 2027-01-02).
 - A mutation queue — D19's "one mutation at a time" is permanent: a second action is refused with its reason, never queued
   (operator 2026-11-05). `archive/round19/spec.md` § Closure — 2026-11-05.
 - Suppressing the switch-thumb and bulk-rail motion for keyboard input (Emil's literal rule) — both are 120 ms,
