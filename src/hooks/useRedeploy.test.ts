@@ -38,7 +38,7 @@ vi.mock("../lib/platform", () => ({
 }));
 
 import { invokeTauri, type CommandName } from "../lib/tauri";
-import { redeployOfferSignature, useRedeploy } from "./useRedeploy";
+import { useRedeploy } from "./useRedeploy";
 
 const mockInvoke = vi.mocked(
   invokeTauri as unknown as (command: CommandName, ...args: unknown[]) => Promise<unknown>,
@@ -235,7 +235,7 @@ describe("useRedeploy launch check", () => {
   });
 
   it("does not offer again work the operator declined, but keeps the line", async () => {
-    redeployOfferDeclinedPreference.write(redeployOfferSignature(PREVIEW));
+    redeployOfferDeclinedPreference.write("work-shown");
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { result, offerDialog } = render();
 
@@ -243,12 +243,9 @@ describe("useRedeploy launch check", () => {
     expect(offerDialog).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ["another harness", { ...PREVIEW, harnesses: ["codex"] }],
-    ["a harness entry to update", { ...PREVIEW, harness_entries: 1 }],
-    ["a project's Deployments", { ...PREVIEW, projects: { moves: 0, records: 0, blocked: 0 } }],
-  ])("offers new work although an earlier offer was declined: %s", async (_what, declined) => {
-    redeployOfferDeclinedPreference.write(redeployOfferSignature(declined));
+  // Here one 1.3.6 remembered, by its counts: as many Deployments are not the same ones.
+  it("offers other work although an earlier offer was declined", async () => {
+    redeployOfferDeclinedPreference.write(JSON.stringify([2, 0, 1, 0, 0, 0, ["codex", "kilo_code"], []]));
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { offerDialog } = render();
 
@@ -312,10 +309,11 @@ describe("useRedeploy launch check", () => {
     const { result, dismissDialog } = render();
     await waitFor(() => expect(result.current.redeploy.line?.line).toBe(MOVE_THREE));
 
-    act(() => result.current.redeploy.declineOffer());
+    // The offer on screen, not what was read since.
+    act(() => result.current.redeploy.declineOffer({ ...PREVIEW, fingerprint: "offered" }));
 
     expect(dismissDialog).toHaveBeenCalledWith("redeployOffer");
-    expect(redeployOfferDeclinedPreference.read()).toBe(redeployOfferSignature(PREVIEW));
+    expect(redeployOfferDeclinedPreference.read()).toBe("offered");
     expect(calls("redeployDeployments")).toHaveLength(0);
     expect(result.current.redeploy.line?.line).toBe(MOVE_THREE);
   });

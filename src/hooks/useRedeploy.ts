@@ -42,24 +42,6 @@ export type RedeployDeps = {
   reloadProjectViews: () => Promise<void>;
 };
 
-/**
- * The work a preview describes, as the offer's "declined" memory spells it:
- * an offer is raised again only for different work (a later correction), and
- * never twice for the same.
- */
-export function redeployOfferSignature(preview: RedeployPreview): string {
-  return JSON.stringify([
-    preview.global.moves,
-    preview.global.records,
-    preview.projects.moves,
-    preview.projects.records,
-    preview.harness_entries,
-    preview.journal,
-    [...preview.harnesses].sort(),
-    [...preview.record_harnesses].sort(),
-  ]);
-}
-
 /** The per-row choices an overwrite ask settled with. */
 function choicesOf(answer: AskAnswer | RowChoices, rowCount: number): readonly OverwriteChoice[] | null {
   if (answer === "dismissed") return null;
@@ -93,8 +75,10 @@ function choicesOf(answer: AskAnswer | RowChoices, rowCount: number): readonly O
  *   command's own answer; a run that throws re-reads the catalog. The project
  *   world re-reads its views after a run either way: it moved, or may have
  *   moved, project Deployments too.
- * - **Decline** remembers the declined work (`redeployOfferSignature`), and
- *   the line keeps it reachable: `line` is the preview's work in words.
+ * - **Decline** remembers the work the offer showed, by the backend's own name for
+ *   it (`fingerprint`, never counts: as many others are not the same), so it is not
+ *   offered again at a launch until it is other work. The line keeps it reachable:
+ *   `line` is the preview's work in words.
  * - **Refresh** re-reads the preview when the Harnesses pane opens: work that
  *   appeared since launch (a project folder back in place) shows without a
  *   restart. A read, so it waits for a running action and never offers.
@@ -137,7 +121,7 @@ export function useRedeploy({
     const check = await readCheck();
     if (
       redeployWork(check.preview).total > 0 &&
-      redeployOfferDeclinedPreference.read() !== redeployOfferSignature(check.preview)
+      redeployOfferDeclinedPreference.read() !== check.preview.fingerprint
     ) {
       offerDialog({ kind: "redeployOffer", preview: check.preview });
     }
@@ -232,11 +216,14 @@ export function useRedeploy({
     [dismissDialog, runOffer, whenIdle],
   );
 
-  /** The offer's Not now: remember the declined work; the line keeps it. */
-  const declineOffer = useCallback(() => {
-    if (preview) redeployOfferDeclinedPreference.write(redeployOfferSignature(preview));
-    dismissDialog("redeployOffer");
-  }, [dismissDialog, preview]);
+  /** The offer's Not now: remember the work it `shown`; the line keeps it. */
+  const declineOffer = useCallback(
+    (shown: RedeployPreview) => {
+      redeployOfferDeclinedPreference.write(shown.fingerprint);
+      dismissDialog("redeployOffer");
+    },
+    [dismissDialog],
+  );
 
   const line = useMemo(() => redeployLineCopy(preview, t), [preview, t]);
 
