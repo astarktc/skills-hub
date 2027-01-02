@@ -36,20 +36,20 @@ existing ones.
 - [x] **Settings on upgrade (PR #39, `e734e33a`).** `prefer_shared_folders` (default on) and the both-folders
       choice are typed `AppSettings` fields. Existing installs start with the preference on. The launch check (10)
       offers the move (Q17). Declining never turns the preference off.
-- [ ] **Save** each through its own typed command, never `update_setting`. Saving the preference, dropdown or a
+- [x] **Save** each through its own typed command (PR #40), never `update_setting`. Saving the preference, dropdown or a
       card selection leaves existing deployments and their files untouched. No project access required.
 - [ ] **Turning the preference off (Q30).** The confirmation lists every installed harness currently served by an on
       folder, all ticked. Unticking keeps that harness's own-folder card off. Save the resulting selection without
       redistributing skills. On Apply, preview the current shared skills going to each confirmed destination, not an
       inferred historical split. Cover one-to-many, a still-needed shared folder and a failed destination.
-- [ ] **Folder catalog on the wire.** Per card:
+- [x] **Folder catalog on the wire** (`getGlobalFolders`, PR #40). Per card:
   - folder key, display path, on/off;
   - served harnesses, other installed readers and reader-only harnesses, **detected only**;
   - undetected members, separately;
   - the duplicate lines it contributes.
 
-  Plus a pane-level "Seen twice" list resolved per installed harness, selected or not (Q20, #116). `useToolCatalog`
-  exposes cards; no surface rebuilds them.
+  Plus a pane-level "Seen twice" list resolved per installed harness, selected or not (Q20, #116).
+- [ ] `useToolCatalog` exposes cards; no surface rebuilds them.
 - [ ] **Harnesses pane = C** (prototype branch `proto/waveb-harness-cards`, verdict 2026-11-06), with Q31:
   - a card's title is its folder ("Shared folder — `~/.agents/skills`", "Claude Code — `~/.claude/skills`"), with
     "Serves …" underneath;
@@ -254,6 +254,15 @@ existing ones.
   `../../reviews/round20-t12-pending-moves-review.md`.
 - 2027-01-02: **PR #39 merged** (`e734e33a`): Q12 global corrections, Q15–17, Q26, Sol 103 and the shared
   source refusal wording are in. `../../reviews/round20-t12-upgrade-review.md` records the two fix rounds and
-  tests. Next: Save for future deployments, then separately scoped Apply and the cards under PR #38's contract.
-  The fixture still needs the new registry and placement behaviour. No settings writes for the two new fields yet.
+  tests.
+- 2027-01-02: **PR #40 merged** (`aab6f589`): the three Save commands and `getGlobalFolders` are in. No controls
+  or Apply yet. See `../../reviews/round20-t12-save-review.md` for evidence. For the cards:
+  - Use `seen_twice` instead of the legacy warning: `ToolInfoDto.duplicate_readers` can include readers that
+    cannot load the planned links. Use `own_copy_wins` for the precedence note.
+  - The dropdown leaves explicit switches alone. Show when the preferred folder is off; only harnesses served
+    by an on folder participate in the selected-only scan and Q30. Group Q30 by actual destination: it stays
+    on if any answer for it is checked, reader-only harnesses included.
+  - After saving, refresh tool status, folder catalog, the sync world's saved selection and its scan revision.
+    Offer full selection repair for a corrupt selection, not an implicit replacement with one switch. Update
+    the fixture registry and shared placement before exercising the controls.
 
