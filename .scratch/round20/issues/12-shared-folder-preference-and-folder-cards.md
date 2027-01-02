@@ -236,4 +236,10 @@ previews "would move N" and runs as one redeploy action with a report.
     no cross-folder duplicate gate. The cards and fixture still need truthful pending/repair actions and Q31's
     reader-specific consequences. Ticket 13 remains required alongside 12; Import's review and results stay in 22.
     Before 14: BACKLOG #50 and the Windows link → copy decision. Ticket 17 retains the whole-release review.
+- 2027-01-02 (PR #37 review, `819e5db8`): for the **fixture and cards** step, `installKiloInItsOldFolder`
+  (`src/fixtures/scenarios.ts`) seeds a claimed `.kilocode/skills` row. The fixture's `syncBatch` can re-record
+  that same row in `.kilo/skills` without a move. Match core's `REDEPLOY_PENDING` for this case and verify the
+  action points to Settings. Predates this PR. For Q19/Q24, a shared write may make a skill visible to a reader
+  whose own row is still disabled. Name readers before the action; don't imply per-reader exclusion or silently
+  change the old row. The eventual Redeploy reports any Disable lost when rows merge.
 
