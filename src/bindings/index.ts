@@ -2616,6 +2616,12 @@ export type SeenTwice = {
 	folders: string[],
 	/**  What it does with a skill it finds twice. */
 	behaviour: DuplicateBehaviour,
+	/**
+	 *  The copy in its own folder is known to win over the one in a shared folder, both
+	 *  being among `folders`: what changes in the shared one does not show there.
+	 *  `false` when another copy wins, or when which one does is not known.
+	 */
+	own_copy_wins: boolean,
 };
 
 /**  One setting write, as sent by the frontend: `{ key, value }`. */

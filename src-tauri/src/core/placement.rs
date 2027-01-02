@@ -197,7 +197,8 @@ pub struct DeploymentFolder {
     /// Detected registry entries this folder serves, in registry order.
     pub served: Vec<&'static str>,
     /// Other detected entries and reader-only harnesses that read this folder
-    /// by default while another folder serves them, in registry order.
+    /// by default while another folder serves them, in registry order: who sees what is
+    /// deployed here, so none that loads no links where links are ([`loads_deployments`]).
     pub readers: Vec<&'static str>,
     /// Detected reader-only harnesses served through this folder.
     pub reader_only: Vec<&'static str>,
@@ -363,7 +364,7 @@ pub fn place(scope: PlacementScope<'_>, installed: &InstalledSet) -> Placement {
     }
 
     // Who reads a folder follows from each harness's read facts and its **own**
-    // dir, whichever folder serves it.
+    // dir, whichever folder serves it, and from what is deployed there.
     for folder in &mut folders {
         let Some(entry) = adapter_by_key(folder.key) else {
             continue;
@@ -372,6 +373,7 @@ pub fn place(scope: PlacementScope<'_>, installed: &InstalledSet) -> Placement {
             if installed.contains(adapter.key())
                 && serving_folder(&scope, adapter.key()) != Some(folder.key)
                 && reads_folder(kind, &adapter.reads, entry, adapter)
+                && loads_deployments(adapter.key(), folder.mode)
             {
                 folder.readers.push(adapter.key());
             }
@@ -445,9 +447,17 @@ pub(crate) fn global_serving_folder(
         SharedFolder::Agents => ToolId::AgentsStandard.as_key(),
         SharedFolder::Claude => ToolId::ClaudeCode.as_key(),
     };
-    let readable =
-        adapter.supports_symlink || folder_mode(ScopeKind::Global, shared) == DeployMode::Copy;
+    let readable = loads_deployments(harness, folder_mode(ScopeKind::Global, shared));
     Some(if readable { shared } else { own })
+}
+
+/// Whether `harness` loads what is deployed in `mode` to a folder it reads: a copy-only
+/// one (`supports_symlink: false`) loads no link out of its skills folders, and a link
+/// is what is deployed there. About what the app plans to deploy: what else is in the
+/// folder, or a copy a failed link fell back to, it reads like anyone
+/// ([`readers_of_global_dir`]).
+pub(crate) fn loads_deployments(harness: &str, mode: DeployMode) -> bool {
+    mode == DeployMode::Copy || adapter_by_key(harness).is_none_or(|entry| entry.supports_symlink)
 }
 
 /// The folder key of `key`'s own skills dir at `scope` — the identity of the

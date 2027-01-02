@@ -2232,11 +2232,18 @@ describe("registry", () => {
 describe("folder settings", () => {
   it("answers a card per own folder, and saves exactly the ones that are on", async () => {
     const { handlers, state } = backendFor("registry");
+    state.installedTools.push("gemini_cli", "deep_agents_code");
     const before = structuredClone({ skills: state.skills, projects: state.projects });
-    await handlers.saveFolderSelection(["agents_skills", "claude_code", "amp"]);
+    await handlers.saveFolderSelection(["agents_skills", "claude_code", "amp", "gemini_cli", "deep_agents_code"]);
     const catalog = await handlers.getGlobalFolders();
     expect(catalog.selection).toBe("configured");
-    expect(catalog.folders.filter((card) => card.on).map((card) => card.key)).toEqual(["agents_skills", "claude_code", "amp"]);
+    expect(catalog.folders.filter((card) => card.on).map((card) => card.key)).toEqual([
+      "agents_skills",
+      "claude_code",
+      "amp",
+      "gemini_cli",
+      "deep_agents_code",
+    ]);
     expect(catalog.own_folder_choices).toEqual([]);
 
     const agents = catalog.folders.find((card) => card.key === "agents_skills")!;
@@ -2245,8 +2252,13 @@ describe("folder settings", () => {
     expect(catalog.folders.find((card) => card.key === "claude_code")!.readers).toEqual(expect.arrayContaining(["cursor", "fx"]));
     // Selected or not; Codex's folder is off, so Cursor does not find a skill there.
     const twice = (key: string) => catalog.seen_twice.find((line) => line.harness === key);
-    expect(twice("cursor")).toEqual({ harness: "cursor", folders: ["agents_skills", "claude_code"], behaviour: "shows_all" });
-    expect(twice("fx")).toEqual({ harness: "fx", folders: ["agents_skills", "claude_code"], behaviour: "loads_none" });
+    expect(twice("cursor")).toEqual({ harness: "cursor", folders: ["agents_skills", "claude_code"], behaviour: "shows_all", own_copy_wins: false });
+    expect(twice("fx")).toEqual({ harness: "fx", folders: ["agents_skills", "claude_code"], behaviour: "loads_none", own_copy_wins: false });
+    expect(twice("amp")).toMatchObject({ behaviour: "shadows", own_copy_wins: true });
+    expect(twice("gemini_cli")).toMatchObject({ behaviour: "shadows", own_copy_wins: false });
+    // It loads no link, so it sees none of what is deployed to the shared folders.
+    expect(twice("deep_agents_code")).toBeUndefined();
+    expect(catalog.folders.filter((card) => card.readers.includes("deep_agents_code"))).toEqual([]);
     expect(twice("claude_code")).toBeUndefined();
 
     await expect(handlers.saveFolderSelection(["kimi_cli"])).rejects.toEqual({ code: "NOT_FOUND", kind: "folder", id: "kimi_cli" });

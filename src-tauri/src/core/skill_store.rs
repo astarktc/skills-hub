@@ -880,14 +880,38 @@ impl SkillStore {
     /// limited to `core` and the invariant is compiler-enforced rather than
     /// documented.
     pub(super) fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        self.with_conn(|conn| {
+        let value = self.with_conn(|conn| {
             let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1")?;
             let mut rows = stmt.query(params![key])?;
             Ok(rows
                 .next()?
                 .map(|row| row.get::<_, String>(0))
                 .transpose()?)
-        })
+        })?;
+        #[cfg(test)]
+        settings_read_hook::ran(&[key]);
+        Ok(value)
+    }
+
+    /// Raw settings-table adapter; see [`SkillStore::get_setting`]. The rows of `keys`
+    /// that exist, all as of one moment: one statement is one read of the database,
+    /// which a write lands before or after, never in.
+    pub(super) fn get_settings(&self, keys: &[&str]) -> Result<HashMap<String, String>> {
+        let rows = self.with_conn(|conn| {
+            let wanted = vec!["?"; keys.len()].join(", ");
+            let mut stmt = conn.prepare(&format!(
+                "SELECT key, value FROM settings WHERE key IN ({wanted})"
+            ))?;
+            let rows = stmt
+                .query_map(rusqlite::params_from_iter(keys), |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })?
+                .collect::<std::result::Result<_, _>>()?;
+            Ok(rows)
+        })?;
+        #[cfg(test)]
+        settings_read_hook::ran(keys);
+        Ok(rows)
     }
 
     /// Raw settings-table adapter; see [`SkillStore::get_setting`].
@@ -2680,6 +2704,31 @@ fn compact_and_clear_cleanup_markers(conn: &Connection) -> Result<()> {
         params![format!("*{CLEANUP_PENDING_SUFFIX}")],
     )?;
     Ok(())
+}
+
+/// Test-only seam: run something right after this thread reads a setting, as a save in
+/// another thread could land there.
+#[cfg(test)]
+pub(crate) mod settings_read_hook {
+    use std::cell::RefCell;
+
+    type Hook = (&'static str, Box<dyn FnOnce()>);
+
+    thread_local! {
+        static AFTER: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    /// Run `then` once, after the next read of `key` on this thread.
+    pub(crate) fn after_read_of(key: &'static str, then: impl FnOnce() + 'static) {
+        AFTER.with(|hook| *hook.borrow_mut() = Some((key, Box::new(then))));
+    }
+
+    pub(super) fn ran(keys: &[&str]) {
+        let due = AFTER.with(|hook| hook.borrow_mut().take_if(|(key, _)| keys.contains(key)));
+        if let Some((_, then)) = due {
+            then();
+        }
+    }
 }
 
 /// Test-only fault injection for the compaction step. A real busy reader

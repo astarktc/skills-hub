@@ -201,3 +201,25 @@ export const DUPLICATE_READS: Readonly<Record<string, { keys: readonly string[];
   posit_assistant: { keys: ["agents_skills"], behaviour: "shadows" },
   autohand_code: { keys: ["agents_skills", "claude_code", "codex"], behaviour: "shadows" },
 };
+
+/**
+ * The harnesses whose own copy of a skill is known to win over the one in a shared
+ * folder (Rust `Precedence::Own`), of those `DUPLICATE_READS` names.
+ */
+export const OWN_COPY_WINS: ReadonlySet<string> = new Set([
+  "amp",
+  "augment",
+  "command_code",
+  "mux",
+  "qwen_code",
+  "neovate",
+  "pochi",
+  "roo_code",
+  "deepseek_harness",
+  "zcode",
+  "codewhale",
+  "oh_my_pi",
+  "grok_build",
+  "posit_assistant",
+  "autohand_code",
+]);

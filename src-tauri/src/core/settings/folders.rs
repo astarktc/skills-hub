@@ -20,18 +20,18 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use super::{
-    add_once, global_layout, keep_retired_keys, keys, placement_settings, read_folder_selection,
-    selection_row, PlacementSettings, SharedFolder, StoredSelection,
+    add_once, global_layout, keys, selection_row, FolderSettings, PlacementSettings, SharedFolder,
+    StoredSelection,
 };
 use crate::core::environment::HostRoots;
 use crate::core::errors::SignalError;
 use crate::core::mutation_guard;
 use crate::core::placement::{
-    global_serving_folder, own_folder, readers_of_global_dir, DeploymentFolder, Placement,
-    ScopeKind,
+    global_serving_folder, is_shared_folder, loads_deployments, own_folder, readers_of_global_dir,
+    DeploymentFolder, Placement, ScopeKind,
 };
 use crate::core::skill_store::SkillStore;
-use crate::core::tool_adapters::reads::DuplicateBehaviour;
+use crate::core::tool_adapters::reads::{DuplicateBehaviour, Precedence};
 use crate::core::tool_adapters::{adapter_by_key, catalog_rows, reader_only_harnesses};
 
 /// The global Deployment folders as Settings shows them: one card per folder, with one
@@ -93,6 +93,10 @@ pub struct SeenTwice {
     pub folders: Vec<&'static str>,
     /// What it does with a skill it finds twice.
     pub behaviour: DuplicateBehaviour,
+    /// The copy in its own folder is known to win over the one in a shared folder, both
+    /// being among `folders`: what changes in the shared one does not show there.
+    /// `false` when another copy wins, or when which one does is not known.
+    pub own_copy_wins: bool,
 }
 
 /// One detected harness served by a folder that is on, and the folder that would serve
@@ -167,16 +171,18 @@ pub fn save_shared_folder_preference(
         let now = Folders::read(store, roots)?;
         let placing = PlacementSettings {
             prefer_shared_folders: save == SharedFolderPreferenceSave::On,
-            ..now.placing
+            ..now.settings.placing
         };
         let selection = match save {
-            SharedFolderPreferenceSave::On if now.placing.prefer_shared_folders => None,
+            SharedFolderPreferenceSave::On if now.settings.placing.prefer_shared_folders => None,
             // The reader's own translation: a folder key that serves no one any more
             // stands for what serves its harnesses.
-            SharedFolderPreferenceSave::On => read_folder_selection(store, &placing)?.configured(),
+            SharedFolderPreferenceSave::On => {
+                now.settings.selected_folders_under(&placing).configured()
+            }
             SharedFolderPreferenceSave::Off { answers } => now.own_folders(roots, &answers)?,
         };
-        write(store, &placing, selection)
+        write(store, &now.settings, &placing, selection)
     })
 }
 
@@ -186,19 +192,19 @@ pub fn save_shared_folder_preference(
 /// whatever serves the detected harnesses, under the new choice.
 pub fn save_both_folders(store: &SkillStore, both_folders: SharedFolder) -> Result<()> {
     mutation_guard::serialized(|| {
-        let now = placement_settings(store)?;
+        let now = FolderSettings::read(store)?;
         // As it is meant now. Under the new choice a row an older version stored by
         // harness would mean the other folder.
-        let selection = if now.prefer_shared_folders {
-            read_folder_selection(store, &now)?.configured()
+        let selection = if now.placing.prefer_shared_folders {
+            now.selected_folders().configured()
         } else {
             None
         };
         let placing = PlacementSettings {
             both_folders,
-            ..now
+            ..now.placing
         };
-        write(store, &placing, selection)
+        write(store, &now, &placing, selection)
     })
 }
 
@@ -208,10 +214,10 @@ pub fn save_both_folders(store: &SkillStore, both_folders: SharedFolder) -> Resu
 /// save is refused (`NOT_FOUND` of kind `folder`).
 pub fn save_folder_selection(store: &SkillStore, folders: &[String]) -> Result<()> {
     mutation_guard::serialized(|| {
-        let placing = placement_settings(store)?;
+        let now = FolderSettings::read(store)?;
         let serves = |folder: &str| {
             catalog_rows()
-                .any(|harness| global_serving_folder(&placing, harness.key()) == Some(folder))
+                .any(|harness| global_serving_folder(&now.placing, harness.key()) == Some(folder))
         };
         if let Some(unknown) = folders.iter().find(|folder| !serves(folder)) {
             bail!(SignalError::NotFound {
@@ -220,19 +226,20 @@ pub fn save_folder_selection(store: &SkillStore, folders: &[String]) -> Result<(
             });
         }
         let folders = folders.iter().cloned().fold(Vec::new(), add_once);
-        write(store, &placing, Some(folders))
+        write(store, &now, &now.placing, Some(folders))
     })
 }
 
 /// Write `placing` and, when there is one to write, the `selection` of folders that
-/// goes with it, in one transaction.
+/// goes with it, over what was stored (`now`), in one transaction.
 fn write(
     store: &SkillStore,
+    now: &FolderSettings,
     placing: &PlacementSettings,
     selection: Option<Vec<String>>,
 ) -> Result<()> {
     let selection = selection
-        .map(|folders| selection_row(&keep_retired_keys(store, folders, placing)?))
+        .map(|folders| selection_row(&now.keep_retired_keys(folders, placing)))
         .transpose()?;
     let mut rows = vec![
         (
@@ -259,18 +266,18 @@ fn write(
 
 /// The folder settings in force and what they mean on this machine, read once.
 struct Folders {
-    placing: PlacementSettings,
+    settings: FolderSettings,
     layout: Placement,
     stored: StoredSelection,
 }
 
 impl Folders {
     fn read(store: &SkillStore, roots: &HostRoots) -> Result<Folders> {
-        let placing = placement_settings(store)?;
+        let settings = FolderSettings::read(store)?;
         Ok(Folders {
-            layout: global_layout(&placing, roots),
-            stored: read_folder_selection(store, &placing)?,
-            placing,
+            layout: global_layout(&settings.placing, roots),
+            stored: settings.selected_folders(),
+            settings,
         })
     }
 
@@ -294,35 +301,45 @@ impl Folders {
             .iter()
             .filter(|folder| self.is_on(folder.key) && self.layout.folder_reachable(folder.key))
             .map(|folder| {
-                let readers = readers_of_global_dir(roots, self.layout.installed(), &folder.path);
+                let mut readers =
+                    readers_of_global_dir(roots, self.layout.installed(), &folder.path);
+                readers.retain(|reader| loads_deployments(reader, folder.mode));
                 (folder.key, readers)
             })
             .collect();
         let adapters = catalog_rows()
             .filter(|adapter| adapter.as_virtual_group().is_none())
-            .map(|adapter| (adapter.key(), adapter.reads.duplicates));
+            .map(|adapter| (adapter.key(), adapter.reads));
         let readers = reader_only_harnesses()
             .into_iter()
-            .map(|reader| (reader.key, reader.reads.duplicates));
+            .map(|reader| (reader.key, reader.reads));
         adapters
             .chain(readers)
-            .filter_map(|(harness, behaviour)| {
+            .filter_map(|(harness, reads)| {
                 let folders: Vec<&'static str> = deployed
                     .iter()
                     .filter(|(_, readers)| readers.contains(&harness))
                     .map(|(folder, _)| *folder)
                     .collect();
+                // The fact is about the harness's own folder beside a shared one.
+                let own = own_folder(ScopeKind::Global, harness);
+                let own_copy_wins = reads.precedence == Precedence::Own
+                    && folders.iter().any(|folder| Some(*folder) == own)
+                    && folders
+                        .iter()
+                        .any(|folder| Some(*folder) != own && is_shared_folder(folder));
                 (folders.len() > 1).then_some(SeenTwice {
                     harness,
                     folders,
-                    behaviour,
+                    behaviour: reads.duplicates,
+                    own_copy_wins,
                 })
             })
             .collect()
     }
 
     fn own_folder_choices(&self, roots: &HostRoots) -> Vec<OwnFolderChoice> {
-        if !self.placing.prefer_shared_folders {
+        if !self.settings.placing.prefer_shared_folders {
             return Vec::new();
         }
         self.layout
@@ -335,7 +352,8 @@ impl Folders {
 
     /// The folders that are on once the preference is off, as answered: where a folder
     /// was on, the own folders of the harnesses it served that are ticked. One that
-    /// serves nobody detected was not asked about and stays. `None` leaves the
+    /// serves nobody detected was not asked about and stays, unless it is the own folder
+    /// of a harness another one served: then the answers about it decide. `None` leaves the
     /// selection as it is stored: unreadable, or never made with nobody to ask about.
     fn own_folders(
         &self,
@@ -370,9 +388,9 @@ impl Folders {
             let choices = self
                 .layout
                 .folder(key)
-                .filter(|_| self.placing.prefer_shared_folders)
+                .filter(|_| self.settings.placing.prefer_shared_folders)
                 .map_or(Vec::new(), |folder| choices_in(folder, roots));
-            if choices.is_empty() {
+            if choices.is_empty() && !asked.iter().any(|choice| choice.folder == key) {
                 folders = add_once(folders, key);
             }
             folders = choices

@@ -114,7 +114,7 @@ import {
   type StoredTarget,
   type FixtureState,
 } from "./model";
-import { DUPLICATE_READS, READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY } from "./registry";
+import { DUPLICATE_READS, OWN_COPY_WINS, READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY } from "./registry";
 
 /**
  * A plausible detect dir for the fixture's placement facts: the global dir's
@@ -2090,7 +2090,11 @@ export function createFixtureBackend(
     const isOn = (folder: string) =>
       !settings.global_selected_tools_corrupt && folderHarnesses(folder).some((key) => selected.includes(key));
     const real = (keys: string[]) => keys.filter((key) => key !== VIRTUAL_GROUP_KEY);
-    // Every detected harness, and the folders beside its own that it reads.
+    // Rust `placement::loads_deployments`: a copy-only harness loads no link, which is
+    // what is deployed to every folder that is not copy-only itself.
+    const loads = (key: string, folder: string) =>
+      toolByKey(key)?.supportsSymlink !== false || globalCopyOnly(folder);
+    // Every detected harness, and the folders beside its own whose Deployments it sees.
     const harnesses = [
       ...real(TOOL_REGISTRY.map((tool) => tool.key))
         .filter(isInstalled)
@@ -2102,7 +2106,7 @@ export function createFixtureBackend(
       })),
     ].map(({ reads, ...harness }) => ({
       ...harness,
-      others: new Set((reads?.keys ?? []).map(globalFolderOf)),
+      others: new Set((reads?.keys ?? []).map(globalFolderOf).filter((folder) => loads(harness.key, folder))),
       behaviour: reads?.behaviour ?? "unknown",
     }));
     const folders = [...new Set(TOOL_REGISTRY.map((tool) => globalFolderOf(tool.key)))].map((key) => {
@@ -2131,11 +2135,17 @@ export function createFixtureBackend(
       folders,
       seen_twice: harnesses
         .filter((harness) => harness.others.size > 0)
-        .map(({ key, own, others, behaviour }) => ({
-          harness: key,
-          folders: deployed.map((card) => card.key).filter((folder) => folder === own || others.has(folder)),
-          behaviour,
-        }))
+        .map(({ key, own, others, behaviour }) => {
+          const read = deployed.map((card) => card.key).filter((folder) => folder === own || others.has(folder));
+          const shared = [VIRTUAL_GROUP_KEY, "claude_code"];
+          return {
+            harness: key,
+            folders: read,
+            behaviour,
+            own_copy_wins:
+              OWN_COPY_WINS.has(key) && read.includes(own) && read.some((folder) => folder !== own && shared.includes(folder)),
+          };
+        })
         .filter((line) => line.folders.length > 1),
       own_folder_choices: [],
     };

@@ -6,12 +6,16 @@ use std::path::Path;
 use std::time::Duration;
 
 use super::*;
+use crate::core::content_identity::{self, Source};
 use crate::core::credentials::MemoryStore;
+use crate::core::redeploy;
 use crate::core::settings::test_placement;
 use crate::core::settings::{
-    apply_setting, effective_global_tool_targets, onboarding_scan_selection, SettingUpdate,
+    apply_setting, effective_global_tool_targets, load_settings, onboarding_scan_selection,
+    placement_settings, SettingUpdate,
 };
-use crate::core::tool_adapters::mark_installed_in;
+use crate::core::skill_store::settings_read_hook;
+use crate::core::tool_adapters::{mark_installed_in, test_overrides};
 
 const SELECTION: &str = "global_selected_serving_folders_v3";
 
@@ -174,6 +178,46 @@ fn a_folder_nobody_detected_uses_is_neither_asked_about_nor_turned_off() {
     // A folder that is off is not asked about either.
     let machine = Machine::new(&["pi", "claude_code"], Some(r#"["claude_code"]"#));
     assert_eq!(machine.asked(), [("claude_code", "claude_code")]);
+}
+
+/// `~/.agents/skills` is Goose's own folder while the both-folders choice has Goose
+/// served by the other one. It served nobody detected, so it was not asked about as it
+/// is, but it is what the answer was about: it is on when anyone who needs it is ticked,
+/// and off when nobody is.
+#[test]
+fn a_folder_that_is_on_goes_by_the_answers_that_lead_to_it() {
+    let (goose, zed) = ("goose", "zed");
+    for (installed, answers, expected) in [
+        (&[goose][..], &[(goose, false)][..], "[]"),
+        (&[goose], &[(goose, true)], r#"["agents_skills"]"#),
+        (&[goose, zed], &[(goose, false), (zed, false)], "[]"),
+        (
+            &[goose, zed],
+            &[(goose, false), (zed, true)],
+            r#"["agents_skills"]"#,
+        ),
+        (
+            &[goose, zed],
+            &[(goose, true), (zed, false)],
+            r#"["agents_skills"]"#,
+        ),
+    ] {
+        let stored = r#"["agents_skills","claude_code"]"#;
+        let machine = Machine::new(installed, Some(stored));
+        save_both_folders(&machine.store, SharedFolder::Claude).unwrap();
+        let asked = machine.asked();
+        assert_eq!(asked.len(), installed.len());
+        assert!(asked.iter().all(|(_, folder)| *folder == "agents_skills"));
+
+        assert_eq!(
+            refused(machine.turn_off(&[("codex", false)])),
+            SignalError::FolderChoicesChanged
+        );
+        assert_eq!(machine.stored().as_deref(), Some(stored));
+
+        machine.turn_off(answers).unwrap();
+        assert_eq!(machine.stored().as_deref(), Some(expected), "{answers:?}");
+    }
 }
 
 /// Answers about other harnesses than are asked about now are another question's: one
@@ -402,20 +446,24 @@ fn a_save_touches_nothing_but_the_settings() {
     let copy = machine.roots.home.join(".pi/agent/skills/alpha");
     std::fs::create_dir_all(&copy).unwrap();
     std::fs::write(copy.join("SKILL.md"), "alpha").unwrap();
+    let hash = content_identity::read(Source::Directory(&copy)).unwrap();
+    let entry = redeploy::JournaledEntry::of(&copy).unwrap().unwrap();
     let db = machine.dir.path().join("test.db");
     let gone = machine.dir.path().join("unmounted");
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch(&format!(
         "INSERT INTO skills (id, name, source_type, central_path, created_at, updated_at, last_seen_at, status)
            VALUES ('alpha', 'alpha', 'imported', '{library}', 1, 1, 1, 'ok');
-         INSERT INTO skill_targets (id, skill_id, tool, target_path, mode, status, synced_at)
-           VALUES ('row', 'alpha', 'pi', '{copy}', 'copy', 'ok', 1);
+         INSERT INTO skill_targets (id, skill_id, tool, target_path, mode, status, synced_at, content_hash)
+           VALUES ('row', 'alpha', 'pi', '{copy}', 'copy', 'ok', 1, '{hash}');
          INSERT INTO projects (id, path, created_at, updated_at) VALUES ('p', '{gone}', 1, 1);
          INSERT INTO project_tools (id, project_id, tool) VALUES ('pt', 'p', 'pi');
          INSERT INTO project_skill_assignments (id, project_id, skill_id, tool, mode, status, created_at)
            VALUES ('a', 'p', 'alpha', 'pi', 'symlink', 'synced', 1);
          INSERT INTO redeploy_journal (id, row_id, skill_id, tool, old_path, old_entry, new_path, new_entry, state, created_at)
-           VALUES ('j', 'row', 'alpha', 'pi', '{copy}', 'old', '{copy}', 'new', 'pending', 1);",
+           VALUES ('j', 'row', 'alpha', 'pi', '{old}', '{entry}', '{copy}', 'new', 'pending', 1);",
+        entry = serde_json::to_string(&entry).unwrap(),
+        old = machine.roots.home.join("gone/alpha").display(),
         library = machine.dir.path().join("library/alpha").display(),
         copy = copy.display(),
         gone = gone.display(),
@@ -432,6 +480,12 @@ fn a_save_touches_nothing_but_the_settings() {
     save_folder_selection(&machine.store, &[]).unwrap();
 
     assert_eq!(everything_else(&db, &machine.roots.home), before);
+
+    // The journaled move is one the app would finish: nothing but the saves left it.
+    let library = machine.dir.path().join("library");
+    let finished = redeploy::finish_journal(&machine.store, &machine.roots, &library, 2);
+    assert_eq!(finished.unwrap().unwrap().journal.len(), 1);
+    assert!(machine.store.list_redeploy_journal().unwrap().is_empty());
 }
 
 /// The preference and the selection that goes with it are saved together or not at all.
@@ -482,6 +536,45 @@ fn a_save_waits_for_the_mutation_in_flight() {
             saving.join().unwrap();
         });
     }
+}
+
+/// Whoever reads the folder settings outside the guard gets those of one moment: a save
+/// landing between two reads would pair a preference with another one's selection. Here
+/// `pi` would read as `~/.agents/skills`, which neither state has on.
+#[test]
+fn a_reader_beside_a_save_sees_all_of_it_or_none() {
+    type Reader = fn(&Machine) -> String;
+    let readers: [(&str, Reader); 4] = [
+        ("catalog", |m| format!("{:?}", m.catalog())),
+        ("settings", |m| {
+            let settings = load_settings(&m.store, &MemoryStore::new(), m.dir.path());
+            format!("{:?}", settings.unwrap())
+        }),
+        ("targets", |m| format!("{:?}", m.targets().unwrap())),
+        ("scan", |m| {
+            format!("{:?}", onboarding_scan_selection(&m.store).unwrap())
+        }),
+    ];
+    let mut mixed = Vec::new();
+    for (name, read) in readers {
+        let machine = Machine::new(&["codex", "pi"], Some(r#"["claude_code"]"#));
+        let before = read(&machine);
+        let (store, roots) = (machine.store.clone(), machine.roots.clone());
+        settings_read_hook::after_read_of("prefer_shared_folders", move || {
+            let off = SharedFolderPreferenceSave::Off { answers: vec![] };
+            save_shared_folder_preference(&store, &roots, off).unwrap();
+            save_folder_selection(&store, &["pi".to_string()]).unwrap();
+        });
+
+        let beside = read(&machine);
+
+        let after = read(&machine);
+        assert_ne!(before, after, "{name}: the save landed");
+        if beside != before && beside != after {
+            mixed.push(name);
+        }
+    }
+    assert!(mixed.is_empty(), "{mixed:?}");
 }
 
 // ---------------------------------------------------------------------------
@@ -573,4 +666,74 @@ fn with_the_preference_off_a_harness_sees_its_own_folder_and_the_shared_one() {
     assert_eq!(catalog.seen_twice.len(), 1);
     assert_eq!(catalog.seen_twice[0].harness, "pi");
     assert_eq!(catalog.seen_twice[0].folders, ["agents_skills", "pi"]);
+}
+
+/// A harness's own copy that wins over the shared one hides what changes there: known
+/// of Amp and Command Code, the other way round for Gemini CLI, not known for Droid.
+/// With only the two shared folders on, neither copy is its own.
+#[test]
+fn a_harness_whose_own_copy_wins_is_told_apart() {
+    let installed = ["amp", "command_code", "gemini_cli", "droid", "claude_code"];
+    let machine = Machine::new(
+        &installed,
+        Some(r#"["agents_skills","claude_code","amp","command_code","gemini_cli","droid"]"#),
+    );
+    test_placement::prefer_shared_folders(&machine.store, false);
+    std::fs::create_dir_all(machine.roots.home.join(".agents")).unwrap();
+    let wins = |machine: &Machine| -> Vec<_> {
+        let lines = machine.catalog().seen_twice.into_iter();
+        lines
+            .map(|line| {
+                assert_eq!(line.behaviour, DuplicateBehaviour::Shadows);
+                (line.harness, line.own_copy_wins)
+            })
+            .collect()
+    };
+    assert_eq!(
+        wins(&machine),
+        [
+            ("amp", true),
+            ("command_code", true),
+            ("gemini_cli", false),
+            ("droid", false)
+        ]
+    );
+
+    test_placement::prefer_shared_folders(&machine.store, true);
+    let shared = ["agents_skills", "claude_code"].map(String::from);
+    save_folder_selection(&machine.store, &shared).unwrap();
+    assert_eq!(wins(&machine), [("amp", false)]);
+}
+
+/// Deep Agents Code reads both shared folders and loads no link out of them, which is
+/// what is deployed there: it sees none of it, and nothing twice. Were the folder
+/// deployed into as copies, it would.
+#[test]
+fn a_harness_that_loads_no_links_is_no_reader_of_a_folder_of_links() {
+    let machine = Machine::new(
+        &["codex", "claude_code", "deep_agents_code"],
+        Some(r#"["agents_skills","claude_code","deep_agents_code"]"#),
+    );
+    for prefer in [true, false] {
+        test_placement::prefer_shared_folders(&machine.store, prefer);
+        let catalog = machine.catalog();
+        for card in &catalog.folders {
+            let own = card.key == "deep_agents_code";
+            assert_eq!(card.served.contains(&"deep_agents_code"), own);
+            assert!(!card.readers.contains(&"deep_agents_code"), "{}", card.key);
+        }
+        assert!(catalog.seen_twice.is_empty(), "{:?}", catalog.seen_twice);
+    }
+
+    let mut claude = adapter_by_key("claude_code").unwrap().clone();
+    claude.supports_symlink = false;
+    test_overrides::shadow(claude);
+    let catalog = machine.catalog();
+    let card = catalog.folders.iter().find(|c| c.key == "claude_code");
+    assert_eq!(card.unwrap().readers, ["deep_agents_code"]);
+    assert_eq!(catalog.seen_twice.len(), 1);
+    assert_eq!(
+        catalog.seen_twice[0].folders,
+        ["claude_code", "deep_agents_code"]
+    );
 }
