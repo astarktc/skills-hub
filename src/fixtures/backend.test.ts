@@ -2346,6 +2346,43 @@ describe("folder settings", () => {
     expect((await preview()).global.moves).toBe(0);
   });
 
+  it("redeploy: a folder in Kilo's way is still asked about after sharing was on and off again", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.projects = [];
+    state.redeploy.moves = state.redeploy.moves.filter((move) => move.projectId === undefined);
+    const offer = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const before = await offer();
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    expect((await offer()).fingerprint).not.toBe(before.fingerprint);
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await handlers.saveSharedFolderPreference({ preference: "off", answers: asked.map(({ harness }) => ({ harness, on: true })) });
+    expect(await offer()).toEqual(before);
+
+    const { report } = await handlers.redeployDeployments(
+      { request: "offered", fingerprint: before.fingerprint },
+      sink<RedeployProgress>().channel,
+    );
+    const inTheWay = report.moves.filter((move) => move.status.status === "failed");
+    expect(inTheWay.map((move) => [move.path, move.status])).toEqual([
+      [
+        `${globalRoot("kilo_code")}/zod-schema-first`,
+        { status: "failed", error: expect.objectContaining({ code: "TARGET_EXISTS" }) },
+      ],
+    ]);
+    const [{ identity, folder_key, skill_id, path, rows }] = inTheWay;
+    const answered = await handlers.redeployDeployments(
+      {
+        request: "answered",
+        answers: [
+          { question: "occupied", project_id: null, skill_id, folder_key, path, row_ids: rows.map((row) => row.id), identity, decision: "overwrite" },
+        ],
+      },
+      sink<RedeployProgress>().channel,
+    );
+    expect(answered.report.moves.map((move) => [move.status.status, move.overwritten])).toEqual([["moved", true]]);
+    expect(answered.preview.global.moves).toBe(0);
+  });
+
   it("registry: Kilo's Deployment goes where the placement in force says, its edited copy still asked about", async () => {
     const { handlers } = backendFor("registry");
     const offer = async () => (await handlers.getRedeployLaunchCheck()).preview;

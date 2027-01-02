@@ -2400,8 +2400,15 @@ export function createFixtureBackend(
   const isPlanned = (move: FixtureRedeployMove) =>
     rowOf(move) !== undefined && (move.projectId === undefined || !waitsForSuccessor(move.tool));
 
-  /** What stands at a move's new place, by that place: a changed placement asks about another. */
-  const occupants = new WeakMap<FixtureRedeployMove, Map<string, Pick<FixtureRedeployMove, "occupied" | "newEntry" | "newContent">>>();
+  /**
+   * What the scenario states about a global row, by skill and key, for as long as the row
+   * is where it was: its move, and the new place the statement is about. Kept apart from
+   * the moves as grouped, where another row can answer for it or it has nowhere to go.
+   */
+  type Stated = { move: FixtureRedeployMove; to: string; there: Pick<FixtureRedeployMove, "occupied" | "newEntry" | "newContent"> };
+  const statedRows = new Map<string, Stated>();
+  const derivedMoves = new WeakSet<FixtureRedeployMove>();
+  const rowKey = (skillId: string, tool: string) => `${skillId}\n${tool}`;
   /**
    * The global moves the rows and the placement in force come to (Rust `redeploy::plan`):
    * one per skill and folder, of every reachable row recorded somewhere else than in the
@@ -2411,7 +2418,14 @@ export function createFixtureBackend(
    * are not counted. Projects place by themselves, so their moves stay as stated.
    */
   const placeMoves = () => {
-    const before = state.redeploy.moves.filter((move) => move.projectId === undefined);
+    for (const move of state.redeploy.moves) {
+      if (move.projectId !== undefined || derivedMoves.has(move)) continue;
+      const key = rowKey(move.skillId, move.tool);
+      const to = statedRows.get(key)?.to ?? move.to;
+      // As it stands now, where the move goes there: the folder can have been changed since.
+      if (move.to === to)
+        statedRows.set(key, { move, to, there: { occupied: move.occupied, newEntry: move.newEntry, newContent: move.newContent } });
+    }
     const placed: FixtureRedeployMove[] = [];
     for (const { dto } of state.skills) {
       const groups = new Map<string, FixtureRedeployMove[]>();
@@ -2420,7 +2434,10 @@ export function createFixtureBackend(
         if (!toolByKey(row.tool) || !reachable) continue;
         const folderKey = servingFolder(toolByKey(row.tool)!.key);
         const to = `${globalRoot(folderKey)}/${dto.name}`;
-        const stated = before.find((move) => move.skillId === dto.id && move.tool === row.tool);
+        const key = rowKey(dto.id, row.tool);
+        if (statedRows.get(key)?.move.from !== row.target_path) statedRows.delete(key);
+        const facts = statedRows.get(key);
+        const stated = facts?.move;
         if (row.target_path === to && !stated?.recordOnly) continue;
         // A copy changed since it was deployed is asked about, never removed silently.
         const edited = row.mode === "copy" && globalOccupant(row) === "foreign";
@@ -2433,12 +2450,10 @@ export function createFixtureBackend(
           to,
           ...(edited ? { edited } : {}),
         };
-        const places = occupants.get(move) ?? new Map();
-        occupants.set(move, places);
-        places.set(move.to, { occupied: move.occupied, newEntry: move.newEntry, newContent: move.newContent });
-        const here = places.get(to) ?? { occupied: foreignAt(to) >= 0 };
+        if (!stated) derivedMoves.add(move);
+        const here = facts?.to === to ? facts.there : { occupied: foreignAt(to) >= 0 };
         Object.assign(move, { occupied: undefined, newEntry: undefined, newContent: undefined, ...here });
-        Object.assign(move, { from: row.target_path, folderKey, to, joined: undefined });
+        Object.assign(move, { folderKey, to, joined: undefined });
         groups.set(folderKey, [...(groups.get(folderKey) ?? []), move]);
       }
       for (const moves of groups.values()) {
