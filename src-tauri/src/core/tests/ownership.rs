@@ -217,6 +217,8 @@ mod seams {
         mark_installed_in(&paths.roots, adapter_by_key(tool).unwrap());
         let store = SkillStore::new(dir.path().join("test.db"));
         store.ensure_schema().unwrap();
+        // Each harness's own folder, unless a case says otherwise.
+        crate::core::settings::test_placement::prefer_shared_folders(&store, false);
         let source = tempfile::tempdir().unwrap();
         fs::write(
             source.path().join("SKILL.md"),
@@ -1628,6 +1630,8 @@ mod provenance {
     fn store(base: &Path) -> SkillStore {
         let store = SkillStore::new(base.join("test.db"));
         store.ensure_schema().unwrap();
+        // Each harness's own folder, unless a case says otherwise.
+        crate::core::settings::test_placement::prefer_shared_folders(&store, false);
         store
     }
 

@@ -16,7 +16,7 @@ fn path_resolution_joins_adapter_dirs_onto_home() {
     let home = tempfile::tempdir().unwrap();
     let cases: [(&str, &str, &[&str]); 6] = [
         ("claude_code", ".claude/skills", &[".claude"]),
-        ("codex", ".codex/skills", &[".codex"]),
+        ("codex", ".agents/skills", &[".codex"]),
         ("cursor", ".cursor/skills", &[".cursor"]),
         // Amp keeps the skills convention dir Kimi left (round 20 #108); each
         // is detected by its own config root (Kimi's moved across releases).
@@ -44,8 +44,8 @@ fn path_resolution_joins_adapter_dirs_onto_home() {
 
 /// Every registry row's resolved global paths — skills dir, former dirs,
 /// detect dirs — as they stood before typed roots (round 20 ticket 01), with
-/// the round 20 #108 corrections (ticket 10, spec Q12) as the one deliberate
-/// edit since: each corrected row's old dir is its former dir. Typed roots
+/// the round 20 #108 corrections (tickets 10 and 12, spec Q12) as the one
+/// deliberate edit since: each corrected row's old dir is its former dir. Typed roots
 /// move no Deployment; a correction moves them only through the redeploy.
 #[test]
 fn every_existing_row_resolves_to_the_paths_it_always_has() {
@@ -75,7 +75,7 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
         ("agents_skills", ".agents/skills", &[], &[".agents"]),
         ("cursor", ".cursor/skills", &[], &[".cursor"]),
         ("claude_code", ".claude/skills", &[], &[".claude"]),
-        ("codex", ".codex/skills", &[], &[".codex"]),
+        ("codex", ".agents/skills", &[".codex/skills"], &[".codex"]),
         (
             "opencode",
             ".config/opencode/skills",
@@ -126,14 +126,24 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
         ("mistral_vibe", ".vibe/skills", &[], &[".vibe"]),
         ("mux", ".xum/skills", &[".mux/skills"], &[".mux", ".xum"]),
         ("openclaude", ".openclaude/skills", &[], &[".openclaude"]),
-        ("openhands", ".openhands/skills", &[], &[".openhands"]),
+        (
+            "openhands",
+            ".agents/skills",
+            &[".openhands/skills"],
+            &[".openhands"],
+        ),
         ("pi", ".pi/agent/skills", &[], &[".pi"]),
         ("qoder", ".qoder/skills", &[], &[".qoder"]),
         ("qoderwork", ".qoderwork/skills", &[], &[".qoderwork"]),
         ("qwen_code", ".qwen/skills", &[], &[".qwen"]),
         ("trae", ".trae/skills", &[], &[".trae"]),
         ("trae_cn", ".trae-cn/skills", &[], &[".trae-cn"]),
-        ("zencoder", ".zencoder/skills", &[], &[".zencoder"]),
+        (
+            "zencoder",
+            ".agents/skills",
+            &[".zencoder/skills"],
+            &[".zencoder"],
+        ),
         ("neovate", ".neovate/skills", &[], &[".neovate"]),
         ("pochi", ".pochi/skills", &[], &[".pochi"]),
         ("adal", ".adal/skills", &[], &[".adal"]),
@@ -144,7 +154,12 @@ fn every_existing_row_resolves_to_the_paths_it_always_has() {
             &[".kilocode", ".kilo"],
         ),
         ("roo_code", ".roo/skills", &[], &[".roo"]),
-        ("goose", ".config/goose/skills", &[], &[".config/goose"]),
+        (
+            "goose",
+            ".agents/skills",
+            &[".config/goose/skills"],
+            &[".config/goose"],
+        ),
         ("gemini_cli", ".gemini/skills", &[], &[".gemini"]),
         ("github_copilot", ".copilot/skills", &[], &[".copilot"]),
         ("droid", ".factory/skills", &[], &[".factory"]),
@@ -1254,7 +1269,12 @@ fn relabelled_harnesses_keep_their_stored_keys_and_folders() {
             Some(".codeium/windsurf/skills"),
         ),
         ("copaw", "QwenPaw", ".copaw/skill_pool", None),
-        ("zencoder", "Zencoder / Zenflow", ".zencoder/skills", None),
+        (
+            "zencoder",
+            "Zencoder / Zenflow",
+            ".agents/skills",
+            Some(".zencoder/skills"),
+        ),
     ];
     let under = |rel: &str| {
         let mut path = home.path().to_path_buf();
@@ -1504,7 +1524,7 @@ fn every_row_restates_its_brief_read_facts() {
             [Yes, No],
             P::Both,
             D::ShowsAll,
-            &[],
+            &[(".codex/skills", M::Default)],
         ),
         (
             "opencode",
@@ -1711,7 +1731,7 @@ fn every_row_restates_its_brief_read_facts() {
             [Yes, No],
             P::Shared,
             D::Shadows,
-            &[],
+            &[(".openhands/skills", M::Default)],
         ),
         (
             "pi",
@@ -1779,7 +1799,7 @@ fn every_row_restates_its_brief_read_facts() {
             [Yes, Yes],
             P::Unknown,
             D::Unknown,
-            &[],
+            &[(".zencoder/skills", M::Default)],
         ),
         (
             "neovate",
@@ -1836,7 +1856,10 @@ fn every_row_restates_its_brief_read_facts() {
             [Yes, Yes],
             P::Unknown,
             D::Unknown,
-            &[(".agents/plugins", M::Default)],
+            &[
+                (".agents/plugins", M::Default),
+                (".config/goose/skills", M::Unknown),
+            ],
         ),
         (
             "gemini_cli",

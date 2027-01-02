@@ -149,11 +149,12 @@ pub fn run() {
                 ),
             }
 
-            // Once: a pre-1.4.0 harness selection becomes the folder selection
-            // (a folder is on when any harness it serves was selected). Until it
-            // has, the settings reader translates the old row on every read; a
-            // corrupt old row stays a refusal until the operator saves again.
-            match core::settings::migrate_tool_selection_to_folders(&store) {
+            // Once: the selection an older version stored becomes the folders that
+            // serve the selected harnesses (a folder is on when any harness it
+            // serves was selected). Until it has, the settings reader translates the
+            // old row on every read; a corrupt old row stays a refusal until the
+            // operator saves again. It deploys and moves nothing.
+            match core::settings::migrate_selection_to_serving_folders(&store) {
                 Ok(false) => {}
                 Ok(true) => log::info!("translated the saved harness selection to folders"),
                 Err(err) => log::warn!(

@@ -32,7 +32,7 @@ import type {
   OriginalOutcome,
 } from "../components/skills/types";
 import { invalidReasonText } from "./addFlow";
-import { importGroupKind, isImportTargetFailure, type ImportGroupKind } from "./reportOutcome";
+import { harnessesHolding, importGroupKind, isImportTargetFailure, type ImportGroupKind } from "./reportOutcome";
 import { defaultImportVariantPath } from "./skillPresentation";
 
 type Translate = (key: string, opts?: Record<string, unknown>) => string;
@@ -166,6 +166,7 @@ export const GROUP_FATE_KEY: Readonly<Record<GroupFate, string>> = {
 export type ReviewCopy = {
   path: string;
   tool: string;
+  /** The harnesses whose folder it is in, labelled and joined. */
   toolLabel: string;
   description: string | null;
   modifiedAt: number | null;
@@ -282,11 +283,11 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
         : chosen ? "chosenLeft" : "leftInPlace";
 
   for (const group of plan.groups) {
-    const harnesses = unique(group.variants.map((variant) => labelOf(labels, variant.tool)));
+    const harnesses = unique(group.variants.flatMap(harnessesHolding).map((tool) => labelOf(labels, tool)));
     const base = (variant: OnboardingVariant) => ({
       path: variant.path,
       tool: variant.tool,
-      toolLabel: labelOf(labels, variant.tool),
+      toolLabel: harnessesHolding(variant).map((tool) => labelOf(labels, tool)).join(t("common.listSeparator")),
       description: variant.description,
       modifiedAt: variant.modified_at,
       linkTarget: variant.is_link ? variant.link_target : null,
@@ -319,7 +320,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       const chosen = variant.path === chosenPath;
       if (checked && same) {
         identical += 1;
-        identicalHarnesses.push(labelOf(labels, variant.tool));
+        identicalHarnesses.push(...harnessesHolding(variant).map((tool) => labelOf(labels, tool)));
       }
       const fate: CopyFate | null = !checked
         ? null
@@ -327,7 +328,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
           ? originalFate(chosen)
           : removeOthers
             ? "removed"
-            : autoDeploy && deployTools.includes(variant.tool)
+            : autoDeploy && harnessesHolding(variant).some((tool) => deployTools.includes(tool))
               ? "askFirst"
               : "leftInPlace";
       return { ...base(variant), sameAsManaged: null, chosen, fate };
@@ -375,7 +376,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
     counts: {
       skills: plan.group_count,
       copies: plan.copy_count,
-      harnesses: unique(plan.groups.flatMap((group) => group.variants.map((variant) => variant.tool))).length,
+      harnesses: unique(plan.groups.flatMap((group) => group.variants.flatMap(harnessesHolding))).length,
       invalid: plan.invalid.length,
     },
     importRows,
@@ -423,9 +424,9 @@ const isCollision = (row: BatchTargetOutcome) =>
 
 /**
  * The Result step's rows, one per group in the report's order: imported
- * (where it was deployed, and what happened to each original per harness),
- * replaced / kept / skipped as its settled targets say — a skipped target is
- * a neutral line with its reason (disabled, not installed), never folded into
+ * (where it was deployed, and what happened to each original, naming every
+ * harness that shares it), replaced / kept / skipped as its settled targets
+ * say — a skipped target is a neutral line with its reason (disabled, not installed), never folded into
  * a success — or failed (the typed error in words, Retry). A different copy
  * kept in a group the operator chose to keep (`keptByChoice`) needs no
  * attention.
@@ -480,7 +481,7 @@ export function importResultRows(
     }
     if (status.status === "imported") {
       const by = (kindOf: OriginalOutcome["status"]["status"]) =>
-        status.originals.filter((original) => original.status.status === kindOf).map((original) => original.tool);
+        status.originals.filter((original) => original.status.status === kindOf).flatMap(harnessesHolding);
       const removed = by("removed");
       const left = by("left_in_place");
       const kept = by("kept_divergent");
@@ -496,9 +497,9 @@ export function importResultRows(
         const error = original.status.error;
         lines.push(
           error.code === "IDENTITY_UNKNOWN"
-            ? t("importReview.result.identityUnknown", { harness: labelOf(labels, original.tool) })
+            ? t("importReview.result.identityUnknown", { harness: list(harnessesHolding(original)) })
             : t("importReview.result.removeFailed", {
-                harness: labelOf(labels, original.tool),
+                harness: list(harnessesHolding(original)),
                 reason: describeCommandError(error, t) ?? "",
               }),
         );

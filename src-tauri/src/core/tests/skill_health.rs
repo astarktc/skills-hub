@@ -522,16 +522,18 @@ fn a_kept_delete_records_delete_incomplete_with_the_failed_targets_error() {
 #[test]
 fn a_failed_first_sync_records_an_error_row_that_owns_nothing() {
     let f = fixture();
-    crate::core::tool_adapters::mark_installed_in(&f.paths.roots, claude());
+    let pi = crate::core::tool_adapters::adapter_by_key("pi").unwrap();
+    crate::core::tool_adapters::mark_installed_in(&f.paths.roots, pi);
     // A file where the Tool's skills dir should be: the sync cannot land.
-    let root = crate::core::tool_adapters::skills_dir_in(&f.paths.roots, claude());
+    let root = crate::core::tool_adapters::skills_dir_in(&f.paths.roots, pi);
+    fs::create_dir_all(root.parent().unwrap()).unwrap();
     fs::write(&root, "not a directory").unwrap();
 
     let outcomes = sync_skills_to_planned_tools(
         &f.store,
         &central_repo_of(&f.store),
         &[f.batch_skill()],
-        &[planned(claude(), &root)],
+        &[planned(pi, &root)],
         &policy(Vec::new()),
         1000,
         |_| {},
@@ -542,7 +544,7 @@ fn a_failed_first_sync_records_an_error_row_that_owns_nothing() {
     ));
     let row = f
         .store
-        .get_skill_target(&f.id, "claude_code")
+        .get_skill_target(&f.id, "pi")
         .unwrap()
         .expect("a failed first sync records a row");
     assert_eq!(row.status, SyncStatus::Error);
@@ -841,13 +843,9 @@ fn onboarding_discovery_sees_past_a_row_that_owns_nothing() {
         1000,
         |_| {},
     );
-    assert!(f
-        .store
-        .get_skill_target(&f.id, "claude_code")
-        .unwrap()
-        .is_some());
+    let marker = f.store.get_skill_target(&f.id, "claude_code").unwrap();
     assert!(
-        f.store.list_owned_skill_target_paths().unwrap().is_empty(),
+        !marker.expect("the marker").owns_artifact(),
         "a marker is not a managed target"
     );
 }

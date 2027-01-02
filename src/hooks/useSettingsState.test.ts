@@ -76,6 +76,8 @@ function appSettings(overrides?: Partial<AppSettings>): AppSettings {
     git_cache_ttl_secs: 12,
     github_token_set: true,
     auto_sync_enabled: true,
+    prefer_shared_folders: true,
+    both_folders: "agents",
     global_selected_tools: null,
     global_selected_tools_corrupt: false,
     scan_selected_tools_only: true,

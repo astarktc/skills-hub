@@ -97,6 +97,8 @@ function appSettings(overrides?: Partial<AppSettings>): AppSettings {
     git_cache_ttl_secs: 60,
     github_token_set: false,
     auto_sync_enabled: true,
+    prefer_shared_folders: true,
+    both_folders: "agents",
     global_selected_tools: null,
     global_selected_tools_corrupt: false,
     scan_selected_tools_only: true,
@@ -1225,7 +1227,7 @@ describe("useSyncOrchestration selection of a shared Deployment folder", () => {
     newly_installed: [],
   };
   const folderOf = (key: string) => FOLDER_STATUS.tools.find((info) => info.key === key)?.folder_key;
-  // Rust `settings::folders_serving`: first-seen order, unknown keys dropped.
+  // Rust `settings::SelectionRow::folders`: first-seen order, unknown keys dropped.
   const foldersServing = (harnesses: readonly string[]) => [
     ...new Set(harnesses.map(folderOf).filter((folder): folder is string => folder !== undefined)),
   ];
@@ -1234,9 +1236,9 @@ describe("useSyncOrchestration selection of a shared Deployment folder", () => {
     folders.flatMap((folder) => FOLDER_STATUS.tools.filter((info) => info.folder_key === folder).map((info) => info.key));
 
   /**
-   * The settings store as Rust keeps it: `global_selected_folders_v2`, and the
-   * pre-1.4.0 `global_selected_tools_v1` translated on read until the first
-   * save writes v2 (a folder is on when any harness it serves was selected).
+   * The settings store as Rust keeps it: the folders serving the selected
+   * harnesses (`v2` here), and an older harness row translated on read until the
+   * first save writes them (a folder is on when any harness it serves was selected).
    */
   function stubFolderBackend(stored: { v1?: string[]; v2?: string[] }) {
     const store = { ...stored };

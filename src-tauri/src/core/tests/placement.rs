@@ -63,10 +63,15 @@ fn every_shared_dir_has_its_folder_key() {
         .chain(constituents_of(VirtualGroup::AgentsStandard).map(ToolAdapter::key))
         .collect();
     let expected: Vec<(ScopeKind, &str, &str)> = vec![
-        // No two global rows share a skills dir since #108 moved Kimi Code
-        // off Amp's `~/.config/agents/skills` (round 20 ticket 10); the plain
-        // shared-folder rule is pinned on that pre-#108 shape in
-        // `amp_and_kimi_are_served_by_one_folder`.
+        // Codex, OpenHands, Zencoder and Goose deploy to the AGENTS folder (Q12).
+        // No two other global rows share a skills dir since #108 moved Kimi Code
+        // off Amp's `~/.config/agents/skills`; the plain shared-folder rule is
+        // pinned on that pre-#108 shape in `amp_and_kimi_are_served_by_one_folder`.
+        (
+            ScopeKind::Global,
+            "/home/op/.agents/skills",
+            "agents_skills",
+        ),
         // The AGENTS group owns `<project>/.agents/skills`.
         (ScopeKind::Project, ".agents/skills", "agents_skills"),
         (ScopeKind::Project, ".qoder/skills", "qoder"),
@@ -150,7 +155,13 @@ fn every_harness_is_served_by_its_own_folder() {
             );
             if scope == ScopeKind::Global {
                 assert!(layout.folder_of(adapter.key()).is_some());
-                assert!(layout.arrivals(adapter.key()).is_empty());
+                // Only what was deployed before a harness joined a shared folder is
+                // anywhere else (Q12).
+                let joined: &[&str] = match adapter.key() {
+                    "agents_skills" => &["codex", "openhands", "zencoder", "goose"],
+                    _ => &[],
+                };
+                assert_eq!(layout.arrivals(adapter.key()), joined);
             }
         }
     }
@@ -169,6 +180,13 @@ fn unknown_keys_and_project_less_harnesses_have_no_folder() {
     assert_eq!(own_folder(ScopeKind::Project, "workbuddy"), None);
     assert_eq!(row_folder(ScopeKind::Global, "kimi_cli"), "amp");
     assert_eq!(row_folder(ScopeKind::Project, "trae_cn"), "trae");
+    // Codex joined the AGENTS folder by a correction: its older rows did not.
+    assert_eq!(
+        own_folder(ScopeKind::Global, "codex"),
+        Some("agents_skills")
+    );
+    assert_eq!(row_folder(ScopeKind::Global, "codex"), "codex");
+    assert_eq!(row_folder(ScopeKind::Project, "codex"), "agents_skills");
 }
 
 /// The serving rule (spec Q15/Q16) over what a harness is known to read: its
@@ -272,9 +290,8 @@ fn a_copy_only_harness_is_not_served_by_a_folder_of_links() {
     );
 }
 
-/// The operator's machine with the preference on: two folders. Codex's own folder
-/// is still `~/.codex/skills`, as the registry has it; ticket 12's pull request 2
-/// makes it `~/.agents/skills`, after which Codex no longer arrives there.
+/// The operator's machine with the preference on: two folders. What was deployed for
+/// Codex and Pi before is elsewhere, and arrives with the redeploy.
 #[test]
 fn the_operators_machine_is_served_by_two_folders_with_the_preference_on() {
     let (roots, settings) = (&roots(), &shared_folders(SharedFolder::Agents));
@@ -325,21 +342,25 @@ fn a_folder_is_reached_through_the_harnesses_it_serves_and_those_it_belongs_to()
 
 /// Who reads a folder follows from a harness's own dir and read facts, whatever
 /// serves it: Pi goes on reading its own folder, and Codex, which lists every
-/// copy, shows a skill left in its own beside the one it is served.
+/// copy, shows a skill left in the folder it had before beside the one it is served.
 #[test]
 fn a_harness_goes_on_reading_its_own_folder() {
     let roots = roots();
     let installed = InstalledSet::from_keys(["claude_code", "codex", "pi"]);
-    let dir = |key: &str| adapter_by_key(key).unwrap().skills_dir.resolve(&roots);
-    let readers = |key: &str| readers_of_global_dir(&roots, &installed, &dir(key));
-    assert_eq!(readers("pi"), ["pi"]);
-    assert_eq!(readers("codex"), ["codex"]);
-    assert_eq!(readers("agents_skills"), ["codex", "pi"]);
-    let twice = |left: &str| {
-        duplicate_readers_of_global_dirs(&roots, &installed, &dir(left), &dir("agents_skills"))
+    let dir = |rel: &str| {
+        let mut dir = roots.home.clone();
+        dir.extend(rel.split('/'));
+        dir
     };
-    assert_eq!(twice("codex"), ["codex"]);
-    assert!(twice("pi").is_empty(), "Pi shows one of the two");
+    let (pi, codex, agents) = (".pi/agent/skills", ".codex/skills", ".agents/skills");
+    let readers = |rel: &str| readers_of_global_dir(&roots, &installed, &dir(rel));
+    assert_eq!(readers(pi), ["pi"]);
+    assert_eq!(readers(codex), ["codex"]);
+    assert_eq!(readers(agents), ["codex", "pi"]);
+    let twice =
+        |left: &str| duplicate_readers_of_global_dirs(&roots, &installed, &dir(left), &dir(agents));
+    assert_eq!(twice(codex), ["codex"]);
+    assert!(twice(pi).is_empty(), "Pi shows one of the two");
 
     // The layout's readers say the same: Pi, served by `.agents`, still reads its
     // own folder when that serves a harness sharing it.
@@ -363,17 +384,22 @@ fn a_harness_goes_on_reading_its_own_folder() {
     );
 }
 
-/// The operator's machine (Claude Code, Codex and Pi installed): every
-/// harness its own folder; the `.agents` folder is read by Codex and Pi.
+/// The operator's machine (Claude Code, Codex and Pi installed) with the preference
+/// off: every harness its own folder, which for Codex is the `.agents` one; Pi reads
+/// that too.
 #[test]
 fn the_operators_machine_places_three_own_folders() {
     let roots = roots();
     let installed = InstalledSet::from_keys(["claude_code", "codex", "pi"]);
     let layout = global(&roots, &installed);
 
-    for key in ["claude_code", "codex", "pi"] {
+    for (key, own) in [
+        ("claude_code", "claude_code"),
+        ("codex", "agents_skills"),
+        ("pi", "pi"),
+    ] {
         let folder = layout.folder_of(key).expect("placed");
-        assert_eq!(folder.key, key);
+        assert_eq!(folder.key, own);
         assert_eq!(folder.served, vec![key]);
         assert_eq!(folder.mode, DeployMode::Link);
         assert_eq!(
@@ -382,9 +408,8 @@ fn the_operators_machine_places_three_own_folders() {
         );
     }
     let agents = layout.folder("agents_skills").expect("agents folder");
-    assert!(agents.served.is_empty(), "nothing detects `~/.agents`");
     assert_eq!(agents.undetected, {
-        let mut undetected = vec!["agents_skills"];
+        let mut undetected = vec!["agents_skills", "openhands", "zencoder", "goose"];
         undetected.extend(
             crate::core::tool_adapters::reader_only_harnesses()
                 .iter()
@@ -392,7 +417,7 @@ fn the_operators_machine_places_three_own_folders() {
         );
         undetected
     });
-    assert_eq!(agents.readers, vec!["codex", "pi"]);
+    assert_eq!(agents.readers, vec!["pi"]);
     let claude = layout.folder("claude_code").unwrap();
     assert!(
         claude.readers.is_empty(),

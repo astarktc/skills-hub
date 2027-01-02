@@ -279,11 +279,22 @@ export type AppSettings = {
 	github_token_set: boolean | null,
 	auto_sync_enabled: boolean,
 	/**
+	 *  The shared-folder preference: each harness is served by a shared skills
+	 *  folder it reads by default, where there is one (spec Q15). Read-only here: no
+	 *  [`SettingUpdate`] writes it.
+	 */
+	prefer_shared_folders: boolean,
+	/**
+	 *  The both-folders choice: which shared folder serves a harness that reads
+	 *  both (spec Q16). Read-only here too.
+	 */
+	both_folders: SharedFolder,
+	/**
 	 *  `None` = never configured (distinct from an empty selection). The
 	 *  selection is stored as Deployment folder keys; this is every harness a
-	 *  selected folder serves (`core::placement`) — folder by folder in the
-	 *  stored order, each folder's harnesses in registry order — so two
-	 *  harnesses sharing one folder are on or off together. Keys the registry
+	 *  selected folder serves (`core::placement`), detected or not — folder by
+	 *  folder in the stored order, each folder's harnesses in registry order — so
+	 *  two harnesses served by one folder are on or off together. Keys the registry
 	 *  no longer knows are pruned on read (round 12 D2).
 	 */
 	global_selected_tools: string[] | null,
@@ -650,7 +661,7 @@ export type DestinationRefusal =
  *  The new place is, holds, leads to or lies in the folder a skill was added
  *  from (`resolved`, a `local` skill's source): the operator's own, so nothing
  *  is written there, taken over as a Deployment, or replaced. Raised by the
- *  redeploy, and by a global deploy to the place one of its moves waits for.
+ *  redeploy, and by a global deploy to a shared folder.
  */
 "localSource" |
 /**
@@ -664,7 +675,7 @@ export type DestinationRefusal =
  *  place itself) could not be read, so whether writing at the new place would
  *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
  *  said to be in the way. Raised by the redeploy, and about a local source by a
- *  global deploy to the place one of its moves waits for.
+ *  global deploy to a shared folder.
  */
 "useUnknown" |
 /**
@@ -673,7 +684,13 @@ export type DestinationRefusal =
  *  there is the project's, so Import neither deploys over it nor removes it.
  *  Raised by Onboarding import.
  */
-"projectDeployment";
+"projectDeployment" |
+/**
+ *  Another skill's live global Deployment is recorded at the place (`resolved`), or
+ *  is the entry there under another path: Import neither deploys over it nor
+ *  removes it. Raised by Onboarding import.
+ */
+"recordedDeployment";
 
 /**
  *  What the operator asked to disable or enable. Crosses the wire as itself:
@@ -895,10 +912,11 @@ targets: BatchTargetOutcome[];
  */
 forced_tools: string[];
 /**
- *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); only
- *  the divergent siblings (kept in place) when auto-sync is on — the
- *  identical ones are the `targets`.
+ *  Originals settled, one per copy: every variant still present when
+ *  auto-sync is off (removed, left in place or kept divergent). When it is on,
+ *  the divergent siblings (kept in place) and an identical one in a folder that
+ *  serves none of its Tools, which no target took over (`LeftInPlace`); the
+ *  other identical ones are the `targets`.
  */
 originals: OriginalOutcome[] } |
 /**
@@ -1495,7 +1513,10 @@ export type OnboardingPlan = {
 	total_tools_scanned: number,
 	/**  Name-groups ("skills") in `groups`. */
 	group_count: number,
-	/**  Copies across every group: one per (Tool, directory) variant. */
+	/**
+	 *  Copies across every group: one per folder on disk, however many scanned
+	 *  Tools it is found for (`total_tools_scanned` counts those).
+	 */
 	copy_count: number,
 	/**  Sorted by name. */
 	groups: OnboardingGroup[],
@@ -1529,7 +1550,13 @@ export type OnboardingSelectionDto = {
 };
 
 export type OnboardingVariant = {
+	/**  The harness it was found for: the first one scanned, in registry order. */
 	tool: string,
+	/**
+	 *  The other scanned harnesses whose folder it is in too (several deploy to
+	 *  `~/.agents/skills`, or a folder is a link to another's): one copy, one variant.
+	 */
+	also_in: string[],
 	name: string,
 	path: string,
 	fingerprint: string | null,
@@ -1564,6 +1591,11 @@ export type OnlineSkillDto = {
 export type OriginalOutcome = {
 	path: string,
 	tool: string,
+	/**
+	 *  The other scanned harnesses whose folder it was in
+	 *  (`OnboardingVariant::also_in`): one original, one outcome, for all of them.
+	 */
+	also_in: string[],
 	status: OriginalStatus,
 };
 
@@ -2500,6 +2532,16 @@ export type SettingsBounds = {
 	git_cache_ttl_secs: IntRange,
 	ui_zoom_level: FloatRange,
 };
+
+/**
+ *  Which of the two shared skills folders serves a harness that reads both by
+ *  default (spec Q16: one global choice, never per harness).
+ */
+export type SharedFolder =
+/**  `~/.agents/skills`. */
+"agents" |
+/**  `~/.claude/skills`. */
+"claude";
 
 export type SkillFileEntry = {
 	path: string,

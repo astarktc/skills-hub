@@ -69,3 +69,7 @@ surfaces. Agree the interaction and transition for old records first; the full U
     `useSharedDirConfirmation`, which knows only `shared_with` siblings and not other readers (Q19).
   - This ticket makes BACKLOG #126 and #64 (4) cheaper. The scope of the new-harness offer is now covered above.
   - **Order:** core parts not beside 14's (`skill_disable.rs`, the catalog, the bindings).
+- 2027-01-02 (PR #39 review, `9e8659f7`): exercise the inspector with an unmoved Pi or Codex row **and** its
+  new shared-folder mark. Both can carry the same `mark.tool`. `TargetsSection.tsx` uses that key for the first
+  matching mark, list identity, actions and Undo. Check that each action and its report address the folder shown,
+  including when both locations have Deployments. Required before release.

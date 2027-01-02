@@ -122,6 +122,8 @@ fn fixture(tools: &[&str]) -> Fixture {
     }
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     let source = tempfile::tempdir().expect("source");
     fs::write(source.path().join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
     let installed =
@@ -224,8 +226,8 @@ fn item_for<'a>(
 
 #[test]
 fn disabling_a_pair_removes_the_artifact_and_keeps_the_row_disabled() {
-    let f = fixture(&["claude_code", "codex"]);
-    f.sync(&["claude_code", "codex"]);
+    let f = fixture(&["claude_code", "opencode"]);
+    f.sync(&["claude_code", "opencode"]);
     let target = f.global_path(".claude/skills");
     assert!(exists_any(&target));
 
@@ -242,7 +244,7 @@ fn disabling_a_pair_removes_the_artifact_and_keeps_the_row_disabled() {
     assert!(!exists_any(&target), "artifact gone");
     assert_eq!(f.status("claude_code"), Some(SyncStatus::Disabled));
     assert_eq!(
-        f.status("codex"),
+        f.status("opencode"),
         Some(SyncStatus::Synced),
         "other Tools untouched"
     );
@@ -251,8 +253,8 @@ fn disabling_a_pair_removes_the_artifact_and_keeps_the_row_disabled() {
 
 #[test]
 fn a_disabled_pair_survives_refresh_and_propagation() {
-    let f = fixture(&["claude_code", "codex"]);
-    f.sync(&["claude_code", "codex"]);
+    let f = fixture(&["claude_code", "opencode"]);
+    f.sync(&["claude_code", "opencode"]);
     disable_targets(
         &f.store,
         &central_repo_of(&f.store),
@@ -560,7 +562,7 @@ fn disabling_a_skill_covers_global_targets_and_project_assignments() {
 
 #[test]
 fn a_disabled_skill_is_never_rematerialised_by_any_automatic_pass() {
-    let f = fixture(&["claude_code", "codex"]);
+    let f = fixture(&["claude_code", "opencode"]);
     f.sync(&["claude_code"]);
     let project = project(&f, "claude_code");
     assign_skill_to_project_tools(
@@ -581,7 +583,7 @@ fn a_disabled_skill_is_never_rematerialised_by_any_automatic_pass() {
     )
     .unwrap();
 
-    // Refresh: codex was never a target; it must not become one.
+    // Refresh: OpenCode was never a target; it must not become one.
     let targets = f.refresh_all();
     assert!(
         targets.iter().all(|(_, status)| matches!(
@@ -592,11 +594,11 @@ fn a_disabled_skill_is_never_rematerialised_by_any_automatic_pass() {
         )),
         "{targets:?}"
     );
-    assert_eq!(f.status("codex"), None);
-    assert!(!exists_any(&f.global_path(".codex/skills")));
+    assert_eq!(f.status("opencode"), None);
+    assert!(!exists_any(&f.global_path(".config/opencode/skills")));
 
     // The global batch (every operator sync and Onboarding import's first sync).
-    let outcomes = f.sync(&["claude_code", "codex"]);
+    let outcomes = f.sync(&["claude_code", "opencode"]);
     assert!(outcomes.iter().all(skipped_disabled), "{outcomes:?}");
 
     // Project re-sync skips the disabled row.
@@ -2051,7 +2053,7 @@ fn an_unanswered_enable_collision_leaves_a_failed_removals_row_as_it_was() {
             let case = format!("preference {prefer_shared}, {decision:?}");
             let f = fixture(&["claude_code"]);
             if prefer_shared {
-                test_placement::prefer_shared_folders(&f.store);
+                test_placement::prefer_shared_folders(&f.store, true);
             }
             f.sync(&["claude_code"]);
             let path = f.global_path(".claude/skills");

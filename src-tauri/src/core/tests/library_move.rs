@@ -135,6 +135,8 @@ fn fixture(tools: &[&str]) -> Fixture {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     let paths = InstallerPaths {
         roots: HostRoots::under_home(&dir.path().join("home")),
         central_dir: central_repo_of(&store),

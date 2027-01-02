@@ -433,7 +433,7 @@ pub enum DestinationRefusal {
     /// The new place is, holds, leads to or lies in the folder a skill was added
     /// from (`resolved`, a `local` skill's source): the operator's own, so nothing
     /// is written there, taken over as a Deployment, or replaced. Raised by the
-    /// redeploy, and by a global deploy to the place one of its moves waits for.
+    /// redeploy, and by a global deploy to a shared folder.
     LocalSource,
     /// Another live Deployment is recorded at the new place (`resolved`), and
     /// what is there is not what this move would deploy: replacing it would
@@ -443,13 +443,17 @@ pub enum DestinationRefusal {
     /// place itself) could not be read, so whether writing at the new place would
     /// change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
     /// said to be in the way. Raised by the redeploy, and about a local source by a
-    /// global deploy to the place one of its moves waits for.
+    /// global deploy to a shared folder.
     UseUnknown,
     /// A project's live assignment records the place, or its entry: a folder that
     /// is a global one as well (the home folder registered as a project). What is
     /// there is the project's, so Import neither deploys over it nor removes it.
     /// Raised by Onboarding import.
     ProjectDeployment,
+    /// Another skill's live global Deployment is recorded at the place (`resolved`), or
+    /// is the entry there under another path: Import neither deploys over it nor
+    /// removes it. Raised by Onboarding import.
+    RecordedDeployment,
 }
 
 /// Why Move Library folder refused a destination (the backend classifies;

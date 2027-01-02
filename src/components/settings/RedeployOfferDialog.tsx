@@ -11,8 +11,8 @@ type RedeployOfferDialogProps = {
   labelOf: (toolId: string) => string;
   /** Move now: the redeploy runs under the lifecycle, for the work `shown` here. */
   onAccept: (shown: RedeployPreview) => void;
-  /** Not now (Cancel, Escape, an outside press): nothing moves; the Harnesses pane keeps the line. */
-  onDecline: () => void;
+  /** Not now (Cancel, Escape, an outside press), for the work `shown` here: nothing moves; the Harnesses pane keeps the line. */
+  onDecline: (shown: RedeployPreview) => void;
   t: TFunction;
 };
 
@@ -37,7 +37,9 @@ const RedeployOfferDialog = ({ layer, labelOf, onAccept, onDecline, t }: Redeplo
       onConfirm={() => {
         if (preview) onAccept(preview);
       }}
-      onCancel={onDecline}
+      onCancel={() => {
+        if (preview) onDecline(preview);
+      }}
       confirmDisabled={!layer}
     >
       {copy ? (

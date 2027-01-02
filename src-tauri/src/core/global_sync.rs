@@ -547,18 +547,6 @@ struct BatchRow {
     id: Option<String>,
 }
 
-impl RowSelection<'_> {
-    /// Whether Enable took a row of `skill_id` with such a key out of the store.
-    fn takes(self, skill_id: &str, wanted: impl Fn(&str) -> bool) -> bool {
-        match self {
-            RowSelection::Stored => false,
-            RowSelection::FirstSync(plan, _) => plan
-                .iter()
-                .any(|row| row.skill_id == skill_id && wanted(&row.key)),
-        }
-    }
-}
-
 impl BatchRow {
     fn identity(&self) -> RowIdentity<'_> {
         RowIdentity {
@@ -655,8 +643,9 @@ fn batch_rows(
 /// keyed by the folder, unless the folder is off by the rows that belong in it
 /// ([`turned_off_elsewhere`]). A Deployment that waits for the redeploy in another
 /// folder holds nothing back: both are recorded, and the redeploy settles them. What
-/// is written at the place such a move waits for is admitted by the redeploy's own
-/// local-source rule (`redeploy::refuse_taking_a_source`).
+/// is written in a **shared** folder, where a deploy may go for a harness that had its
+/// own, is admitted by the redeploy's local-source rule whatever waits
+/// (`redeploy::refuse_taking_a_source`).
 /// Failures are isolated per row — one bad row never aborts the batch. Unlocked
 /// internal seam — callers reach it through an entry point that has already taken the
 /// mutation guard. Production reaches it through [`sync_skills_to_tools_unlocked`];
@@ -672,7 +661,7 @@ pub(crate) fn sync_skills_to_planned_tools(
     on_progress: impl FnMut(BatchProgress),
 ) -> Vec<BatchTargetOutcome> {
     run_planned(
-        // No move waits for a folder a test fabricates, so nothing is read there.
+        // Only a source recorded from `~` is looked for under it.
         &HostRoots::under_home(Path::new("/nowhere")),
         store,
         central_dir,
@@ -807,8 +796,6 @@ fn run_planned(
                 || (!target.by_identity
                     && acted.iter().all(no_row)
                     && turned_off_elsewhere(stored, target));
-            let move_waits = stored.iter().any(|row| target.awaits(&row.tool))
-                || selection.takes(&skill.skill_id, |key| target.awaits(key));
             for row in &acted {
                 let status = if folder_off {
                     BatchTargetStatus::Skipped {
@@ -826,7 +813,7 @@ fn run_planned(
                 } else {
                     let deployed = row_evidence(stored, target, skill, row, record.as_ref());
                     let admit = || {
-                        if !move_waits {
+                        if !placement::is_shared_folder(&target.folder_key) {
                             return Ok(());
                         }
                         let (library, dest) = (&skill.source_path, destination(target, skill));

@@ -596,6 +596,19 @@ export const isImportTargetFailure = (row: BatchTargetOutcome) =>
   (row.status.status === "failed" && row.status.error.code !== "TARGET_EXISTS") ||
   (row.status.status === "skipped" && row.status.error.code === "TOOL_NOT_WRITABLE");
 
+/**
+ * A target Import left alone because another Deployment is at its place, a project's
+ * or another skill's: by design, and never to retry. An ordinary deploy, which a Retry
+ * is, has no such rule and could replace it.
+ */
+const isProtectedPlaceSkip = ({ status }: BatchTargetOutcome) =>
+  status.status === "skipped" &&
+  status.error.code === "DESTINATION_REFUSED" &&
+  (status.error.reason === "projectDeployment" || status.error.reason === "recordedDeployment");
+
+/** Every scanned harness whose folder holds the copy, the one it was found for first: several can share one. */
+export const harnessesHolding = (copy: { tool: string; also_in: readonly string[] }): string[] => [copy.tool, ...copy.also_in];
+
 export function importGroupKind(status: ImportGroupStatus): ImportGroupKind {
   if (status.status !== "replaced") return status.status;
   const rows = status.targets;
@@ -1443,12 +1456,7 @@ export function importOutcome(
       // The same skip policy as the bulk sync fold: a Disabled pair is
       // skipped by design, silently — never a sync failure.
       if (isDisabledSkip(target)) continue;
-      // A project's Deployment is there: left by design, never a failure to retry.
-      if (
-        target.status.status === "skipped" &&
-        target.status.error.code === "DESTINATION_REFUSED" &&
-        target.status.error.reason === "projectDeployment"
-      ) {
+      if (target.status.status === "skipped" && isProtectedPlaceSkip(target)) {
         out.notes.push(`${name}: ${errorMessage(ctx, target.status.error)}`);
         continue;
       }
@@ -1482,12 +1490,13 @@ export function importOutcome(
       });
     }
     const keptByChoice = ctx.keptByChoice?.has(name) ?? false;
-    const keptTools: string[] = [];
+    const kept: string[][] = [];
     for (const original of originals) {
-      const tool = label(ctx, original.tool);
+      const labels = harnessesHolding(original).map((tool) => label(ctx, tool));
+      const tool = labels.join(t("common.listSeparator"));
       if (original.status.status === "kept_divergent") {
         if (keptByChoice) {
-          keptTools.push(tool);
+          kept.push(labels);
           continue;
         }
         divergent++;
@@ -1508,12 +1517,12 @@ export function importOutcome(
         });
       }
     }
-    if (keptTools.length > 0) {
-      const harnesses = [...new Set(keptTools)];
+    if (kept.length > 0) {
+      const harnesses = [...new Set(kept.flat())];
       out.notes.push(
         t("outcome.keptDifferentLine", {
           name,
-          count: keptTools.length,
+          count: kept.length,
           harnesses: harnesses.join(t("common.listSeparator")),
         }),
       );

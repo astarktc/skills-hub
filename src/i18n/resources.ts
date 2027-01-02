@@ -262,15 +262,17 @@ export const resources = {
           cannotReplaceSafely:
             "Didn't replace the folder at {{path}}: this disk can't swap folders in one step, so an interruption could leave the skill missing. Nothing was changed and the move is still pending. Move the folder at {{path}} aside yourself, then Move again.",
           localSource:
-            "Didn't move the Deployment to {{path}}: you added a skill from {{resolved}}, and that place is that folder, is in it, holds it or leads to it. Move Deployments never writes into, takes over or replaces a folder you added a skill from. No folder was changed and the move is still pending. To move it, change that skill's source to another folder, then Move again.",
+            "Didn't deploy to {{path}}: you added a skill from {{resolved}}, and that place is that folder, is in it, holds it or leads to it. No folder was changed. Change that skill's source to another folder, then try again.",
           usedByDeployment:
             "Didn't replace the folder at {{path}}: another deployment is recorded there or reached through it ({{resolved}}), and Skills Hub couldn't confirm that it is what this move would put there. No folder was changed and the move is still pending. Remove or disable that deployment, then Move again.",
           useUnknown:
-            "Didn't deploy to {{path}}: Skills Hub couldn't read {{resolved}}, so it couldn't check whether a deployment, or a folder you added a skill from, would be changed. No folder was changed and the move is still pending. Make sure it can be read, then Move again.",
+            "Didn't deploy to {{path}}: Skills Hub couldn't read {{resolved}}, so it couldn't check whether a deployment, or a folder you added a skill from, would be changed. No folder was changed. Make sure it can be read, then try again.",
           relativeSource:
-            "Nothing was changed at {{path}}. The folder {{name}} was added from is recorded as {{resolved}}, which isn't a full path, so Skills Hub can't tell where it is or whether this would change it. Use Change source on {{name}} to choose that folder by its full path, then Move Deployments again.",
+            "Nothing was changed at {{path}}. The folder {{name}} was added from is recorded as {{resolved}}, which isn't a full path, so Skills Hub can't tell where it is or whether this would change it. Use Change source on {{name}} to choose that folder by its full path, then try again.",
           projectDeployment:
             "Left {{path}} as it is: a project's deployment is recorded there, so an import neither deploys over it nor removes it.",
+          recordedDeployment:
+            "Left {{path}} as it is: another skill's deployment is recorded there ({{resolved}}), so an import neither deploys over it nor removes it.",
         },
         redeployPreviewChanged:
           "Nothing was done: what Move Deployments would do is not what you were shown any more. Look at what there is to do now, then decide.",

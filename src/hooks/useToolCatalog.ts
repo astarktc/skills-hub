@@ -102,12 +102,13 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
   /**
    * Whether the global Deployment folder `folder` is reachable: some detected
    * harness of the catalog is served by it (`ToolInfoDto.folder_key` — never
-   * a path). A folder row is written through any of them, so a mark standing
-   * for the folder reads detected when one is (Amp's folder with only Kimi
-   * Code installed).
+   * a path), or it is the one that harness had of its own, named by its key,
+   * where its Deployments are until they are moved (Rust
+   * `Placement::folder_reachable`). A folder row is written through any of them,
+   * so a mark standing for the folder reads detected when one is.
    */
   const isFolderDetected = useCallback(
-    (folder: string) => installedTools.some((tool) => tool.folder === folder),
+    (folder: string) => installedTools.some((tool) => tool.folder === folder || tool.id === folder),
     [installedTools],
   );
 

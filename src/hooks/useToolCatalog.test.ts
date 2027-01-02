@@ -124,6 +124,22 @@ describe("useToolCatalog", () => {
     expect(result.current.projectToolStatus).toBeNull();
   });
 
+  // Pi's Deployment stays in its own folder until it is moved to the one that serves
+  // it: Pi reads it there, so what the mark offers on it is not refused.
+  it("reaches the folder of a detected harness that another folder serves", async () => {
+    const moved: ToolStatusDto = {
+      ...GLOBAL,
+      tools: [toolInfo("agents"), { ...toolInfo("pi"), folder_key: "agents" }, { ...toolInfo("goose"), folder_key: "agents" }],
+      installed: ["pi"],
+    };
+    mockInvoke.mockImplementation((command) =>
+      command === "getToolStatus" ? Promise.resolve(moved) : Promise.reject(new Error(`unexpected ${command}`)),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    expect(["agents", "pi", "goose"].map(result.current.isFolderDetected)).toEqual([true, true, false]);
+  });
+
   // round 20 ticket 05 rows: a cross-read warning can name a reader-only
   // harness (fx), so its label is in the map too — never in `tools`.
   it("labels the reader-only harnesses listed under an entry, without making them tools", async () => {

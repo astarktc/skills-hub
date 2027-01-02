@@ -1167,6 +1167,7 @@ describe("useAddSkillFlow import flow", () => {
     overrides: Partial<OnboardingVariant> = {},
   ): OnboardingVariant => ({
     tool,
+    also_in: [],
     name,
     path: `/home/.${tool}/skills/${name}`,
     fingerprint: null,
@@ -1368,7 +1369,7 @@ describe("useAddSkillFlow import flow", () => {
     ]);
     const kept = importedGroup({
       skill_name: "beta",
-      originals: [{ path: "/home/.cursor/skills/beta", tool: "cursor", status: { status: "kept_divergent" } }],
+      originals: [{ path: "/home/.cursor/skills/beta", tool: "cursor", also_in: [], status: { status: "kept_divergent" } }],
     });
     stubImportBackend([() => Promise.resolve(plan)], report(kept, "beta"));
     const setup = makeDeps();

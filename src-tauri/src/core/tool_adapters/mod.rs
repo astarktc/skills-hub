@@ -214,8 +214,11 @@ pub struct ToolAdapter {
     /// deletion rule (`ensure_path_within_tool_dirs`, and the managed folders
     /// a row's old artifact is removed in, `placement::managed_global_dirs`),
     /// so a Deployment the redeploy (`core::redeploy`) moves out of it can be
-    /// removed there; and onboarding's scan of former dirs. Nothing is ever
-    /// synced into one, and nothing decides placement from it.
+    /// removed there; and onboarding's scan of former dirs. No new Deployment
+    /// goes into one, and nothing decides placement from it. When the corrected
+    /// dir is one other entries share, the rows left in the first of these keep
+    /// the harness's own key and are kept in line there, by an Update or an
+    /// Enable, until the redeploy moves them (`placement::former_folder`).
     pub former_skills_dirs: &'static [RegistryPath],
     /// Directories whose presence marks the tool as installed —
     /// the tool's own configuration root(s), any one of which counts. More
@@ -444,15 +447,18 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
     ToolAdapter {
         id: ToolId::Codex,
         display_name: "Codex",
-        skills_dir: home(".codex/skills"),
-        former_skills_dirs: &[],
+        // Q12 (round 20 #67): its user folder is the AGENTS one;
+        // `~/.codex/skills` until 1.3.6.
+        skills_dir: home(".agents/skills"),
+        former_skills_dirs: &[home(".codex/skills")],
         detect_dirs: &[home(".codex")],
         project_skills_dir: Some(".agents/skills"),
         group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Codex".
-        // VERIFIED T49, B02:S4–S5. Its own `~/.codex/skills` is deprecated but still
-        // read; `/etc/codex/skills` is outside home and not modelled.
+        // VERIFIED T49, B02:S4–S5. `~/.codex/skills`, its folder until 1.3.6, is
+        // deprecated but still read; `/etc/codex/skills` is outside home and not
+        // modelled.
         reads: ReadFacts {
             global: ScopeReads {
                 agents: Yes,
@@ -464,7 +470,10 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
             },
             precedence: Precedence::Both,
             duplicates: DuplicateBehaviour::ShowsAll,
-            also_reads: &[],
+            also_reads: &[AlsoRead {
+                dir: home(".codex/skills"),
+                mode: ReadMode::Default,
+            }],
         },
     },
     ToolAdapter {
@@ -1036,9 +1045,10 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
     ToolAdapter {
         id: ToolId::OpenHands,
         display_name: "OpenHands",
-        // add-skill global path: ~/.openhands/skills/
-        skills_dir: home(".openhands/skills"),
-        former_skills_dirs: &[],
+        // Q12 (round 20 #108): the recommended `~/.agents/skills`;
+        // `~/.openhands/skills` until 1.3.6.
+        skills_dir: home(".agents/skills"),
+        former_skills_dirs: &[home(".openhands/skills")],
         detect_dirs: &[home(".openhands")],
         // Q12 (round 20 #87): the group's `.agents/skills`; `.openhands/skills` until 1.3.6.
         project_skills_dir: Some(".agents/skills"),
@@ -1057,7 +1067,10 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
             },
             precedence: Precedence::Shared,
             duplicates: DuplicateBehaviour::Shadows,
-            also_reads: &[],
+            also_reads: &[AlsoRead {
+                dir: home(".openhands/skills"),
+                mode: ReadMode::Default,
+            }],
         },
     },
     ToolAdapter {
@@ -1223,16 +1236,17 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
         // Zenflow is Zencoder's desktop orchestrator and shares its skills
         // (an alias, not a row).
         display_name: "Zencoder / Zenflow",
-        // add-skill global path: ~/.zencoder/skills/
-        skills_dir: home(".zencoder/skills"),
-        former_skills_dirs: &[],
+        // Q12 (round 20 #108): its user folder is `~/.agents/skills`;
+        // `~/.zencoder/skills` until 1.3.6.
+        skills_dir: home(".agents/skills"),
+        former_skills_dirs: &[home(".zencoder/skills")],
         detect_dirs: &[home(".zencoder")],
         // Q12 (round 20 #87): the group's `.agents/skills`; `.zencoder/skills` until 1.3.6.
         project_skills_dir: Some(".agents/skills"),
         group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Zencoder (+ Zenflow)".
-        // VERIFIED T38. This row's `.zencoder/skills` is deprecated but still read.
+        // VERIFIED T38. `~/.zencoder/skills` is deprecated but still read.
         reads: ReadFacts {
             global: ScopeReads {
                 agents: Yes,
@@ -1244,7 +1258,10 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
             },
             precedence: Precedence::Unknown,
             duplicates: DuplicateBehaviour::Unknown,
-            also_reads: &[],
+            also_reads: &[AlsoRead {
+                dir: home(".zencoder/skills"),
+                mode: ReadMode::Default,
+            }],
         },
     },
     ToolAdapter {
@@ -1381,17 +1398,20 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
     ToolAdapter {
         id: ToolId::Goose,
         display_name: "Goose",
-        // add-skill global path: ~/.config/goose/skills/
-        skills_dir: home(".config/goose/skills"),
-        former_skills_dirs: &[],
+        // Q12 (round 20 #108): the recommended `~/.agents/skills`;
+        // `~/.config/goose/skills` until 1.3.6.
+        skills_dir: home(".agents/skills"),
+        former_skills_dirs: &[home(".config/goose/skills")],
         detect_dirs: &[home(".config/goose")],
         // Q12 (round 20 #87): the group's `.agents/skills`; `.goose/skills` until 1.3.6.
         project_skills_dir: Some(".agents/skills"),
         group: Some(VirtualGroup::AgentsStandard),
         supports_symlink: true,
         // Read facts: brief § Part 2, row "Goose".
-        // VERIFIED T62. Its own project `.goose/skills`, also read, is not
-        // modelled (a project scope has no `also_reads`).
+        // VERIFIED T62. Its project `.goose/skills`, also read, is not modelled
+        // (a project scope has no `also_reads`). Its docs keep a "platform config
+        // dir" for compatibility without naming it: that this is
+        // `~/.config/goose/skills` is only likely (2026-11-02 brief, row 38).
         reads: ReadFacts {
             global: ScopeReads {
                 agents: Yes,
@@ -1403,10 +1423,16 @@ static TOOL_ADAPTERS: &[ToolAdapter] = &[
             },
             precedence: Precedence::Unknown,
             duplicates: DuplicateBehaviour::Unknown,
-            also_reads: &[AlsoRead {
-                dir: home(".agents/plugins"),
-                mode: ReadMode::Default,
-            }],
+            also_reads: &[
+                AlsoRead {
+                    dir: home(".agents/plugins"),
+                    mode: ReadMode::Default,
+                },
+                AlsoRead {
+                    dir: home(".config/goose/skills"),
+                    mode: ReadMode::Unknown,
+                },
+            ],
         },
     },
     ToolAdapter {

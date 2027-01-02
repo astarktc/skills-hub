@@ -9,6 +9,7 @@ import type {
   InstallResult,
   InvocationEditReport,
   LibraryMoveReport,
+  OriginalOutcome,
   ProjectSyncOutcome,
   RedeployLeftReason,
   RedeployReport,
@@ -1479,7 +1480,7 @@ describe("importOutcome", () => {
       groups: [
         { group_name: "clean", status: imported() },
         { group_name: "partial", status: imported({ targets: [syncReport[1]], originals: [
-          { tool: "claude", path: "/original", status: { status: "failed", error: { code: "OTHER", message: "busy" } } },
+          { tool: "claude", path: "/original", also_in: [], status: { status: "failed", error: { code: "OTHER", message: "busy" } } },
         ] }) },
         { group_name: "failed", status: { status: "failed", error: { code: "OTHER", message: "admission failed" } } },
       ],
@@ -1537,6 +1538,7 @@ describe("importOutcome", () => {
           {
             tool: "claude",
             path: "/original",
+            also_in: [],
             status: { status: "kept_divergent" },
           },
         ],
@@ -1551,6 +1553,7 @@ describe("importOutcome", () => {
           {
             tool: "unknown",
             path: "/original",
+            also_in: [],
             status: {
               status: "failed",
               error: { code: "OTHER", message: "busy" },
@@ -1565,7 +1568,7 @@ describe("importOutcome", () => {
       name: "removed original",
       status: imported({
         originals: [
-          { tool: "claude", path: "/original", status: { status: "removed" } },
+          { tool: "claude", path: "/original", also_in: [], status: { status: "removed" } },
         ],
       }),
       errors: 0,
@@ -1575,7 +1578,7 @@ describe("importOutcome", () => {
       name: "original left in place by choice",
       status: imported({
         originals: [
-          { tool: "claude", path: "/original", status: { status: "left_in_place" } },
+          { tool: "claude", path: "/original", also_in: [], status: { status: "left_in_place" } },
         ],
       }),
       errors: 0,
@@ -1645,14 +1648,31 @@ describe("importOutcome", () => {
     const [tone, message] = expected[name];
     expect(out.toast).toEqual({ kind: tone === "success" ? "success" : "warning", tone, message });
   });
-  it("a harness whose place a project's Deployment has is a quiet note, never a failure to retry", () => {
-    const error = { code: "DESTINATION_REFUSED", path: "/h/.kilo/skills/git", resolved: "/h/.kilo/skills/git", reason: "projectDeployment", relativeSourceOf: null } as const;
+  // A Retry would be an ordinary deploy, which has no such rule: it could replace what the import left.
+  it.each(["projectDeployment", "recordedDeployment"] as const)("a harness whose place another Deployment has (%s) is a quiet note, never a failure to retry", (reason) => {
+    const error = { code: "DESTINATION_REFUSED", path: "/h/.kilo/skills/git", resolved: "/h/.kilo/skills/old", reason, relativeSourceOf: null } as const;
     const out = importOutcome(importReport(imported({ targets: [{ ...syncReport[0], status: { status: "skipped", error } }] })), ctx);
     expect([out.errors, out.warnings]).toEqual([[], []]);
     expect(out.notes).toEqual([
-      expect.stringContaining(t("errors.destinationRefused.projectDeployment", { path: error.path, resolved: error.resolved })),
+      expect.stringContaining(t(`errors.destinationRefused.${reason}`, { path: error.path, resolved: error.resolved })),
     ]);
     expect(out.toast).toMatchObject({ tone: "success", message: line(["outcome.done.imported", 1]) });
+  });
+  it("an original several harnesses share is one entry naming all of them, and acts for the one it was found for", () => {
+    const shared = (status: OriginalOutcome["status"]) =>
+      importReport(imported({ originals: [{ tool: "claude", also_in: ["cursor"], path: "/shared", status }] }));
+    const both = ["CLAUDE", "cursor"].join(t("common.listSeparator"));
+    const subject = { skillId: "git", skillName: "git", tool: "claude" };
+
+    const kept = importOutcome(shared({ status: "kept_divergent" }), ctx);
+    expect(kept.warnings).toMatchObject([{ title: t("errors.importKeptDivergentTitle", { name: "git", tool: both }), subject }]);
+    expect(kept.toast?.message).toBe(line(["outcome.done.imported", 1], ["outcome.review.originals", 1]));
+
+    const failed = importOutcome(shared({ status: "failed", error: { code: "OTHER", message: "busy" } }), ctx);
+    expect(failed.errors).toMatchObject([{ title: t("errors.importCleanupFailedTitle", { name: "git", tool: both }), subject }]);
+
+    const chosen = importOutcome(shared({ status: "kept_divergent" }), { ...ctx, keptByChoice: new Set(["git"]) });
+    expect(chosen.notes).toEqual([t("outcome.keptDifferentLine", { name: "git", count: 1, harnesses: both })]);
   });
   it("reports a not-detected target as a per-tool warning that does not hold the import open", () => {
     const out = importOutcome(importReport(imported({ targets: [syncReport[2]] })), ctx);
@@ -1685,6 +1705,7 @@ describe("importOutcome", () => {
             {
               tool: "claude",
               path: "/original",
+              also_in: [],
               status: { status: "kept_divergent" },
             },
           ],
@@ -2573,7 +2594,7 @@ describe("importGroupKind / import headline by settled targets", () => {
           group_name: "handoff",
           status: imported({
             skill_name: "handoff",
-            originals: [{ tool: "pi", path: "/pi/handoff", status: { status: "kept_divergent" } }],
+            originals: [{ tool: "pi", path: "/pi/handoff", also_in: [], status: { status: "kept_divergent" } }],
           }),
         },
       ],

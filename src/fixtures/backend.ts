@@ -1796,17 +1796,20 @@ export function createFixtureBackend(
     const groups = new Map<string, OnboardingGroup>();
     const invalid: OnboardingPlan["invalid"] = [];
     let found = 0;
-    // Rust `build_onboarding_plan_in_home` scans each harness's skills dir:
-    // harnesses sharing one (Amp and Kimi's `.config/agents/skills`) each
-    // report what sits there — one variant per (harness, path), never deduped.
+    // Rust `build_onboarding_plan_in_home` scans each harness's skills dir, and
+    // lists one folder once: harnesses sharing it (Amp and Kimi's
+    // `.config/agents/skills`) after the first are its `also_in`.
     for (const tool of TOOL_REGISTRY.filter((t) => scope.includes(t.key))) {
       const root = globalRoot(tool.key);
-      const seen = new Set<string>();
       for (const dir of state.foreign.filter((f) => globalRoot(f.tool) === root)) {
         const path = `${root}/${dir.name}`;
-        // One folder per path within this harness's dir.
-        if (seen.has(path)) continue;
-        seen.add(path);
+        // One folder per path, whoever reads it (`state.foreign` may name it twice).
+        const met = groups.get(dir.name)?.variants.find((v) => v.path === path);
+        if (met) {
+          if (met.tool !== tool.key && !met.also_in.includes(tool.key)) met.also_in.push(tool.key);
+          continue;
+        }
+        if (invalid.some((entry) => entry.path === path)) continue;
         // Rust `scan_tool_dir`'s manifest gate (#46): listed apart, never a group.
         if (dir.invalid) {
           invalid.push({ tool: tool.key, name: dir.name, path, reason: dir.invalid });
@@ -1823,6 +1826,7 @@ export function createFixtureBackend(
         };
         group.variants.push({
           tool: tool.key,
+          also_in: [],
           name: dir.name,
           path,
           fingerprint: dir.fingerprint,
@@ -1885,7 +1889,7 @@ export function createFixtureBackend(
   const replaceGroup = async (group: OnboardingGroup, skillId: string): Promise<ImportGroupStatus> => {
     const skill = state.skills.find((s) => s.dto.id === skillId);
     if (!skill) return { status: "failed", error: { code: "NOT_FOUND", kind: "skill", id: skillId } };
-    const tools = [...new Set(group.variants.map((v) => v.tool))];
+    const tools = [...new Set(group.variants.flatMap((v) => [v.tool, ...v.also_in]))];
     const targets = await syncBatch(
       [{ skill_id: skill.dto.id, name: skill.dto.name, source_path: skill.dto.central_path }],
       tools,
@@ -1938,23 +1942,18 @@ export function createFixtureBackend(
     const originals: OriginalOutcome[] = [];
     // Rust `remove_divergent_original`: the operator's "remove the other
     // copies" runs first, so a target Tool then gets the link at that path.
-    // Rust `remove_divergent_copies`: each physical path is settled once and
-    // its status fanned out to every harness naming it (a shared skills dir).
-    const settled = new Map<string, OriginalOutcome["status"]>();
+    const settled = new Set<string>();
     if (selection.remove_divergent) {
       for (const v of group.variants) {
         if (v.path === chosen.path || identical(v)) continue;
-        let status = settled.get(v.path);
-        if (!status) {
-          if (!present(v)) continue;
-          status = state.unwritableTools.includes(v.tool)
-            ? { status: "failed", error: PERMISSION_DENIED(v.path) }
-            : { status: "removed" };
-          if (status.status === "removed")
-            state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
-          settled.set(v.path, status);
-        }
-        originals.push({ path: v.path, tool: v.tool, status });
+        if (!present(v)) continue;
+        const status: OriginalOutcome["status"] = state.unwritableTools.includes(v.tool)
+          ? { status: "failed", error: PERMISSION_DENIED(v.path) }
+          : { status: "removed" };
+        if (status.status === "removed")
+          state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
+        settled.add(v.path);
+        originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status });
       }
     }
     const variants = group.variants.filter((v) => !settled.has(v.path));
@@ -1964,9 +1963,9 @@ export function createFixtureBackend(
       const identicalTools: string[] = [];
       for (const v of variants) {
         if (identical(v)) {
-          if (!identicalTools.includes(v.tool)) identicalTools.push(v.tool);
+          for (const tool of [v.tool, ...v.also_in]) if (!identicalTools.includes(tool)) identicalTools.push(tool);
         } else {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "kept_divergent" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "kept_divergent" } });
         }
       }
       const requested = policy.tools ?? effectiveTargets();
@@ -1989,24 +1988,24 @@ export function createFixtureBackend(
       originals.splice(0, originals.length, ...kept);
     } else if (!policy.remove_originals) {
       // Rust `leave_original`: nothing touched; every original still present
-      // is reported per Tool.
+      // is reported once.
       for (const v of variants) {
         if (!state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path)) continue;
-        originals.push({ path: v.path, tool: v.tool, status: { status: identical(v) ? "left_in_place" : "kept_divergent" } });
+        originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: identical(v) ? "left_in_place" : "kept_divergent" } });
       }
     } else {
       // Rust `settle_original`, per variant in plan order.
       for (const v of variants) {
         const gone = !state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path);
         if (gone) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "removed" } });
         } else if (!identical(v)) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "kept_divergent" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "kept_divergent" } });
         } else if (state.unwritableTools.includes(v.tool)) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "failed", error: PERMISSION_DENIED(v.path) } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "failed", error: PERMISSION_DENIED(v.path) } });
         } else {
           state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
-          originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "removed" } });
         }
       }
     }

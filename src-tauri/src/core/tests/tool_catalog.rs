@@ -143,10 +143,13 @@ fn global_catalog_groups_shared_skills_dirs_and_resolves_paths_under_home() {
     assert_eq!(claude.shared_with, vec!["claude_code"]);
     assert!(entries.iter().all(|e| e.shared_with.contains(&e.key)));
 
-    // Honest grouping: the group's global dir (`~/.agents/skills`) is its own,
-    // not the union of what its project-scope constituents read.
+    // Honest grouping: the group's global dir (`~/.agents/skills`) is shared with
+    // the harnesses that deploy there, not with every one that reads it.
     let agents = entry(&entries, ToolId::AgentsStandard.as_key());
-    assert_eq!(agents.shared_with, vec![agents.key]);
+    assert_eq!(
+        agents.shared_with,
+        ["agents_skills", "codex", "openhands", "zencoder", "goose"]
+    );
     assert_eq!(entry(&entries, "cursor").shared_with, vec!["cursor"]);
 
     // Grouping is `shared_with`, never the displayed `placement` dir (see
@@ -405,7 +408,7 @@ fn duplicate_readers_of(roots: &HostRoots, key: &str) -> Option<DuplicateReads> 
         .clone()
 }
 
-/// Cursor reads `~/.claude/skills` and `~/.codex/skills` by default beside
+/// Cursor reads `~/.claude/skills` and `~/.agents/skills` by default beside
 /// its own folder: with Claude Code and Codex installed, a skill deployed to
 /// Cursor and either one shows twice in Cursor.
 #[test]
@@ -431,15 +434,15 @@ fn cursor_with_claude_code_and_codex_installed_sees_both() {
     assert_eq!(
         duplicate_readers_of(&roots, "codex"),
         None,
-        "Codex reads ~/.agents/skills, but nothing deploys there here"
+        "Codex deploys to ~/.agents/skills, and nothing to the folder it left"
     );
 }
 
 /// Kimi Code's `~/.claude` / `~/.codex` / `~/.config/agents` reads are
 /// legacy `kimi-cli`'s only: no pair with Claude Code or Codex. Since #108
 /// it deploys to its own `~/.kimi-code/skills` and reads `~/.agents/skills`
-/// by default, so the AGENTS folder pairs with it. Codex, which reads
-/// `~/.agents/skills` and its own folder by default, pairs with it too.
+/// by default, so the AGENTS folder pairs with it, and Codex, which deploys
+/// there. Codex shares that folder with its entry: one folder is no pair.
 #[test]
 fn kimis_legacy_only_reads_make_no_pair() {
     let home = tempfile::tempdir().unwrap();
@@ -451,17 +454,11 @@ fn kimis_legacy_only_reads_make_no_pair() {
     assert_eq!(
         duplicate_readers_of(&roots, "kimi_cli"),
         Some(DuplicateReads {
-            keys: vec!["agents_skills"],
+            keys: vec!["agents_skills", "codex"],
             behaviour: DuplicateBehaviour::Unknown,
         })
     );
-    assert_eq!(
-        duplicate_readers_of(&roots, "codex"),
-        Some(DuplicateReads {
-            keys: vec!["agents_skills"],
-            behaviour: DuplicateBehaviour::ShowsAll,
-        })
-    );
+    assert_eq!(duplicate_readers_of(&roots, "codex"), None);
 }
 
 /// A harness that is not installed deploys nothing: no pair names it.
@@ -551,12 +548,12 @@ fn install_reader(roots: &HostRoots, key: &str) {
 }
 
 /// fx reads `~/.agents/skills` (the folder its group entry deploys to) and
-/// also `~/.claude/skills`, `~/.codex/skills` and OpenCode's folder: with
-/// those installed, a skill deployed to `.agents/skills` and one of them
+/// also `~/.claude/skills`, `~/.codex/skills` (where nothing deploys any more)
+/// and OpenCode's folder: with those harnesses installed, a skill deployed to `.agents/skills` and one of them
 /// can't be invoked by name in fx (brief T35) — the pair is carried on fx's
 /// reader entry, its own deploy dir being the group entry's.
 #[test]
-fn fx_reads_the_claude_codex_and_opencode_folders_beside_the_agents_folder() {
+fn fx_reads_the_claude_and_opencode_folders_beside_the_agents_folder() {
     let home = tempfile::tempdir().unwrap();
     let roots = HostRoots::under_home(home.path());
     for key in ["claude_code", "codex", "opencode", "cursor"] {
@@ -572,7 +569,7 @@ fn fx_reads_the_claude_codex_and_opencode_folders_beside_the_agents_folder() {
     assert_eq!(
         reader_entry_of(&roots, "fx").duplicate_readers,
         Some(DuplicateReads {
-            keys: vec!["claude_code", "codex", "opencode"],
+            keys: vec!["claude_code", "opencode"],
             behaviour: DuplicateBehaviour::LoadsNone,
         })
     );
@@ -609,7 +606,7 @@ fn warp_shows_every_copy_of_the_folders_it_also_reads() {
     assert_eq!(
         reader_entry_of(&roots, "warp").duplicate_readers,
         Some(DuplicateReads {
-            keys: vec!["cursor", "claude_code", "codex", "droid"],
+            keys: vec!["cursor", "claude_code", "droid"],
             behaviour: DuplicateBehaviour::ShowsAll,
         })
     );
@@ -660,11 +657,14 @@ fn the_ticket_06_rows_resolve_their_cross_read_pairs() {
     for adapter in default_tool_adapters() {
         mark_installed_in(&roots, adapter);
     }
+    // Whoever reads the AGENTS folder reads what goes there for every harness that
+    // deploys to it.
     let pair = |keys: &[&'static str], behaviour| {
-        Some(DuplicateReads {
-            keys: keys.to_vec(),
-            behaviour,
-        })
+        let mut keys = keys.to_vec();
+        if keys.contains(&"agents_skills") {
+            keys.extend(["codex", "openhands", "zencoder", "goose"]);
+        }
+        Some(DuplicateReads { keys, behaviour })
     };
     use DuplicateBehaviour::{FlagsConflict, Shadows, ShowsAll, Unknown};
     let expected = [
@@ -683,20 +683,17 @@ fn the_ticket_06_rows_resolve_their_cross_read_pairs() {
         ("forgecode", pair(&["agents_skills"], Shadows)),
         (
             "firebender",
-            pair(
-                &["agents_skills", "cursor", "claude_code", "codex"],
-                ShowsAll,
-            ),
+            pair(&["agents_skills", "cursor", "claude_code"], ShowsAll),
         ),
         (
             "minimax_code",
-            pair(&["agents_skills", "claude_code", "codex"], Shadows),
+            pair(&["agents_skills", "claude_code"], Shadows),
         ),
         ("posit_assistant", pair(&["agents_skills"], Shadows)),
         ("aider_desk", None),
         (
             "autohand_code",
-            pair(&["agents_skills", "claude_code", "codex"], Shadows),
+            pair(&["agents_skills", "claude_code"], Shadows),
         ),
     ];
     for (key, pairs) in expected {

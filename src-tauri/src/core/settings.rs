@@ -45,13 +45,18 @@ mod keys {
     /// the token now lives in the `CredentialStore`.
     pub const LEGACY_GITHUB_TOKEN: &str = "github_token";
     pub const AUTO_SYNC_ENABLED: &str = "auto_sync_enabled";
-    /// The saved selection as Deployment folder keys (1.4.0 on).
+    /// The saved selection, as the keys of the Deployment folders that serve the
+    /// selected harnesses (1.4.0 on).
+    pub const GLOBAL_SELECTED_SERVING_FOLDERS: &str = "global_selected_serving_folders_v3";
+    /// The selection 1.3.5 and 1.3.6 stored: the keys of the folders harnesses had of
+    /// their own. Like `GLOBAL_SELECTED_TOOLS`, read only while no newer row exists
+    /// and never written again, so a downgrade still finds it
+    /// (`migrate_selection_to_serving_folders`).
     pub const GLOBAL_SELECTED_FOLDERS: &str = "global_selected_folders_v2";
-    /// The pre-1.4.0 selection of harness keys. Read only while
-    /// `GLOBAL_SELECTED_FOLDERS` is absent, and translated to folder keys
-    /// (`migrate_tool_selection_to_folders` writes the translation once);
-    /// never written again, so a downgrade still finds it.
+    /// The selection of harness keys before 1.3.5.
     pub const GLOBAL_SELECTED_TOOLS: &str = "global_selected_tools_v1";
+    pub const PREFER_SHARED_FOLDERS: &str = "prefer_shared_folders";
+    pub const BOTH_FOLDERS: &str = "both_folders";
     pub const SCAN_SELECTED_TOOLS_ONLY: &str = "scan_selected_tools_only";
     pub const UI_ZOOM_LEVEL: &str = "ui_zoom_level";
     pub const FEATURED_SKILLS_CACHE: &str = "featured_skills_cache";
@@ -74,6 +79,8 @@ pub const DEFAULT_GIT_CACHE_CLEANUP_DAYS: i64 = 30;
 pub const DEFAULT_GIT_CACHE_TTL_SECS: i64 = 60;
 pub const DEFAULT_AUTO_SYNC_ENABLED: bool = true;
 pub const DEFAULT_SCAN_SELECTED_TOOLS_ONLY: bool = true;
+/// On for every install, existing ones included (spec Q17).
+pub const DEFAULT_PREFER_SHARED_FOLDERS: bool = true;
 pub const DEFAULT_UI_ZOOM_LEVEL: f64 = 1.0;
 
 /// Inclusive integer bound, shipped to the frontend inside `AppSettings`.
@@ -143,11 +150,18 @@ pub struct AppSettings {
     /// secret itself never crosses the wire.
     pub github_token_set: Option<bool>,
     pub auto_sync_enabled: bool,
+    /// The shared-folder preference: each harness is served by a shared skills
+    /// folder it reads by default, where there is one (spec Q15). Read-only here: no
+    /// [`SettingUpdate`] writes it.
+    pub prefer_shared_folders: bool,
+    /// The both-folders choice: which shared folder serves a harness that reads
+    /// both (spec Q16). Read-only here too.
+    pub both_folders: SharedFolder,
     /// `None` = never configured (distinct from an empty selection). The
     /// selection is stored as Deployment folder keys; this is every harness a
-    /// selected folder serves (`core::placement`) — folder by folder in the
-    /// stored order, each folder's harnesses in registry order — so two
-    /// harnesses sharing one folder are on or off together. Keys the registry
+    /// selected folder serves (`core::placement`), detected or not — folder by
+    /// folder in the stored order, each folder's harnesses in registry order — so
+    /// two harnesses served by one folder are on or off together. Keys the registry
     /// no longer knows are pruned on read (round 12 D2).
     pub global_selected_tools: Option<Vec<String>>,
     /// True when the stored selection exists but could not be parsed. The
@@ -165,15 +179,13 @@ pub struct AppSettings {
 
 /// Which of the two shared skills folders serves a harness that reads both by
 /// default (spec Q16: one global choice, never per harness).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "snake_case")]
 pub enum SharedFolder {
     /// `~/.agents/skills`.
+    #[default]
     Agents,
     /// `~/.claude/skills`.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "no stored choice yet (ticket 12, pull request 2)")
-    )]
     Claude,
 }
 
@@ -201,22 +213,21 @@ impl PlacementSettings {
     }
 }
 
-/// The placement settings every operation loads, once, under the guard it
-/// mutates under. The only production source of a [`PlacementSettings`].
-///
-/// A constant for now: the preference **off** and the choice `.agents`, so every
-/// harness is served by its own folder. Ticket 12's pull request 2 stores the two
-/// settings and reads them here; nothing else has to change for it.
+/// The placement settings in force: what every operation loads, once, under the guard
+/// it mutates under. The only production source of a [`PlacementSettings`]. An install
+/// that never stored them, or stored something unreadable, has the defaults.
 pub fn placement_settings(store: &SkillStore) -> Result<PlacementSettings> {
-    #[cfg(test)]
-    if let Some(settings) = test_placement::read(store)? {
-        return Ok(settings);
-    }
-    #[cfg(not(test))]
-    let _ = store;
+    let both_folders = store.get_setting(keys::BOTH_FOLDERS)?;
     Ok(PlacementSettings {
-        prefer_shared_folders: false,
-        both_folders: SharedFolder::Agents,
+        prefer_shared_folders: read_bool(
+            store,
+            keys::PREFER_SHARED_FOLDERS,
+            DEFAULT_PREFER_SHARED_FOLDERS,
+        )?,
+        both_folders: match both_folders.as_deref().map(str::trim) {
+            Some("claude") => SharedFolder::Claude,
+            _ => SharedFolder::default(),
+        },
     })
 }
 
@@ -241,15 +252,13 @@ pub(crate) fn global_placement(store: &SkillStore, roots: &HostRoots) -> Result<
     Ok(global_layout(&placement_settings(store)?, roots))
 }
 
-/// Test-only: settings production cannot build yet, by value or as the ones
-/// `store`'s operations load.
+/// Test-only: placement settings by value, or stored as the ones a store's operations
+/// load. A test about a harness's own folder states the preference off.
 #[cfg(test)]
 pub(crate) mod test_placement {
-    use super::{PlacementSettings, Result, SharedFolder, SkillStore};
+    use super::{keys, write_bool, PlacementSettings, SharedFolder, SkillStore};
 
-    const KEY: &str = "test_shared_folder_preference";
-
-    /// The preference off: what production loads.
+    /// The preference off.
     pub(crate) fn own_folders() -> PlacementSettings {
         PlacementSettings {
             prefer_shared_folders: false,
@@ -265,18 +274,9 @@ pub(crate) mod test_placement {
         }
     }
 
-    /// Every operation on `store` from now on loads the preference on, with
-    /// `.agents` as the both-folders choice.
-    pub(crate) fn prefer_shared_folders(store: &SkillStore) {
-        store
-            .set_setting(KEY, "agents")
-            .expect("store the preference");
-    }
-
-    pub(super) fn read(store: &SkillStore) -> Result<Option<PlacementSettings>> {
-        Ok(store
-            .get_setting(KEY)?
-            .map(|_| shared_folders(SharedFolder::Agents)))
+    /// Every operation on `store` from now on loads the preference `on`.
+    pub(crate) fn prefer_shared_folders(store: &SkillStore, on: bool) {
+        write_bool(store, keys::PREFER_SHARED_FOLDERS, on).expect("store the preference");
     }
 }
 
@@ -314,7 +314,8 @@ pub fn load_settings(
     credentials: &dyn CredentialStore,
     fallback_root: &Path,
 ) -> Result<AppSettings> {
-    let global_selection = read_folder_selection(store)?;
+    let placing = placement_settings(store)?;
+    let global_selection = read_folder_selection(store, &placing)?;
     Ok(AppSettings {
         central_repo_path: resolve_central_repo_path(store, fallback_root)?
             .to_string_lossy()
@@ -329,7 +330,11 @@ pub fn load_settings(
             }
         },
         auto_sync_enabled: read_bool(store, keys::AUTO_SYNC_ENABLED, DEFAULT_AUTO_SYNC_ENABLED)?,
-        global_selected_tools: global_selection.configured().map(|f| harnesses_of(&f)),
+        prefer_shared_folders: placing.prefer_shared_folders,
+        both_folders: placing.both_folders,
+        global_selected_tools: global_selection
+            .configured()
+            .map(|folders| harnesses_served_by(&folders, &placing)),
         global_selected_tools_corrupt: matches!(global_selection, StoredSelection::Corrupt { .. }),
         scan_selected_tools_only: read_bool(
             store,
@@ -347,9 +352,10 @@ pub fn load_settings(
 /// path refuses it separately). Reads only the settings table, never the
 /// credential store.
 pub fn onboarding_scan_selection(store: &SkillStore) -> Result<Option<Vec<String>>> {
-    let selection = read_folder_selection(store)?
+    let placing = placement_settings(store)?;
+    let selection = read_folder_selection(store, &placing)?
         .configured()
-        .map(|folders| harnesses_of(&folders));
+        .map(|folders| harnesses_served_by(&folders, &placing));
     let scan_selected_only = read_bool(
         store,
         keys::SCAN_SELECTED_TOOLS_ONLY,
@@ -432,10 +438,9 @@ pub fn ui_zoom_level(store: &SkillStore) -> f64 {
 }
 
 /// What a global sync is asked to deploy to, as folder keys: the operator's
-/// recorded selection when they have configured one, otherwise every detected
-/// tool's own folder. Detection is a fallback for a never-configured install,
-/// never an override of intent. The batch places each key in the folder serving
-/// it (`global_sync::plan_batch_tool_targets`), which may be another one.
+/// recorded selection when they have configured one, otherwise the folders serving
+/// every detected tool. Detection is a fallback for a never-configured install,
+/// never an override of intent.
 ///
 /// An empty selection is a selection — `Some(vec![])` means "sync nowhere",
 /// deliberately distinct from `None`. The set is **not** intersected with
@@ -447,12 +452,13 @@ pub fn ui_zoom_level(store: &SkillStore) -> f64 {
 /// (`SignalError::SettingCorrupt`), never a fallback to detection: the
 /// operator repairs it by saving the selection again.
 pub fn effective_global_tool_targets(store: &SkillStore, roots: &HostRoots) -> Result<Vec<String>> {
-    Ok(match read_folder_selection(store)? {
+    let placing = placement_settings(store)?;
+    Ok(match read_folder_selection(store, &placing)? {
         StoredSelection::Configured(selected) => selected,
-        StoredSelection::Unconfigured => {
-            let detected = catalog_rows().filter(|adapter| is_installed_in(roots, adapter));
-            own_folder_keys(detected.map(ToolAdapter::key))
-        }
+        StoredSelection::Unconfigured => catalog_rows()
+            .filter(|adapter| is_installed_in(roots, adapter))
+            .flat_map(|adapter| SelectionRow::Harnesses.folders(adapter.key(), &placing))
+            .fold(Vec::new(), add_once),
         StoredSelection::Corrupt { key, detail } => bail!(SignalError::SettingCorrupt {
             key: key.to_string(),
             detail,
@@ -460,85 +466,139 @@ pub fn effective_global_tool_targets(store: &SkillStore, roots: &HostRoots) -> R
     })
 }
 
-// The saved selection names folders by **identity**: each harness's own folder,
-// whichever one serves it. A stored key therefore keeps its meaning whatever the
-// placement settings say: it is read, shown, scanned and saved back unchanged,
-// and the batch places it. (Translating it to the folders that serve the selected
-// harnesses is spec Q26: ticket 12, pull request 2.)
-
-/// The own folders of `harnesses` at global scope, in first-seen order — a key
-/// the registry does not know is dropped (logged). A folder is on when any
-/// harness whose own folder it is, is named.
-fn own_folder_keys<'k>(harnesses: impl IntoIterator<Item = &'k str>) -> Vec<String> {
-    let mut folders: Vec<String> = Vec::new();
-    for harness in harnesses {
-        match placement::own_folder(ScopeKind::Global, harness) {
-            Some(folder) if !folders.iter().any(|f| f == folder) => {
-                folders.push(folder.to_string())
-            }
-            Some(_) => {}
-            None => {
-                log::warn!("[settings] dropping unknown tool key {harness:?} from the selection")
-            }
-        }
-    }
-    folders
+/// The row the saved selection is in, newest first, and what its keys mean. Every
+/// reader translates them to the folders that serve the selected harnesses now, so a
+/// selection an older version stored loses nothing until, and if, it is rewritten.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionRow {
+    /// 1.4.0 on: folders that serve harnesses.
+    ServingFolders,
+    /// 1.3.5 and 1.3.6: folders harnesses had of their own.
+    OwnFolders,
+    /// Before 1.3.5: harnesses.
+    Harnesses,
 }
 
-/// Every harness whose own folder is a selected one — folder by folder in the
-/// stored order, each folder's harnesses in registry order: the harness-shaped
-/// spelling of a folder selection the wire carries.
-fn harnesses_of(folders: &[String]) -> Vec<String> {
+impl SelectionRow {
+    fn key(self) -> &'static str {
+        match self {
+            SelectionRow::ServingFolders => keys::GLOBAL_SELECTED_SERVING_FOLDERS,
+            SelectionRow::OwnFolders => keys::GLOBAL_SELECTED_FOLDERS,
+            SelectionRow::Harnesses => keys::GLOBAL_SELECTED_TOOLS,
+        }
+    }
+
+    /// The row in force, as stored: the newest one there is.
+    fn stored(store: &SkillStore) -> Result<Option<(SelectionRow, String)>> {
+        for row in [
+            SelectionRow::ServingFolders,
+            SelectionRow::OwnFolders,
+            SelectionRow::Harnesses,
+        ] {
+            if let Some(raw) = store.get_setting(row.key())? {
+                return Ok(Some((row, raw)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The folders `key` of this row selects: the ones that serve the harnesses it
+    /// stands for, so a shared folder is on when any harness it serves was selected
+    /// (spec Q26), detected or not. Empty for a key the registry does not know. A
+    /// retired key stands for the harness it became (`tool_adapters::current_key`).
+    ///
+    /// A folder key stands for the harnesses whose rows it holds
+    /// (`placement::row_folder`): `codex` for Codex, whose folder was its own when that
+    /// key was stored, and `agents_skills` for itself. One that serves harnesses is
+    /// already what it selects.
+    fn folders(self, key: &str, placing: &PlacementSettings) -> Vec<&'static str> {
+        let key = current_key(key);
+        let serving = |harness: &str| placement::global_serving_folder(placing, harness);
+        let stands_for = |harness: &str| match self {
+            SelectionRow::Harnesses => harness == key,
+            SelectionRow::ServingFolders | SelectionRow::OwnFolders => {
+                placement::row_folder(ScopeKind::Global, harness) == key
+            }
+        };
+        let harnesses = || catalog_rows().map(ToolAdapter::key);
+        if self == SelectionRow::ServingFolders {
+            if let Some(folder) = harnesses()
+                .filter_map(serving)
+                .find(|folder| *folder == key)
+            {
+                return vec![folder];
+            }
+        }
+        harnesses()
+            .filter(|harness| stands_for(harness))
+            .filter_map(serving)
+            .fold(Vec::new(), add_once)
+    }
+}
+
+/// `list` with `item` at its end, unless it is there.
+fn add_once<T: PartialEq<U>, U: Into<T>>(mut list: Vec<T>, item: U) -> Vec<T> {
+    if !list.iter().any(|listed| *listed == item) {
+        list.push(item.into());
+    }
+    list
+}
+
+/// Every harness one of `folders` serves — folder by folder in the stored order, each
+/// folder's harnesses in registry order: the harness-shaped spelling of a folder
+/// selection the wire carries.
+fn harnesses_served_by(folders: &[String], placing: &PlacementSettings) -> Vec<String> {
     folders
         .iter()
         .flat_map(|folder| {
-            catalog_rows().filter(move |adapter| {
-                placement::own_folder(ScopeKind::Global, adapter.key()) == Some(folder.as_str())
+            catalog_rows().map(ToolAdapter::key).filter(move |harness| {
+                placement::global_serving_folder(placing, harness) == Some(folder.as_str())
             })
         })
-        .map(|adapter| adapter.key().to_string())
+        .map(str::to_string)
         .collect()
 }
 
-/// Translate a pre-1.4.0 harness selection (`global_selected_tools_v1`) into
-/// the folder selection once: when no folder selection is stored and the old
-/// row parses, write its translation ([`own_folder_keys`]). A corrupt old row is
-/// left alone — it keeps reading as `SETTING_CORRUPT` until the operator saves the
-/// selection, which writes the new key. Answers whether a translation was
-/// written. Runs at startup; the reader translates on the fly until it has.
-pub fn migrate_tool_selection_to_folders(store: &SkillStore) -> Result<bool> {
-    if store.get_setting(keys::GLOBAL_SELECTED_FOLDERS)?.is_some() {
+/// Translate the selection an older version stored into the folders that serve the
+/// selected harnesses, once (spec Q26): when no such row is stored and the older one
+/// parses, write its translation ([`SelectionRow::folders`]). A retired harness's key
+/// is kept as it is stored: the redeploy re-keys it, once its successor is on the
+/// machine. A corrupt older row is left alone: it keeps reading as `SETTING_CORRUPT`
+/// until the operator saves the selection, which writes the new row. Answers whether a
+/// translation was written. Runs at startup; the reader translates on the fly until it
+/// has. Nothing is deployed or moved by it.
+pub fn migrate_selection_to_serving_folders(store: &SkillStore) -> Result<bool> {
+    let Some((row, raw)) = SelectionRow::stored(store)? else {
+        return Ok(false);
+    };
+    if row == SelectionRow::ServingFolders {
         return Ok(false);
     }
-    let legacy = store
-        .get_setting(keys::GLOBAL_SELECTED_TOOLS)?
-        .map(|raw| parse_selection_row(keys::GLOBAL_SELECTED_TOOLS, &raw));
-    match legacy.unwrap_or(StoredSelection::Unconfigured) {
-        StoredSelection::Configured(harnesses) => {
-            // A retired harness's key is kept as it is stored: the redeploy
-            // re-keys it, once its successor is on the machine.
-            let mut folders: Vec<String> = Vec::new();
-            for harness in &harnesses {
-                let own = if is_retired_key(harness) {
-                    vec![harness.clone()]
-                } else {
-                    own_folder_keys([harness.as_str()])
-                };
-                for folder in own {
-                    if !folders.contains(&folder) {
-                        folders.push(folder);
-                    }
-                }
-            }
-            write_str(
-                store,
-                keys::GLOBAL_SELECTED_FOLDERS,
-                &serde_json::to_string(&folders)?,
-            )?;
-            Ok(true)
+    let StoredSelection::Configured(stored) = parse_selection_row(row.key(), &raw) else {
+        return Ok(false);
+    };
+    let placing = placement_settings(store)?;
+    let mut folders: Vec<String> = Vec::new();
+    for key in &stored {
+        if is_retired_key(key) {
+            folders = add_once(folders, key.as_str());
+        } else {
+            folders = row
+                .folders(key, &placing)
+                .into_iter()
+                .fold(folders, add_once);
         }
-        StoredSelection::Unconfigured | StoredSelection::Corrupt { .. } => Ok(false),
     }
+    write_selection(store, &folders)?;
+    Ok(true)
+}
+
+fn write_selection(store: &SkillStore, folders: &[String]) -> Result<()> {
+    write_str(
+        store,
+        SelectionRow::ServingFolders.key(),
+        &serde_json::to_string(folders)?,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -585,15 +645,14 @@ pub fn apply_setting(
             {
                 bail!(SignalError::UnknownTool { tool: tool.clone() });
             }
-            // Stored as the named harnesses' (or folders') own folders, a
-            // retired key it stays under kept.
-            let selected = own_folder_keys(selected_tools.iter().map(String::as_str));
-            let folders = keep_retired_keys(store, selected)?;
-            write_str(
-                store,
-                keys::GLOBAL_SELECTED_FOLDERS,
-                &serde_json::to_string(&folders)?,
-            )?;
+            // Stored as the folders serving the named harnesses, a retired key one
+            // stays under kept.
+            let placing = placement_settings(store)?;
+            let selected = selected_tools
+                .iter()
+                .flat_map(|harness| SelectionRow::Harnesses.folders(harness, &placing))
+                .fold(Vec::new(), add_once);
+            write_selection(store, &keep_retired_keys(store, selected, &placing)?)?;
             write_bool(store, keys::SCAN_SELECTED_TOOLS_ONLY, scan_selected_only)?;
         }
         SettingUpdate::UiZoomLevel(level) => {
@@ -781,7 +840,7 @@ pub(crate) fn overwrite_library_move_journal(store: &SkillStore, raw: &str) -> R
 #[cfg(test)]
 pub(crate) fn overwrite_folder_selection(store: &SkillStore, raw: &str) {
     store
-        .set_setting(keys::GLOBAL_SELECTED_FOLDERS, raw)
+        .set_setting(keys::GLOBAL_SELECTED_SERVING_FOLDERS, raw)
         .expect("store the selection");
 }
 
@@ -872,43 +931,31 @@ impl StoredSelection {
     }
 }
 
-/// The one reader of the saved selection, as folder keys: the folder row when
-/// it exists, else the pre-1.4.0 harness row translated
-/// ([`read_legacy_tool_selection`]). A retired harness's key reads as the one
-/// it became ([`current_keys`]). Keys that are no global folder are
-/// dropped here (logged once per read), so neither the modal nor a sync batch
-/// ever sees a folder that does not exist; the operator's next save persists
-/// the pruned set.
-fn read_folder_selection(store: &SkillStore) -> Result<StoredSelection> {
-    let key = keys::GLOBAL_SELECTED_FOLDERS;
-    let Some(raw) = store.get_setting(key)? else {
-        return read_legacy_tool_selection(store);
-    };
-    Ok(match parse_selection_row(key, &raw) {
-        StoredSelection::Configured(stored) => {
-            let (known, unknown): (Vec<String>, Vec<String>) = current_keys(&stored)
-                .into_iter()
-                .partition(|folder| is_global_folder(folder));
-            for folder in &unknown {
-                log::warn!("[settings] dropping unknown folder key {folder:?} from {key}");
-            }
-            StoredSelection::Configured(known)
-        }
-        other => other,
-    })
-}
-
-/// The pre-1.4.0 selection row (`global_selected_tools_v1`, harness keys),
-/// translated to their own folders ([`own_folder_keys`]).
-fn read_legacy_tool_selection(store: &SkillStore) -> Result<StoredSelection> {
-    let key = keys::GLOBAL_SELECTED_TOOLS;
-    let Some(raw) = store.get_setting(key)? else {
+/// The one reader of the saved selection, as the folders serving the selected
+/// harnesses now ([`SelectionRow::folders`]), whichever version stored it. Keys the
+/// registry does not know are dropped here (logged once per read), so neither the modal
+/// nor a sync batch ever sees a folder that does not exist; the operator's next save
+/// persists the pruned set.
+fn read_folder_selection(
+    store: &SkillStore,
+    placing: &PlacementSettings,
+) -> Result<StoredSelection> {
+    let Some((row, raw)) = SelectionRow::stored(store)? else {
         return Ok(StoredSelection::Unconfigured);
     };
-    Ok(match parse_selection_row(key, &raw) {
-        StoredSelection::Configured(harnesses) => {
-            StoredSelection::Configured(own_folder_keys(harnesses.iter().map(String::as_str)))
-        }
+    Ok(match parse_selection_row(row.key(), &raw) {
+        StoredSelection::Configured(stored) => StoredSelection::Configured(
+            stored
+                .iter()
+                .flat_map(|key| {
+                    let folders = row.folders(key, placing);
+                    if folders.is_empty() {
+                        log::warn!("[settings] dropping unknown key {key:?} from {}", row.key());
+                    }
+                    folders
+                })
+                .fold(Vec::new(), add_once),
+        ),
         other => other,
     })
 }
@@ -926,18 +973,6 @@ fn parse_selection_row(key: &'static str, raw: &str) -> StoredSelection {
     }
 }
 
-/// `keys` with every retired key replaced by the harness it became
-/// (`tool_adapters::current_key`), each once, in order.
-fn current_keys(keys: &[String]) -> Vec<String> {
-    let mut current: Vec<String> = Vec::new();
-    for key in keys.iter().map(|key| current_key(key)) {
-        if !current.iter().any(|seen| seen == key) {
-            current.push(key.to_string());
-        }
-    }
-    current
-}
-
 /// `folders`, about to be saved, with each one the saved selection names under a
 /// retired key still named so. A reader answers a retired key as what it became,
 /// so a save made for any other reason would rewrite it here, which is the
@@ -945,20 +980,21 @@ fn current_keys(keys: &[String]) -> Vec<String> {
 /// ([`rekey_folder_selection`], `placement::waits_for_successor`). Detected or
 /// not, the key loses nothing by waiting for that. A folder no longer selected
 /// takes its retired key with it.
-fn keep_retired_keys(store: &SkillStore, folders: Vec<String>) -> Result<Vec<String>> {
-    let (key, raw) = match store.get_setting(keys::GLOBAL_SELECTED_FOLDERS)? {
-        Some(raw) => (keys::GLOBAL_SELECTED_FOLDERS, Some(raw)),
-        None => (
-            keys::GLOBAL_SELECTED_TOOLS,
-            store.get_setting(keys::GLOBAL_SELECTED_TOOLS)?,
-        ),
+fn keep_retired_keys(
+    store: &SkillStore,
+    folders: Vec<String>,
+    placing: &PlacementSettings,
+) -> Result<Vec<String>> {
+    let Some((row, raw)) = SelectionRow::stored(store)? else {
+        return Ok(folders);
     };
-    let stored = raw
-        .and_then(|raw| parse_selection_row(key, &raw).configured())
+    let stored = parse_selection_row(row.key(), &raw)
+        .configured()
         .unwrap_or_default();
     let (retired, current): (Vec<String>, Vec<String>) =
         stored.into_iter().partition(|key| is_retired_key(key));
-    let names = |key: &String, folder: &String| own_folder_keys([key.as_str()]).contains(folder);
+    let names =
+        |key: &String, folder: &String| row.folders(key, placing).contains(&folder.as_str());
     let mut kept: Vec<String> = Vec::new();
     for folder in folders {
         let under: Vec<&String> = retired.iter().filter(|key| names(key, &folder)).collect();
@@ -980,7 +1016,7 @@ pub(crate) fn retired_selection_keys(
     store: &SkillStore,
     installed: &InstalledSet,
 ) -> Result<Vec<(String, String)>> {
-    let key = keys::GLOBAL_SELECTED_FOLDERS;
+    let key = keys::GLOBAL_SELECTED_SERVING_FOLDERS;
     let Some(raw) = store.get_setting(key)? else {
         return Ok(Vec::new());
     };
@@ -997,8 +1033,8 @@ pub(crate) fn retired_selection_keys(
         .collect())
 }
 
-/// Rewrite the [`retired_selection_keys`] in the stored selection as what they
-/// became, answering them. Every other key keeps its place.
+/// Rewrite the [`retired_selection_keys`] in the stored selection as the folders
+/// serving what they became, answering them. Every other key keeps its place.
 pub(crate) fn rekey_folder_selection(
     store: &SkillStore,
     installed: &InstalledSet,
@@ -1007,27 +1043,23 @@ pub(crate) fn rekey_folder_selection(
     if rekeyed.is_empty() {
         return Ok(rekeyed);
     }
-    let key = keys::GLOBAL_SELECTED_FOLDERS;
-    let stored: Vec<String> = serde_json::from_str(&store.get_setting(key)?.unwrap_or_default())?;
-    let mut written: Vec<&str> = Vec::new();
-    for from in &stored {
-        let to = rekeyed
-            .iter()
-            .find(|(retired, _)| retired == from)
-            .map_or(from.as_str(), |(_, to)| to);
-        if !written.contains(&to) {
-            written.push(to);
+    let placing = placement_settings(store)?;
+    let row = SelectionRow::ServingFolders;
+    let stored: Vec<String> =
+        serde_json::from_str(&store.get_setting(row.key())?.unwrap_or_default())?;
+    let mut written: Vec<String> = Vec::new();
+    for key in &stored {
+        if rekeyed.iter().any(|(retired, _)| retired == key) {
+            written = row
+                .folders(key, &placing)
+                .into_iter()
+                .fold(written, add_once);
+        } else {
+            written = add_once(written, key.as_str());
         }
     }
-    write_str(store, key, &serde_json::to_string(&written)?)?;
+    write_selection(store, &written)?;
     Ok(rekeyed)
-}
-
-/// Whether `key` is a global Deployment folder key: some registry entry's own
-/// folder, whether or not it serves anyone.
-fn is_global_folder(key: &str) -> bool {
-    catalog_rows()
-        .any(|adapter| placement::own_folder(ScopeKind::Global, adapter.key()) == Some(key))
 }
 
 fn write_str(store: &SkillStore, key: &str, value: &str) -> Result<()> {

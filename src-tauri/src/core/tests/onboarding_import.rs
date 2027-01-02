@@ -36,6 +36,8 @@ fn fixture() -> Fixture {
     fs::create_dir_all(&paths.roots.home).expect("create home");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     Fixture {
         _dir: dir,
         paths,
@@ -466,7 +468,7 @@ fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() 
         ("claude_code", vec!["pi".to_string()]),
     ] {
         let f = fixture();
-        crate::core::settings::test_placement::prefer_shared_folders(&f.store);
+        crate::core::settings::test_placement::prefer_shared_folders(&f.store, true);
         install_tool(&f, "pi");
         install_tool(&f, "claude_code");
         let original = seed_skill_dir(&f, "pi", "alpha", "v1");
@@ -511,6 +513,42 @@ fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() 
         );
         assert!(original.join("SKILL.md").is_file());
     }
+}
+
+/// Codex deploys to `~/.agents/skills`: an identical original there is where the import
+/// lands, so it is taken over, never reported as left.
+#[test]
+fn an_identical_original_in_a_folder_its_harness_shares_is_taken_over() {
+    let f = fixture();
+    install_tool(&f, "codex");
+    let original = seed_skill_dir(&f, "codex", "alpha", "v1");
+
+    let report = run(
+        &f,
+        &[selection("alpha", &original)],
+        ImportPolicy {
+            auto_sync: true,
+            remove_originals: true,
+            tools: Some(vec!["codex".to_string()]),
+            scan_scope: OnboardingScanScope::Selected(vec!["codex".to_string()]),
+        },
+    );
+
+    let ImportGroupStatus::Imported {
+        targets, originals, ..
+    } = imported(&report, "alpha")
+    else {
+        panic!("alpha should import: {report:?}");
+    };
+    assert!(
+        matches!(
+            &targets[..],
+            [only] if only.tool_key == "agents_skills"
+                && matches!(only.status, crate::core::global_sync::BatchTargetStatus::Synced { .. })
+        ),
+        "{targets:?}"
+    );
+    assert!(originals.is_empty(), "{originals:?}");
 }
 
 #[test]
@@ -942,7 +980,7 @@ fn import_without_a_policy_selection_follows_the_recorded_global_selection() {
     // not to every detected Tool.
     let f = fixture();
     install_tool(&f, "claude_code");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     crate::core::settings::apply_setting(
         &f.store,
         &crate::core::credentials::MemoryStore::new(),
@@ -977,8 +1015,12 @@ fn import_without_a_policy_selection_follows_the_recorded_global_selection() {
         targets
     );
     assert!(
-        !f.paths.roots.home.join(".codex/skills/alpha").exists(),
-        "codex is detected but not selected, so it gets no artifact"
+        !f.paths
+            .roots
+            .home
+            .join(".config/opencode/skills/alpha")
+            .exists(),
+        "OpenCode is detected but not selected, so it gets no artifact"
     );
 }
 
@@ -992,10 +1034,10 @@ fn auto_sync_off_without_remove_originals_leaves_and_reports_every_original() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "same");
     let sibling = seed_skill_dir(&f, "cursor", "alpha", "same");
-    let divergent = seed_skill_dir(&f, "codex", "alpha", "different");
+    let divergent = seed_skill_dir(&f, "opencode", "alpha", "different");
 
     let report = run(&f, &[selection("alpha", &chosen)], policy_off(false));
 
@@ -1017,7 +1059,7 @@ fn auto_sync_off_without_remove_originals_leaves_and_reports_every_original() {
                 matches!(status, OriginalStatus::LeftInPlace),
                 "{tool}: {status:?}"
             ),
-            "codex" => assert!(
+            "opencode" => assert!(
                 matches!(status, OriginalStatus::KeptDivergent),
                 "{tool}: {status:?}"
             ),
@@ -1476,11 +1518,11 @@ fn remove_divergent_retains_a_copy_whose_identity_is_unknown() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "same-body");
     fs::write(chosen.join("notes.txt"), "notes").unwrap();
     let divergent = seed_skill_dir(&f, "cursor", "alpha", "different-body");
-    let unknown = seed_skill_dir(&f, "codex", "alpha", "same-body");
+    let unknown = seed_skill_dir(&f, "opencode", "alpha", "same-body");
     fs::write(unknown.join("notes.txt"), "notes").unwrap();
     if !make_unreadable(&unknown.join("notes.txt")) {
         eprintln!("skipped: this user can read a 000 file");
@@ -1502,7 +1544,7 @@ fn remove_divergent_retains_a_copy_whose_identity_is_unknown() {
     );
     assert!(divergent.symlink_metadata().is_err(), "B is gone");
     assert!(
-        is_identity_unknown(original_at(originals, &unknown, "codex"), &unknown),
+        is_identity_unknown(original_at(originals, &unknown, "opencode"), &unknown),
         "C is retained and reported as an unknown comparison: {originals:?}"
     );
     assert_eq!(
@@ -1622,9 +1664,9 @@ fn remove_divergent_removes_a_link_not_the_other_tools_dir_it_points_at() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "chosen-body");
-    let beta = seed_skill_dir(&f, "codex", "beta", "beta-body");
+    let beta = seed_skill_dir(&f, "opencode", "beta", "beta-body");
     let link = seed_skill_link(&f, "cursor", "alpha", &beta);
 
     let report = run(&f, &[remove_others("alpha", &chosen)], policy_off(false));
@@ -1682,11 +1724,10 @@ fn remove_divergent_never_follows_a_link_into_the_central_repo() {
     );
 }
 
-/// Amp and Kimi share `.config/agents/skills`: the plan carries one variant
-/// per harness at one path. The path is removed once and both harnesses get
-/// the same row (audit F6).
+/// Amp and Kimi share `.config/agents/skills`: one copy there, found for both, is one
+/// original, removed and reported once (audit F6).
 #[test]
-fn remove_divergent_settles_a_shared_dir_once_and_reports_every_harness() {
+fn remove_divergent_settles_and_reports_a_copy_in_a_shared_dir_once() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
     let f = fixture();
     install_tool(&f, "claude_code");
@@ -1709,20 +1750,57 @@ fn remove_divergent_settles_a_shared_dir_once_and_reports_every_harness() {
         shared.symlink_metadata().is_err(),
         "the shared copy is gone"
     );
-    for tool in ["amp", "kimi_cli"] {
-        assert!(
-            matches!(
-                original_at(originals, &shared, tool),
-                OriginalStatus::Removed
-            ),
-            "{tool}: {originals:?}"
+    assert!(
+        matches!(
+            original_at(originals, &shared, "amp"),
+            OriginalStatus::Removed
+        ),
+        "{originals:?}"
+    );
+    assert_eq!(originals.len(), 2, "the chosen one and it: {originals:?}");
+}
+
+/// An original in the folder Codex shares with `.agents/skills` has one outcome, which
+/// names both, whatever becomes of it: the review named both.
+#[test]
+fn an_originals_outcome_names_every_harness_it_was_found_for() {
+    // (same bytes, auto-deploy, remove originals, remove others, what becomes of it)
+    for (same, auto_sync, remove_originals, remove_divergent, expected) in [
+        (true, false, true, false, "Removed"),
+        (true, false, false, false, "LeftInPlace"),
+        (false, false, true, false, "KeptDivergent"),
+        (false, false, false, false, "KeptDivergent"),
+        (false, true, true, false, "KeptDivergent"),
+        (false, false, false, true, "Removed"),
+    ] {
+        let f = fixture();
+        install_tool(&f, "claude_code");
+        install_tool(&f, "codex");
+        let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
+        let body = if same { "mine" } else { "another" };
+        let shared = seed_skill_dir(&f, "codex", "alpha", body);
+        let mut picked = selection("alpha", &chosen);
+        picked.remove_divergent = remove_divergent;
+        let mut policy = policy_off(remove_originals);
+        policy.auto_sync = auto_sync;
+        policy.tools = Some(vec!["claude_code".into()]);
+
+        let report = run(&f, &[picked], policy);
+
+        let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
+            panic!("{report:?}");
+        };
+        let of_shared: Vec<_> = originals.iter().filter(|o| o.path == shared).collect();
+        let [only] = of_shared[..] else {
+            panic!("one outcome: {originals:?}");
+        };
+        assert_eq!(format!("{:?}", only.status), expected);
+        assert_eq!(
+            (only.tool.as_str(), &only.also_in[..]),
+            ("agents_skills", &["codex".to_string()][..]),
+            "{expected}"
         );
     }
-    assert_eq!(
-        originals.len(),
-        3,
-        "chosen + one row per harness: {originals:?}"
-    );
 }
 
 // ── physical admission of an original's removal (BACKLOG #107) ─────────────
@@ -1990,12 +2068,12 @@ fn an_import_never_deploys_over_a_project_deployment() {
     }
 }
 
-/// An assignment made while the import ran, after its plan was read: what it
-/// records is no longer the import's to remove, as an identical original or as a
-/// copy that differs.
+/// A Deployment made while the import ran, after its plan was read, in a project or
+/// globally: what it records is no longer the import's to remove, as an identical
+/// original or as a copy that differs.
 #[test]
-fn an_import_never_removes_what_was_assigned_since_its_plan() {
-    for differs in [false, true] {
+fn an_import_never_removes_what_was_deployed_since_its_plan() {
+    for (differs, global) in [(false, false), (true, false), (false, true), (true, true)] {
         let f = fixture();
         install_tool(&f, "claude_code");
         install_tool(&f, "kilo_code");
@@ -2018,7 +2096,9 @@ fn an_import_never_removes_what_was_assigned_since_its_plan() {
             &policy_off(true),
             5000,
             |progress| {
-                if progress.phase == ImportPhase::Applying {
+                if progress.phase == ImportPhase::Applying && global {
+                    global_copy(&f, &other, "kilo_code", &place);
+                } else if progress.phase == ImportPhase::Applying {
                     home_assignment(&f, &home, &other, "kilo_code", &place, true);
                 }
             },
@@ -2027,8 +2107,134 @@ fn an_import_never_removes_what_was_assigned_since_its_plan() {
 
         assert!(
             place.join("SKILL.md").is_file(),
-            "differs {differs}: {report:?}"
+            "differs {differs}, global {global}: {report:?}"
         );
         assert!(!chosen.exists(), "its own original goes, as asked");
     }
+}
+
+/// A live global row of `skill_id` under `tool` for the copy at `place`.
+fn global_copy(f: &Fixture, skill_id: &str, tool: &str, place: &Path) {
+    f.store
+        .upsert_skill_target(&crate::core::skill_store::SkillTargetRecord {
+            id: format!("row-{tool}"),
+            skill_id: skill_id.into(),
+            tool: tool.into(),
+            target_path: place.to_string_lossy().into_owned(),
+            mode: SyncMode::Copy,
+            status: crate::core::sync_status::SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: crate::core::content_identity::read(
+                crate::core::content_identity::Source::Directory(place),
+            ),
+        })
+        .unwrap();
+}
+
+/// Codex's folder before its correction, holding the copy 1.3.6 deployed there for
+/// Codex, and `~/.agents/skills`, its folder now, a link of the operator's to it. The
+/// copy's place, and the same one by the folder's new spelling.
+#[cfg(unix)]
+fn codex_copy_behind_an_alias(f: &Fixture, skill_id: &str, name: &str) -> (PathBuf, PathBuf) {
+    install_tool(f, "codex");
+    let home = &f.paths.roots.home;
+    let old = home.join(".codex/skills").join(name);
+    fs::create_dir_all(&old).unwrap();
+    fs::copy(
+        f.paths.central_dir.join("alpha/SKILL.md"),
+        old.join("SKILL.md"),
+    )
+    .unwrap();
+    global_copy(f, skill_id, "codex", &old);
+    fs::create_dir_all(home.join(".agents")).unwrap();
+    std::os::unix::fs::symlink(home.join(".codex/skills"), home.join(".agents/skills")).unwrap();
+    (old, home.join(".agents/skills").join(name))
+}
+
+/// A Deployment is known by the entry it is, not by the spelling of its path: reached
+/// through the folder Codex has now, the copy in the one it had is never an original,
+/// to import under another name or to remove.
+#[cfg(unix)]
+#[test]
+fn a_deployment_reached_through_an_aliased_folder_is_no_original() {
+    for scope in [
+        OnboardingScanScope::Installed,
+        OnboardingScanScope::Selected(vec!["codex".into()]),
+    ] {
+        let f = fixture();
+        let skill_id = manage_alpha(&f, "managed");
+        let (old, aliased) = codex_copy_behind_an_alias(&f, &skill_id, "alpha");
+        let before = f.store.list_skill_targets(&skill_id).unwrap();
+        let plan = crate::core::onboarding::build_onboarding_plan(
+            &f.paths.roots,
+            &f.paths.central_dir,
+            &f.store,
+            &scope,
+        )
+        .unwrap();
+        assert_eq!(plan.copy_count, 0, "{plan:?}");
+
+        let mut renamed = selection("alpha", &aliased);
+        renamed.name = Some("alpha-again".into());
+        let mut policy = policy_off(true);
+        policy.scan_scope = scope;
+        let report = run(&f, &[renamed], policy);
+
+        assert!(
+            matches!(imported(&report, "alpha"), ImportGroupStatus::Failed { .. }),
+            "{report:?}"
+        );
+        assert!(old.join("SKILL.md").is_file(), "{report:?}");
+        assert_eq!(
+            format!("{:?}", f.store.list_skill_targets(&skill_id).unwrap()),
+            format!("{before:?}")
+        );
+    }
+}
+
+/// Nor is it a place to deploy an import to: another skill of that name, identical as
+/// it may be, leaves the Deployment that is there through the alias.
+#[cfg(unix)]
+#[test]
+fn an_import_never_deploys_over_another_skills_deployment() {
+    let f = fixture();
+    let skill_id = manage_alpha(&f, "managed");
+    let (old, _) = codex_copy_behind_an_alias(&f, &skill_id, "alpha");
+    // Renamed since, so that the name is free.
+    let mut record = f.store.get_skill_by_id(&skill_id).unwrap().unwrap();
+    let central = f.paths.central_dir.join("renamed");
+    fs::rename(f.paths.central_dir.join("alpha"), &central).unwrap();
+    record.name = "renamed".into();
+    record.central_path = central.to_string_lossy().into_owned();
+    f.store.upsert_skill(&record).unwrap();
+    let before = f.store.list_skill_targets(&skill_id).unwrap();
+    let original = seed_skill_dir(&f, "claude_code", "alpha", "managed");
+    let mut policy = policy_off(false);
+    policy.auto_sync = true;
+    policy.tools = Some(vec!["codex".into()]);
+
+    let report = run(&f, &[selection("alpha", &original)], policy);
+
+    let ImportGroupStatus::Imported { targets, .. } = imported(&report, "alpha") else {
+        panic!("{report:?}");
+    };
+    let agents = targets.iter().find(|t| t.tool_key == "agents_skills");
+    assert!(
+        matches!(
+            &agents.expect("Codex's folder").status,
+            crate::core::global_sync::BatchTargetStatus::Skipped {
+                error: crate::core::errors::CommandError::DestinationRefused {
+                    reason: crate::core::errors::DestinationRefusal::RecordedDeployment,
+                    ..
+                }
+            }
+        ),
+        "{report:?}"
+    );
+    assert!(!old.is_symlink() && old.join("SKILL.md").is_file());
+    assert_eq!(
+        format!("{:?}", f.store.list_skill_targets(&skill_id).unwrap()),
+        format!("{before:?}")
+    );
 }

@@ -42,9 +42,8 @@
 //! * **The other copies of a conflict** (`remove_divergent`, the operator's
 //!   keep/remove choice): when set, every copy whose content is *known* to
 //!   differ from the finalized central copy is removed first (within the
-//!   Tool dirs only, once per physical path, reported per Tool as `Removed`
-//!   / `Failed`), so a Tool the sync reaches then gets the link; a copy
-//!   whose comparison is unknown is retained and reported `Failed`
+//!   Tool dirs only, reported as `Removed` / `Failed`), so a Tool the sync
+//!   reaches then gets the link; a copy whose comparison is unknown is retained and reported `Failed`
 //!   (`IDENTITY_UNKNOWN`), and the chosen source is never a candidate. When
 //!   unset they stay, as above.
 //! * **Managed-name groups** (the plan's `name_is_managed`): never finalized
@@ -66,7 +65,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use super::content_identity::{self, Comparison, Source};
-use super::errors::{CommandError, DestinationRefusal, SignalError};
+use super::errors::{CommandError, SignalError};
 use super::global_sync::{
     plan_batch_tool_targets, sync_skills_to_tools_unlocked, BatchPolicy, BatchSkill,
     BatchTargetOutcome, BatchTargetStatus,
@@ -75,9 +74,9 @@ use super::installer::{install_imported_skill, InstallerPaths};
 use super::mutation_guard;
 use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
-    ProjectDeployments,
+    RecordedDeployments,
 };
-use super::placement::{deployment_path, row_folder, Placement, ScopeKind};
+use super::placement::{deployment_path, own_folder, Placement, ScopeKind};
 use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::settings;
 use super::skill_discovery::require_skill_md;
@@ -166,7 +165,21 @@ pub enum OriginalStatus {
 pub struct OriginalOutcome {
     pub path: PathBuf,
     pub tool: String,
+    /// The other scanned harnesses whose folder it was in
+    /// (`OnboardingVariant::also_in`): one original, one outcome, for all of them.
+    pub also_in: Vec<String>,
     pub status: OriginalStatus,
+}
+
+impl OriginalOutcome {
+    fn of(variant: &OnboardingVariant, status: OriginalStatus) -> Self {
+        Self {
+            path: variant.path.clone(),
+            tool: variant.tool.clone(),
+            also_in: variant.also_in.clone(),
+            status,
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize, specta::Type)]
@@ -185,15 +198,11 @@ pub enum ImportGroupStatus {
         /// order they were appended to the target set; empty when the
         /// policy already named every one of them or auto-sync is off.
         forced_tools: Vec<String>,
-        /// Originals settled, per Tool: every variant still present when
-        /// auto-sync is off (removed, left in place or kept divergent); only
-        /// the divergent siblings (kept in place) when auto-sync is on — the
-        /// identical ones are the `targets`.
-        // With auto-sync on it also holds an identical original (`LeftInPlace`)
-        // whose folder is not the one serving its Tool: no target took it over
-        // (`sync_imported_unlocked`). Not in the exported comment above, which the
-        // bindings carry: nothing reachable produces it until the shared-folder
-        // preference can be on.
+        /// Originals settled, one per copy: every variant still present when
+        /// auto-sync is off (removed, left in place or kept divergent). When it is on,
+        /// the divergent siblings (kept in place) and an identical one in a folder that
+        /// serves none of its Tools, which no target took over (`LeftInPlace`); the
+        /// other identical ones are the `targets`.
         originals: Vec<OriginalOutcome>,
     },
     /// A managed-name group the operator chose to replace: the Managed
@@ -382,9 +391,9 @@ fn replace_with_managed_unlocked(
         }
     };
     let mut tools: Vec<String> = Vec::new();
-    for variant in &group.variants {
-        if !tools.contains(&variant.tool) {
-            tools.push(variant.tool.clone());
+    for tool in group.variants.iter().flat_map(OnboardingVariant::tools) {
+        if !tools.contains(tool) {
+            tools.push(tool.clone());
         }
     }
     let layout = match settings::global_placement(store, &paths.roots) {
@@ -396,7 +405,7 @@ fn replace_with_managed_unlocked(
         }
     };
     let spared =
-        spare_project_deployments(paths, &layout, store, &record.id, &record.name, &mut tools);
+        spare_recorded_deployments(paths, &layout, store, &record.id, &record.name, &mut tools);
     let skills = [BatchSkill {
         skill_id: record.id.clone(),
         skill_name: record.name.clone(),
@@ -497,15 +506,9 @@ fn apply_one_unlocked(
                 .filter(settled)
                 .filter_map(|variant| {
                     if policy.remove_originals {
-                        Some(settle_original(
-                            paths,
-                            store,
-                            &installed.skill_id,
-                            &variant.path,
-                            &variant.tool,
-                        ))
+                        Some(settle_original(paths, store, &installed.skill_id, variant))
                     } else {
-                        leave_original(store, &installed.skill_id, &variant.path, &variant.tool)
+                        leave_original(store, &installed.skill_id, variant)
                     }
                 })
                 .collect(),
@@ -592,23 +595,21 @@ fn sync_imported_unlocked(
             },
             &variant.path,
         ) {
-            if !identical_tools.contains(&variant.tool) {
-                identical_tools.push(variant.tool.clone());
+            for tool in variant.tools() {
+                if !identical_tools.contains(tool) {
+                    identical_tools.push(tool.clone());
+                }
             }
-            let own = row_folder(ScopeKind::Global, &variant.tool);
-            if serving(&variant.tool).is_some_and(|folder| folder != own) {
-                originals.push(OriginalOutcome {
-                    path: variant.path.clone(),
-                    tool: variant.tool.clone(),
-                    status: OriginalStatus::LeftInPlace,
-                });
+            // The scan looks in each harness's folder as the registry has it now.
+            let taken_over = |tool: &String| {
+                let own = own_folder(ScopeKind::Global, tool);
+                serving(tool).is_none_or(|folder| Some(folder) == own)
+            };
+            if !variant.tools().any(taken_over) {
+                originals.push(OriginalOutcome::of(variant, OriginalStatus::LeftInPlace));
             }
         } else {
-            originals.push(OriginalOutcome {
-                path: variant.path.clone(),
-                tool: variant.tool.clone(),
-                status: OriginalStatus::KeptDivergent,
-            });
+            originals.push(OriginalOutcome::of(variant, OriginalStatus::KeptDivergent));
         }
     }
     // A harness is covered when the folder serving it is already among the
@@ -622,7 +623,7 @@ fn sync_imported_unlocked(
         .cloned()
         .collect();
     tools.extend(forced_tools.iter().cloned());
-    let spared = spare_project_deployments(
+    let spared = spare_recorded_deployments(
         paths,
         layout,
         store,
@@ -669,12 +670,11 @@ fn sync_imported_unlocked(
     (targets, forced_tools, originals)
 }
 
-/// Take out of `tools` every harness whose place for `name` holds what a live
-/// project assignment records ([`ProjectDeployments`]), asked under the guard, and
-/// answer why it is not deployed to: that Deployment is the project's, so nothing is
-/// written, asked or recorded there. When what projects record cannot be read,
-/// nothing is deployed.
-fn spare_project_deployments(
+/// Take out of `tools` every harness whose place for `name` holds a live Deployment of a
+/// project's or of another skill ([`RecordedDeployments::refusal`]), asked under the
+/// guard, and answer why it is not deployed to: nothing is written, asked or recorded
+/// there. When what is recorded cannot be read, nothing is deployed.
+fn spare_recorded_deployments(
     paths: &InstallerPaths,
     layout: &Placement,
     store: &SkillStore,
@@ -689,7 +689,7 @@ fn spare_project_deployments(
         folder_key: folder_key.to_string(),
         status,
     };
-    let projects = ProjectDeployments::read(store, &paths.roots);
+    let recorded = RecordedDeployments::read(store, &paths.roots);
     let mut spared: Vec<BatchTargetOutcome> = Vec::new();
     let planned = plan_batch_tool_targets(layout, tools);
     let mut planned = planned.into_iter();
@@ -700,11 +700,15 @@ fn spare_project_deployments(
         let Ok(place) = deployment_path(&target.root, name) else {
             return true;
         };
-        let status = match &projects {
-            Ok(projects) if !projects.hold(&place) => return true,
-            _ if !target.installed => return true,
-            Ok(_) => BatchTargetStatus::Skipped {
-                error: CommandError::from(project_deployment_at(&place)),
+        if !target.installed {
+            return true;
+        }
+        let status = match &recorded {
+            Ok(recorded) => match recorded.refusal(&place, skill_id) {
+                Some(refusal) => BatchTargetStatus::Skipped {
+                    error: CommandError::from(refusal),
+                },
+                None => return true,
             },
             Err(error) => BatchTargetStatus::Failed {
                 error: CommandError::internal(format!("{error:#}")),
@@ -716,17 +720,6 @@ fn spare_project_deployments(
         false
     });
     spared
-}
-
-/// What is at `path` is a project's Deployment, never Import's to take.
-fn project_deployment_at(path: &Path) -> SignalError {
-    let path = path.to_string_lossy().into_owned();
-    SignalError::DestinationRefused {
-        resolved: path.clone(),
-        path,
-        reason: DestinationRefusal::ProjectDeployment,
-        relative_source_of: None,
-    }
 }
 
 /// The group's variant the selection chose. `admit` proved it is one of
@@ -748,28 +741,20 @@ fn chosen_variant<'a>(
 fn leave_original(
     store: &SkillStore,
     skill_id: &str,
-    path: &Path,
-    tool: &str,
+    variant: &OnboardingVariant,
 ) -> Option<OriginalOutcome> {
+    let path = variant.path.as_path();
     path.symlink_metadata().ok()?;
     let status = if content_identity::same_content(Source::Managed { store, skill_id }, path) {
         OriginalStatus::LeftInPlace
     } else {
         OriginalStatus::KeptDivergent
     };
-    Some(OriginalOutcome {
-        path: path.to_path_buf(),
-        tool: tool.to_string(),
-        status,
-    })
+    Some(OriginalOutcome::of(variant, status))
 }
 
-/// The keep/remove choice's "remove" for every copy of the group: each
-/// physical path is settled **once** ([`remove_divergent_copy`]) and its
-/// status fanned out to every variant naming it — Tools sharing a skills dir
-/// (Amp and Kimi's `.config/agents/skills`) each get the same row; the path is
-/// never removed twice, and the second harness never reads the first's
-/// removal as "already gone".
+/// The keep/remove choice's "remove" for every copy of the group
+/// ([`remove_divergent_copy`]): one outcome per copy, as the plan lists each once.
 fn remove_divergent_copies(
     paths: &InstallerPaths,
     store: &SkillStore,
@@ -777,26 +762,14 @@ fn remove_divergent_copies(
     group: &OnboardingGroup,
     chosen: &Path,
 ) -> Vec<OriginalOutcome> {
-    let mut settled: Vec<(&Path, Option<OriginalStatus>)> = Vec::new();
-    let mut outcomes = Vec::new();
-    for variant in &group.variants {
-        let status = match settled.iter().find(|(path, _)| *path == variant.path) {
-            Some((_, status)) => status.clone(),
-            None => {
-                let status = remove_divergent_copy(paths, store, skill_id, chosen, &variant.path);
-                settled.push((&variant.path, status.clone()));
-                status
-            }
-        };
-        if let Some(status) = status {
-            outcomes.push(OriginalOutcome {
-                path: variant.path.clone(),
-                tool: variant.tool.clone(),
-                status,
-            });
-        }
-    }
-    outcomes
+    group
+        .variants
+        .iter()
+        .filter_map(|variant| {
+            let status = remove_divergent_copy(paths, store, skill_id, chosen, &variant.path)?;
+            Some(OriginalOutcome::of(variant, status))
+        })
+        .collect()
 }
 
 /// Delete one copy of the group whose content is **known** to differ from
@@ -845,7 +818,7 @@ fn remove_divergent_copy(
         }
         Comparison::Different => Some(
             match ensure_path_within_tool_dirs(&paths.roots, path)
-                .and_then(|()| remove_original(paths, store, path))
+                .and_then(|()| remove_original(paths, store, skill_id, path))
             {
                 Ok(()) => OriginalStatus::Removed,
                 Err(error) => OriginalStatus::Failed {
@@ -859,10 +832,16 @@ fn remove_divergent_copy(
 /// Remove one original Tool copy, admitted by physical identity: never inside
 /// the central library, and physically inside a Tool's skills dir — the
 /// lexical registry fence alone would admit a folder reached through a Tool
-/// dir linked onto the library. Nor what a project assignment records by now.
-fn remove_original(paths: &InstallerPaths, store: &SkillStore, path: &Path) -> Result<()> {
-    if ProjectDeployments::read(store, &paths.roots)?.hold(path) {
-        anyhow::bail!(project_deployment_at(path));
+/// dir linked onto the library. Nor what a live Deployment, a project's or another
+/// skill's, records by now, whatever its path is spelled like.
+fn remove_original(
+    paths: &InstallerPaths,
+    store: &SkillStore,
+    skill_id: &str,
+    path: &Path,
+) -> Result<()> {
+    if let Some(refusal) = RecordedDeployments::read(store, &paths.roots)?.refusal(path, skill_id) {
+        anyhow::bail!(refusal);
     }
     let library = ProtectedLibrary::new(store, &paths.central_dir);
     let dirs = deletable_skills_dirs_in(&paths.roots);
@@ -876,9 +855,9 @@ fn settle_original(
     paths: &InstallerPaths,
     store: &SkillStore,
     skill_id: &str,
-    path: &Path,
-    tool: &str,
+    variant: &OnboardingVariant,
 ) -> OriginalOutcome {
+    let path = variant.path.as_path();
     let status = match ensure_path_within_tool_dirs(&paths.roots, path) {
         Err(error) => OriginalStatus::Failed {
             error: CommandError::from_anyhow(error),
@@ -887,18 +866,14 @@ fn settle_original(
         Ok(()) if !content_identity::same_content(Source::Managed { store, skill_id }, path) => {
             OriginalStatus::KeptDivergent
         }
-        Ok(()) => match remove_original(paths, store, path) {
+        Ok(()) => match remove_original(paths, store, skill_id, path) {
             Ok(()) => OriginalStatus::Removed,
             Err(error) => OriginalStatus::Failed {
                 error: CommandError::from_anyhow(error),
             },
         },
     };
-    OriginalOutcome {
-        path: path.to_path_buf(),
-        tool: tool.to_string(),
-        status,
-    }
+    OriginalOutcome::of(variant, status)
 }
 
 #[cfg(test)]

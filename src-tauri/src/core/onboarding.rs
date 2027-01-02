@@ -9,6 +9,7 @@ use specta::Type;
 
 use super::artifact_removal::{recorded_artifacts, RowRef};
 use super::content_identity::{self, Source};
+use super::errors::{DestinationRefusal, SignalError};
 use super::manifest::{find_skill_md, parse_skill_md};
 use super::removal_fence::EntryId;
 use super::skill_discovery::InvalidManifestReason;
@@ -20,7 +21,11 @@ use super::tool_adapters::{
 
 #[derive(Clone, Debug, Serialize, Type)]
 pub struct OnboardingVariant {
+    /// The harness it was found for: the first one scanned, in registry order.
     pub tool: String,
+    /// The other scanned harnesses whose folder it is in too (several deploy to
+    /// `~/.agents/skills`, or a folder is a link to another's): one copy, one variant.
+    pub also_in: Vec<String>,
     pub name: String,
     pub path: PathBuf,
     pub fingerprint: Option<String>,
@@ -37,6 +42,13 @@ pub struct OnboardingVariant {
     /// copy's fingerprint against the skill's stored identity). `None` when
     /// the name is not managed or either identity is unknown.
     pub same_as_managed: Option<bool>,
+}
+
+impl OnboardingVariant {
+    /// Every scanned harness whose folder holds it.
+    pub(crate) fn tools(&self) -> impl Iterator<Item = &String> {
+        std::iter::once(&self.tool).chain(&self.also_in)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Type)]
@@ -68,7 +80,8 @@ pub struct OnboardingPlan {
     pub total_tools_scanned: usize,
     /// Name-groups ("skills") in `groups`.
     pub group_count: usize,
-    /// Copies across every group: one per (Tool, directory) variant.
+    /// Copies across every group: one per folder on disk, however many scanned
+    /// Tools it is found for (`total_tools_scanned` counts those).
     pub copy_count: usize,
     /// Sorted by name.
     pub groups: Vec<OnboardingGroup>,
@@ -99,66 +112,95 @@ impl OnboardingScanScope {
     }
 }
 
-/// Every place a live project assignment records: a project's folder can be a
-/// global one too (the home folder registered as a project), and what is deployed
-/// there is the project's, never an original. By the recorded path, and by the
-/// entry there, each read once: an alias spells it another way.
+/// Every place a live Deployment records, global or a project's (a project's folder can
+/// be a global one too: the home folder registered as a project): what is there is the
+/// app's, never an original. By the recorded path, and by the entry there, each read
+/// once: an alias spells it another way.
 #[derive(Debug, Default)]
-pub(crate) struct ProjectDeployments {
-    paths: std::collections::HashSet<PathBuf>,
-    ids: std::collections::HashSet<EntryId>,
+pub(crate) struct RecordedDeployments(Vec<Recorded>);
+
+#[derive(Debug)]
+struct Recorded {
+    path: PathBuf,
+    id: Option<EntryId>,
+    skill_id: String,
+    in_project: bool,
 }
 
-impl ProjectDeployments {
+impl RecordedDeployments {
     pub(crate) fn read(store: &SkillStore, roots: &HostRoots) -> Result<Self> {
-        let paths: std::collections::HashSet<PathBuf> = recorded_artifacts(store, roots)?
-            .into_iter()
-            .filter(|artifact| {
-                let mut rows = artifact.rows.iter();
-                rows.any(|row| matches!(row, RowRef::Assignment { .. }))
-            })
-            .map(|artifact| artifact.path)
-            .collect();
-        // One that cannot be read is still known by its path.
-        let ids = paths
-            .iter()
-            .filter_map(|path| EntryId::of(path).ok().flatten())
-            .collect();
-        Ok(Self { paths, ids })
+        let mut recorded = Vec::new();
+        for artifact in recorded_artifacts(store, roots)? {
+            // One that cannot be read is still known by its path.
+            let id = EntryId::of(&artifact.path).ok().flatten();
+            recorded.extend(artifact.rows.iter().map(|row| {
+                let (skill_id, in_project) = match row {
+                    RowRef::GlobalTarget { skill_id, .. } => (skill_id, false),
+                    RowRef::Assignment { skill_id, .. } => (skill_id, true),
+                };
+                Recorded {
+                    path: artifact.path.clone(),
+                    id,
+                    skill_id: skill_id.clone(),
+                    in_project,
+                }
+            }));
+        }
+        Ok(Self(recorded))
     }
 
-    /// Whether one of them is at `path`. An entry that cannot be read may be.
-    pub(crate) fn hold(&self, path: &Path) -> bool {
-        self.paths.contains(path)
-            || match EntryId::of(path) {
-                Ok(id) => id.is_some_and(|id| self.ids.contains(&id)),
-                Err(_) => !self.paths.is_empty(),
-            }
+    /// Those at `path`. An entry that cannot be read may be any of them.
+    fn at<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a Recorded> {
+        let there = EntryId::of(path);
+        self.0.iter().filter(move |recorded| {
+            recorded.path == path
+                || match &there {
+                    Ok(id) => id.is_some() && recorded.id == *id,
+                    Err(_) => true,
+                }
+        })
+    }
+
+    /// Whether one of them is at `path`.
+    fn hold(&self, path: &Path) -> bool {
+        self.at(path).next().is_some()
+    }
+
+    /// Why an import of `skill_id` leaves `path` alone: a project's Deployment is there,
+    /// or another skill's global one. (Its own global one is the deploy's to settle.)
+    pub(crate) fn refusal(&self, path: &Path, skill_id: &str) -> Option<SignalError> {
+        let recorded = self
+            .at(path)
+            .filter(|recorded| recorded.in_project || recorded.skill_id != skill_id)
+            .max_by_key(|recorded| recorded.in_project)?;
+        Some(SignalError::DestinationRefused {
+            path: path.to_string_lossy().into_owned(),
+            resolved: recorded.path.to_string_lossy().into_owned(),
+            reason: if recorded.in_project {
+                DestinationRefusal::ProjectDeployment
+            } else {
+                DestinationRefusal::RecordedDeployment
+            },
+            relative_source_of: None,
+        })
     }
 }
 
 /// Scan the Tools in `scope` under `roots` for unmanaged skills, excluding
-/// anything already living in (or linked into) `central_dir`, every target the
-/// store already manages and what a project assignment records.
+/// anything already living in (or linked into) `central_dir` and what a live
+/// Deployment records.
 pub fn build_onboarding_plan(
     roots: &HostRoots,
     central_dir: &Path,
     store: &SkillStore,
     scope: &OnboardingScanScope,
 ) -> Result<OnboardingPlan> {
-    let managed_targets = store
-        .list_owned_skill_target_paths()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(tool, path)| managed_target_key(&tool, Path::new(&path)))
-        .collect::<std::collections::HashSet<_>>();
     let managed_names = managed_names(store)?;
     let mut plan = build_onboarding_plan_in_home(
         roots,
         scope,
         Some(central_dir),
-        Some(&managed_targets),
-        &ProjectDeployments::read(store, roots)?,
+        &RecordedDeployments::read(store, roots)?,
         &managed_names,
     )?;
     compare_with_managed(store, &mut plan.groups);
@@ -219,54 +261,76 @@ fn managed_names(store: &SkillStore) -> Result<HashMap<String, String>> {
     Ok(names)
 }
 
+/// What a scan met so far, each physical entry once: where it is in the list kept of
+/// them. One that cannot be identified is known by its path.
+#[derive(Default)]
+struct Met {
+    by_id: HashMap<EntryId, usize>,
+    by_path: HashMap<PathBuf, usize>,
+}
+
+impl Met {
+    /// Where the entry at `path` is in the list, when it was met before; `next`, where
+    /// it is about to be added, is remembered for it otherwise.
+    fn before(&mut self, path: &Path, next: usize) -> Option<usize> {
+        let seen = match EntryId::of(path) {
+            Ok(Some(id)) => self.by_id.entry(id).or_insert(next),
+            _ => self.by_path.entry(path.to_path_buf()).or_insert(next),
+        };
+        (*seen != next).then_some(*seen)
+    }
+}
+
 fn build_onboarding_plan_in_home(
     roots: &HostRoots,
     scope: &OnboardingScanScope,
     exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
-    projects: &ProjectDeployments,
+    deployed: &RecordedDeployments,
     managed_names: &HashMap<String, String>,
 ) -> Result<OnboardingPlan> {
     // The registry rows (shadow-aware in tests, like every catalog).
     let adapters: Vec<&'static ToolAdapter> = catalog_rows().collect();
-    let mut all_detected: Vec<DetectedSkill> = Vec::new();
+    // Each copy once, with every other scanned Tool it is found for.
+    let mut all_detected: Vec<(DetectedSkill, Vec<String>)> = Vec::new();
+    let mut met = Met::default();
     let mut invalid: Vec<OnboardingInvalidEntry> = Vec::new();
+    let mut met_invalid = Met::default();
     let mut scanned = 0usize;
+    // The same exclusions for both: a path the app owns is never reported, valid or not.
+    let unmanaged =
+        |skill: &DetectedSkill| !deployed.hold(&skill.path) && is_unmanaged(skill, exclude_root);
 
     for adapter in adapters {
         if !scope.includes(roots, adapter) {
             continue;
         }
         scanned += 1;
-        let mut scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
-        scan.skills.retain(|skill| !projects.hold(&skill.path));
-        scan.invalid.retain(|dir| !projects.hold(&dir.entry.path));
-        all_detected.extend(filter_detected(
-            scan.skills,
-            exclude_root,
-            exclude_managed_targets,
-        ));
-        // The same exclusions as the skills: a path the app owns is never
-        // reported, valid or not.
-        invalid.extend(
-            scan.invalid
-                .into_iter()
-                .filter(|dir| is_unmanaged(&dir.entry, exclude_root, exclude_managed_targets))
-                .map(|dir| OnboardingInvalidEntry {
+        let scan = scan_tool_dir(adapter, &skills_dir_in(roots, adapter))?;
+        for skill in scan.skills.into_iter().filter(unmanaged) {
+            match met.before(&skill.path, all_detected.len()) {
+                Some(index) => all_detected[index].1.push(adapter.key().to_string()),
+                None => all_detected.push((skill, Vec::new())),
+            }
+        }
+        for dir in scan.invalid.into_iter().filter(|dir| unmanaged(&dir.entry)) {
+            if met_invalid.before(&dir.entry.path, invalid.len()).is_none() {
+                invalid.push(OnboardingInvalidEntry {
                     tool: dir.entry.tool.as_key().to_string(),
                     name: dir.entry.name,
                     path: dir.entry.path,
                     reason: dir.reason,
-                }),
-        );
+                });
+            }
+        }
     }
 
     let mut grouped: HashMap<String, Vec<OnboardingVariant>> = HashMap::new();
-    for skill in all_detected.iter() {
+    for (skill, also_in) in all_detected.iter() {
         let fingerprint = content_identity::read(Source::Directory(&skill.path));
         let entry = grouped.entry(skill.name.clone()).or_default();
         entry.push(OnboardingVariant {
             tool: skill.tool.as_key().to_string(),
+            also_in: also_in.clone(),
             name: skill.name.clone(),
             path: skill.path.clone(),
             fingerprint,
@@ -312,62 +376,20 @@ fn build_onboarding_plan_in_home(
     })
 }
 
-fn filter_detected(
-    detected: Vec<DetectedSkill>,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
-) -> Vec<DetectedSkill> {
-    detected
-        .into_iter()
-        .filter(|skill| is_unmanaged(skill, exclude_root, exclude_managed_targets))
-        .collect()
-}
-
-/// Not inside (or linked into) the central repo, and not a recorded target.
-fn is_unmanaged(
-    skill: &DetectedSkill,
-    exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&std::collections::HashSet<String>>,
-) -> bool {
-    if let Some(exclude_root) = exclude_root {
-        if is_under(&skill.path, exclude_root) {
-            return false;
-        }
-        if let Some(target) = &skill.link_target {
-            if is_under(target, exclude_root) {
-                return false;
-            }
-        }
-    }
-    if let Some(exclude) = exclude_managed_targets {
-        if exclude.contains(&managed_target_key(skill.tool.as_key(), &skill.path)) {
-            return false;
-        }
-    }
-    true
+/// Not inside (or linked into) the central repo.
+fn is_unmanaged(skill: &DetectedSkill, exclude_root: Option<&Path>) -> bool {
+    let Some(exclude_root) = exclude_root else {
+        return true;
+    };
+    !is_under(&skill.path, exclude_root)
+        && !skill
+            .link_target
+            .as_ref()
+            .is_some_and(|target| is_under(target, exclude_root))
 }
 
 fn is_under(path: &Path, base: &Path) -> bool {
     path.starts_with(base)
-}
-
-fn managed_target_key(tool: &str, path: &Path) -> String {
-    let tool = tool.to_ascii_lowercase();
-    let normalized = normalize_path_for_key(path);
-    format!("{tool}\n{normalized}")
-}
-
-fn normalize_path_for_key(path: &Path) -> String {
-    let normalized: PathBuf = path.components().collect();
-    let s = normalized.to_string_lossy().to_string();
-    #[cfg(windows)]
-    {
-        s.to_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        s
-    }
 }
 
 #[cfg(test)]

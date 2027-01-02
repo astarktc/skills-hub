@@ -11,14 +11,17 @@
 //! shared-folder preference is on, and a caller that asks the wrong one loses or
 //! duplicates a Deployment:
 //!
-//! - **Identity** — "which folder is this row in?": [`own_folder`] /
-//!   [`row_folder`], from the registry alone. What acts on a stored row asks
-//!   this. (Where its artifact is, is the row's recorded path.)
+//! - **Identity** — "which folder is this row in?": [`row_folder`], from the
+//!   registry alone. What acts on a stored row asks this. (Where its artifact is,
+//!   is the row's recorded path.) It is the harness's own folder ([`own_folder`])
+//!   unless the registry has moved the harness into a folder others share since:
+//!   its rows stayed behind ([`former_folder`]).
 //! - **Policy** — "which folder should serve this harness?": a [`Placement`],
 //!   built from the settings, read once per operation, and what is detected when
 //!   it is taken ([`place`]; `settings::global_layout`). What
 //!   decides where a new Deployment goes, or which row has to move, asks this,
-//!   and only through the layout: nothing outside this module runs the rule.
+//!   and only through the layout. The saved selection, which only names the folders,
+//!   asks the rule itself ([`global_serving_folder`]).
 //!
 //! - A **Deployment folder** is one distinct skills dir at one scope. Its
 //!   **folder key** is a registry entry key: `agents_skills` for `.agents`,
@@ -68,7 +71,7 @@ use super::tool_adapters::reads::{
 use super::tool_adapters::{
     adapter_by_key, catalog_rows, current_key, deletable_skills_dirs_in, former_skills_dirs_in,
     is_retired_key, join_relative, project_skills_dir_in, reader_only_harnesses, skills_dir_in,
-    ToolAdapter, ToolId,
+    RegistryPath, ToolAdapter, ToolId,
 };
 
 /// The two deployment scopes, without their roots (folder identity needs none).
@@ -168,6 +171,21 @@ pub struct HarnessPlacement {
     /// moves them, when another folder serves it.
     pub own_key: &'static str,
     pub own_path: PathBuf,
+    /// The folder its rows were left in when its own was corrected to one others
+    /// share ([`former_folder`]), by key and path.
+    pub former: Option<(&'static str, PathBuf)>,
+}
+
+impl HarnessPlacement {
+    /// Whether the folder keyed `key` is, or was until a correction, its own: where
+    /// a row of it may be.
+    fn owns(&self, key: &str) -> bool {
+        self.own_key == key
+            || self
+                .former
+                .as_ref()
+                .is_some_and(|(former, _)| *former == key)
+    }
 }
 
 /// One Deployment folder at one scope, with everyone who sees it.
@@ -218,26 +236,30 @@ impl Placement {
         &self.installed
     }
 
-    /// Where the folder keyed `key` is, whether it serves anyone or is only a
-    /// harness's own; `None` for a key that is no folder of this scope.
+    /// Where the folder keyed `key` is, whether it serves anyone or only is, or was,
+    /// a harness's own; `None` for a key that is no folder of this scope.
     pub fn folder_path(&self, key: &str) -> Option<&Path> {
         self.harnesses.iter().find_map(|harness| {
             if harness.folder_key == key {
-                Some(harness.path.as_path())
-            } else {
-                (harness.own_key == key).then_some(harness.own_path.as_path())
+                return Some(harness.path.as_path());
             }
+            if harness.own_key == key {
+                return Some(harness.own_path.as_path());
+            }
+            let (former, path) = harness.former.as_ref()?;
+            (*former == key).then_some(path.as_path())
         })
     }
 
     /// Whether the folder keyed `folder` is reachable on this machine: an
     /// installed harness is served by it, **or** it is an installed harness's own
-    /// folder. The second half is what reaches a row another folder should be
-    /// serving by now: with the first alone no mutation would touch it and the
-    /// redeploy would never move it. What a **folder row** is gated on.
+    /// folder, now or before a correction. The second half is what reaches a row
+    /// another folder should be serving by now: with the first alone no mutation
+    /// would touch it and the redeploy would never move it. What a **folder row** is
+    /// gated on.
     pub fn folder_reachable(&self, folder: &str) -> bool {
         self.harnesses.iter().any(|harness| {
-            (harness.folder_key == folder || harness.own_key == folder)
+            (harness.folder_key == folder || harness.owns(folder))
                 && self.installed.contains(harness.key)
         })
     }
@@ -256,13 +278,14 @@ impl Placement {
     }
 
     /// The harnesses whose reachable rows belong in `folder` while they are in
-    /// another one: served by it, with an own folder elsewhere. A Deployment
-    /// recorded under one of these keys is one the redeploy moves into `folder`.
-    /// Empty where every harness is served by its own folder.
+    /// another one: served by it, with rows of their own elsewhere ([`row_folder`]).
+    /// A Deployment recorded under one of these keys is one the redeploy moves into
+    /// `folder`.
     pub fn arrivals(&self, folder: &str) -> Vec<&'static str> {
         self.harnesses
             .iter()
-            .filter(|harness| harness.folder_key == folder && harness.own_key != folder)
+            .filter(|harness| harness.folder_key == folder)
+            .filter(|harness| harness.own_key != folder || harness.former.is_some())
             .filter(|harness| self.row_reachable(harness.key))
             .map(|harness| harness.key)
             .collect()
@@ -294,6 +317,12 @@ pub fn place(scope: PlacementScope<'_>, installed: &InstalledSet) -> Placement {
             path: path.clone(),
             own_key,
             own_path,
+            former: match &scope {
+                PlacementScope::Global { roots, .. } => {
+                    former_folder(kind, adapter.key()).map(|(key, dir)| (key, dir.resolve(roots)))
+                }
+                PlacementScope::Project(_) => None,
+            },
         });
         let index = match folders.iter().position(|f| f.key == folder_key) {
             Some(index) => index,
@@ -383,13 +412,24 @@ pub fn place(scope: PlacementScope<'_>, installed: &InstalledSet) -> Placement {
 /// folder that is deployed into as links, which it could not read: it keeps its
 /// own folder (spec Q21).
 ///
-/// Private: callers read the answer from a [`Placement`].
+/// Private: whoever deploys or moves reads the answer from a [`Placement`].
 fn serving_folder(scope: &PlacementScope<'_>, harness: &str) -> Option<&'static str> {
-    let own = own_folder(scope.kind(), harness)?;
-    let settings = match scope {
-        PlacementScope::Global { settings, .. } if settings.prefers_shared_folders() => settings,
-        PlacementScope::Global { .. } | PlacementScope::Project(_) => return Some(own),
-    };
+    match scope {
+        PlacementScope::Global { settings, .. } => global_serving_folder(settings, harness),
+        PlacementScope::Project(_) => own_folder(ScopeKind::Project, harness),
+    }
+}
+
+/// [`serving_folder`] at global scope, which depends on no root and no detection: what
+/// the saved selection means (`core::settings`), read where no layout is taken.
+pub(crate) fn global_serving_folder(
+    settings: &PlacementSettings,
+    harness: &str,
+) -> Option<&'static str> {
+    let own = own_folder(ScopeKind::Global, harness)?;
+    if !settings.prefers_shared_folders() {
+        return Some(own);
+    }
     let adapter = adapter_by_key(harness)?;
     let reads = adapter.reads.global;
     let shared = match (
@@ -433,13 +473,50 @@ pub fn own_folder(scope: ScopeKind, key: &str) -> Option<&'static str> {
         .or(Some(adapter.key()))
 }
 
+/// Whether the global folder keyed `key` is one of the two shared ones the serving
+/// rule gives harnesses whose folder it is not: where the operator may keep skills of
+/// their own, and where a deploy can go for a harness that never had it there.
+pub(crate) fn is_shared_folder(key: &str) -> bool {
+    [ToolId::AgentsStandard, ToolId::ClaudeCode]
+        .iter()
+        .any(|shared| shared.as_key() == key)
+}
+
 /// The folder a stored row describes: [`own_folder`] of its key, or the key
 /// itself when the registry does not know it (an unknown key stays tolerated
-/// and stands for itself).
+/// and stands for itself) or when the harness's rows were left in the folder it had
+/// before ([`former_folder`]).
 pub fn row_folder(scope: ScopeKind, key: &str) -> String {
+    if let Some((former, _)) = former_folder(scope, key) {
+        return former.to_string();
+    }
     own_folder(scope, key)
         .map(str::to_string)
         .unwrap_or_else(|| key.to_string())
+}
+
+/// The folder a harness's global rows were left in when the registry corrected its
+/// own to one other entries share (Codex: `~/.codex/skills`, now
+/// `~/.agents/skills`), by its key, which is the harness's own. What is deployed to
+/// the shared folder is recorded under **that** folder's key, so a row keyed by such
+/// a harness can only be an older one, in the folder it was written to: reading it as
+/// a row of the shared folder would let a deploy, a Disable or an Enable there act on
+/// an artifact that is elsewhere. It waits for the redeploy like any row another
+/// folder serves by now ([`Placement::arrivals`]).
+///
+/// `None` for a harness that is the one its folder is keyed by (a corrected Kilo row
+/// is that folder's own row, at its old path), one that shared its folder when it
+/// wrote its rows, and a retired key, which is no harness's.
+fn former_folder(scope: ScopeKind, key: &str) -> Option<(&'static str, RegistryPath)> {
+    if scope != ScopeKind::Global || is_retired_key(key) {
+        return None;
+    }
+    let adapter = adapter_by_key(key)?;
+    if own_folder(scope, key) == Some(adapter.key()) {
+        return None;
+    }
+    let dir = adapter.former_skills_dirs.first()?;
+    Some((adapter.key(), *dir))
 }
 
 /// The skills folders a global row keyed `key` may lie in — the only places
@@ -576,11 +653,12 @@ pub(crate) fn refused_place(err: &anyhow::Error) -> Option<PathBuf> {
 
 /// The registry entry whose capability governs how `folder_key`'s folder is
 /// deployed into: a virtual group's own entry for a folder it owns (a group's
-/// capability is its own fact, never its constituents'), otherwise the first
-/// copy-only entry sharing the dir, else the folder's own entry.
+/// capability is its own fact, never its constituents'), the harness's own for a
+/// folder it left ([`former_folder`]), otherwise the first copy-only entry sharing
+/// the dir, else the folder's own entry.
 pub fn capability_entry(scope: ScopeKind, folder_key: &str) -> Option<&'static ToolAdapter> {
     let entry = adapter_by_key(folder_key)?;
-    if entry.as_virtual_group().is_some() {
+    if entry.as_virtual_group().is_some() || former_folder(scope, folder_key).is_some() {
         return Some(entry);
     }
     Some(
@@ -826,8 +904,9 @@ fn project_dir_readers(
 /// of a harness whose skills dir no other entry shares.
 ///
 /// A row with any other key — a pre-1.4.0 per-sharer row (Kimi Code's on
-/// Amp's `~/.config/agents/skills`, Trae CN's on `.trae/skills`) or a key the
-/// registry no longer knows — is a **legacy row**, and keeps its old meaning in
+/// Amp's `~/.config/agents/skills`, Trae CN's on `.trae/skills`), one left in the
+/// folder a harness had before it joined a shared one ([`former_folder`]), or a key
+/// the registry no longer knows — is a **legacy row**, and keeps its old meaning in
 /// every mutation until the redeploy converts it (ADR-0007 rule 2): its
 /// destination, its own harness's installedness, Enable's lifecycle and the
 /// project-tool removal all read as on 1.3.4. A folder row is reachable through
