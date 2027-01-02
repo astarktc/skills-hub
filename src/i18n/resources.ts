@@ -276,6 +276,8 @@ export const resources = {
         },
         redeployPreviewChanged:
           "Nothing was done: what Move Deployments would do is not what you were shown any more. Look at what there is to do now, then decide.",
+        folderChoicesChanged:
+          "Nothing was saved: the harnesses to choose a folder for are not the ones you were shown any more. Look at the list again, then decide.",
         redeployPending:
           "Not deployed to {{tool}} here: its deployment is recorded at {{path}} and waits to move. Use Move Deployments in Settings → Harnesses.",
         libraryDestination: {

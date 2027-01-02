@@ -2228,6 +2228,53 @@ describe("registry", () => {
   });
 });
 
+// Rust `settings::folders`, with the preference off: the fixture deploys to own folders.
+describe("folder settings", () => {
+  it("answers a card per own folder, and saves exactly the ones that are on", async () => {
+    const { handlers, state } = backendFor("registry");
+    state.installedTools.push("gemini_cli", "deep_agents_code");
+    const before = structuredClone({ skills: state.skills, projects: state.projects });
+    await handlers.saveFolderSelection(["agents_skills", "claude_code", "amp", "gemini_cli", "deep_agents_code"]);
+    const catalog = await handlers.getGlobalFolders();
+    expect(catalog.selection).toBe("configured");
+    expect(catalog.folders.filter((card) => card.on).map((card) => card.key)).toEqual([
+      "agents_skills",
+      "claude_code",
+      "amp",
+      "gemini_cli",
+      "deep_agents_code",
+    ]);
+    expect(catalog.own_folder_choices).toEqual([]);
+
+    const agents = catalog.folders.find((card) => card.key === "agents_skills")!;
+    expect(agents).toMatchObject({ path: "~/.agents/skills", served: [], reader_only: ["zed", "fx"] });
+    expect(agents.readers).toContain("cursor");
+    expect(catalog.folders.find((card) => card.key === "claude_code")!.readers).toEqual(expect.arrayContaining(["cursor", "fx"]));
+    // Selected or not; Codex's folder is off, so Cursor does not find a skill there.
+    const twice = (key: string) => catalog.seen_twice.find((line) => line.harness === key);
+    expect(twice("cursor")).toEqual({ harness: "cursor", folders: ["agents_skills", "claude_code"], behaviour: "shows_all", own_copy_wins: false });
+    expect(twice("fx")).toEqual({ harness: "fx", folders: ["agents_skills", "claude_code"], behaviour: "loads_none", own_copy_wins: false });
+    expect(twice("amp")).toMatchObject({ behaviour: "shadows", own_copy_wins: true });
+    expect(twice("gemini_cli")).toMatchObject({ behaviour: "shadows", own_copy_wins: false });
+    // It loads no link, so it sees none of what is deployed to the shared folders.
+    expect(twice("deep_agents_code")).toBeUndefined();
+    expect(catalog.folders.filter((card) => card.readers.includes("deep_agents_code"))).toEqual([]);
+    expect(twice("claude_code")).toBeUndefined();
+
+    await expect(handlers.saveFolderSelection(["kimi_cli"])).rejects.toEqual({ code: "NOT_FOUND", kind: "folder", id: "kimi_cli" });
+    await handlers.saveFolderSelection([]);
+    expect((await handlers.getSettings()).global_selected_tools).toEqual([]);
+    expect({ skills: state.skills, projects: state.projects }).toEqual(before);
+  });
+
+  it("saves the both-folders choice, and refuses the preference it does not deploy by", async () => {
+    const { handlers } = backendFor("rich");
+    expect((await handlers.saveBothFolders("claude")).both_folders).toBe("claude");
+    await expect(handlers.saveSharedFolderPreference({ preference: "on" })).rejects.toMatchObject({ code: "OTHER" });
+    expect((await handlers.saveSharedFolderPreference({ preference: "off", answers: [] })).prefer_shared_folders).toBe(false);
+  });
+});
+
 describe("fixture parity with Rust (#90)", () => {
   // Rust `catalog::duplicate_reads`: only installed harnesses, both sides;
   // never a shared skills dir sibling.

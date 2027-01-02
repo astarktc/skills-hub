@@ -24,6 +24,7 @@ import type {
   DisableScope,
   EnableReport,
   GitSkillCandidate,
+  GlobalFolderCatalog,
   ImportGroupOutcome,
   ImportGroupStatus,
   ImportPolicyDto,
@@ -70,6 +71,7 @@ import type {
   RepointTarget,
   RowRef,
   SettingUpdate,
+  SharedFolderPreferenceSave,
   SkillMoveOutcome,
   SkillMutationResultDto,
   SkillOutcomeKind,
@@ -112,7 +114,7 @@ import {
   type StoredTarget,
   type FixtureState,
 } from "./model";
-import { DUPLICATE_READS, READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY } from "./registry";
+import { DUPLICATE_READS, OWN_COPY_WINS, READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY } from "./registry";
 
 /**
  * A plausible detect dir for the fixture's placement facts: the global dir's
@@ -2078,6 +2080,102 @@ export function createFixtureBackend(
     return settingsDto();
   };
 
+  /**
+   * Rust `settings::global_folder_catalog` while every harness is served by its own
+   * folder, as the fixture deploys (`globalFolderOf`): with the preference off.
+   */
+  const folderCatalog = (): GlobalFolderCatalog => {
+    const settings = settingsDto();
+    const selected = settings.global_selected_tools ?? state.installedTools;
+    const isOn = (folder: string) =>
+      !settings.global_selected_tools_corrupt && folderHarnesses(folder).some((key) => selected.includes(key));
+    const real = (keys: string[]) => keys.filter((key) => key !== VIRTUAL_GROUP_KEY);
+    // Rust `placement::loads_deployments`: a copy-only harness loads no link, which is
+    // what is deployed to every folder that is not copy-only itself.
+    const loads = (key: string, folder: string) =>
+      toolByKey(key)?.supportsSymlink !== false || globalCopyOnly(folder);
+    // Every detected harness, and the folders beside its own whose Deployments it sees.
+    const harnesses = [
+      ...real(TOOL_REGISTRY.map((tool) => tool.key))
+        .filter(isInstalled)
+        .map((key) => ({ key, own: globalFolderOf(key), reads: DUPLICATE_READS[key] })),
+      ...READER_REGISTRY.filter((reader) => reader.detected).map((reader) => ({
+        key: reader.key,
+        own: VIRTUAL_GROUP_KEY,
+        reads: reader.duplicates,
+      })),
+    ].map(({ reads, ...harness }) => ({
+      ...harness,
+      others: new Set((reads?.keys ?? []).map(globalFolderOf).filter((folder) => loads(harness.key, folder))),
+      behaviour: reads?.behaviour ?? "unknown",
+    }));
+    const folders = [...new Set(TOOL_REGISTRY.map((tool) => globalFolderOf(tool.key)))].map((key) => {
+      const members = real(folderHarnesses(key));
+      const readerOnly = key === VIRTUAL_GROUP_KEY ? READER_REGISTRY : [];
+      return {
+        key,
+        path: `~/${toolByKey(key)!.globalDir}`,
+        on: isOn(key),
+        served: members.filter(isInstalled),
+        readers: harnesses.filter((harness) => harness.own !== key && harness.others.has(key)).map((harness) => harness.key),
+        reader_only: readerOnly.filter((reader) => reader.detected).map((reader) => reader.key),
+        undetected: [
+          ...members.filter((member) => !isInstalled(member)),
+          ...readerOnly.filter((reader) => !reader.detected).map((reader) => reader.key),
+        ],
+      };
+    });
+    const deployed = folders.filter((card) => card.on && folderHarnesses(card.key).some(isInstalled));
+    return {
+      selection: settings.global_selected_tools_corrupt
+        ? "corrupt"
+        : settings.global_selected_tools === null
+          ? "unconfigured"
+          : "configured",
+      folders,
+      seen_twice: harnesses
+        .filter((harness) => harness.others.size > 0)
+        .map(({ key, own, others, behaviour }) => {
+          const read = deployed.map((card) => card.key).filter((folder) => folder === own || others.has(folder));
+          const shared = [VIRTUAL_GROUP_KEY, "claude_code"];
+          return {
+            harness: key,
+            folders: read,
+            behaviour,
+            own_copy_wins:
+              OWN_COPY_WINS.has(key) && read.includes(own) && read.some((folder) => folder !== own && shared.includes(folder)),
+          };
+        })
+        .filter((line) => line.folders.length > 1),
+      own_folder_choices: [],
+    };
+  };
+
+  /** Rust `settings::save_folder_selection`. */
+  const saveFolderSelection = (folders: string[]): AppSettings => {
+    for (const id of folders)
+      if (!toolByKey(id) || globalFolderOf(id) !== id) fail({ code: "NOT_FOUND", kind: "folder", id });
+    return applySetting({
+      key: "global_tool_config",
+      value: {
+        selected_tools: folders.flatMap(folderHarnesses),
+        scan_selected_only: state.settings.scan_selected_tools_only,
+      },
+    });
+  };
+
+  /**
+   * Rust `settings::save_shared_folder_preference`, as far as the fixture goes: it
+   * deploys to own folders only, so the preference is off, turning it off asks nothing,
+   * and turning it on is refused rather than saved and then not followed.
+   */
+  const saveSharedFolderPreference = (save: SharedFolderPreferenceSave): AppSettings => {
+    if (save.preference === "on")
+      fail({ code: "OTHER", message: "The fixture deploys to each harness's own folder only." });
+    else if (save.answers.length > 0) fail({ code: "FOLDER_CHOICES_CHANGED" });
+    return settingsDto();
+  };
+
   // -------------------------------------------------------------------------
   // Move Library folder (Rust `core::library_move`)
   // -------------------------------------------------------------------------
@@ -2882,6 +2980,23 @@ export function createFixtureBackend(
     updateSetting: async (update) => {
       await pause(60);
       return applySetting(update);
+    },
+    getGlobalFolders: async () => {
+      await pause(40);
+      return folderCatalog();
+    },
+    saveSharedFolderPreference: async (save) => {
+      await pause(60);
+      return saveSharedFolderPreference(save);
+    },
+    saveBothFolders: async (choice) => {
+      await pause(60);
+      state.settings.both_folders = choice;
+      return settingsDto();
+    },
+    saveFolderSelection: async (folders) => {
+      await pause(60);
+      return saveFolderSelection(folders);
     },
     previewLibraryMove: async (destination) => {
       await pause(120);

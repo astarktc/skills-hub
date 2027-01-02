@@ -11,6 +11,29 @@ export const commands = {
 	 */
 	updateSetting: (update: SettingUpdate) => __TAURI_INVOKE<AppSettings>("update_setting", { update }),
 	/**
+	 *  The global Deployment folders as Settings shows them: a card per folder, who
+	 *  sees a skill twice, and what turning the shared-folder preference off asks.
+	 *  Read-only. Detection is sampled on every call.
+	 */
+	getGlobalFolders: () => __TAURI_INVOKE<GlobalFolderCatalog>("get_global_folders"),
+	/**
+	 *  Save the shared-folder preference for future Deployments, with the folders
+	 *  that are on under it. Nothing deployed is touched. What serves a harness
+	 *  (`folder_key`) can change, as with the both-folders choice: read the folder
+	 *  catalog and the tool status again after either.
+	 */
+	saveSharedFolderPreference: (save: SharedFolderPreferenceSave) => __TAURI_INVOKE<AppSettings>("save_shared_folder_preference", { save }),
+	/**
+	 *  Save which shared folder serves a harness that reads both, for future
+	 *  Deployments. No folder is turned on or off; nothing deployed is touched.
+	 */
+	saveBothFolders: (choice: SharedFolder) => __TAURI_INVOKE<AppSettings>("save_both_folders", { choice }),
+	/**
+	 *  Save the global Deployment folders that are on, all of them, by folder key.
+	 *  Nothing is deployed to one turned on or removed from one turned off.
+	 */
+	saveFolderSelection: (folders: string[]) => __TAURI_INVOKE<AppSettings>("save_folder_selection", { folders }),
+	/**
 	 *  What the Move Library folder confirmation states for `destination`
 	 *  (`~` expanded here): the skill counts and the cloud-sync warning. Refuses
 	 *  a destination exactly as `move_library` would (bar the write probe).
@@ -280,13 +303,13 @@ export type AppSettings = {
 	auto_sync_enabled: boolean,
 	/**
 	 *  The shared-folder preference: each harness is served by a shared skills
-	 *  folder it reads by default, where there is one (spec Q15). Read-only here: no
-	 *  [`SettingUpdate`] writes it.
+	 *  folder it reads by default, where there is one (spec Q15). No [`SettingUpdate`]
+	 *  writes it: [`save_shared_folder_preference`] does.
 	 */
 	prefer_shared_folders: boolean,
 	/**
 	 *  The both-folders choice: which shared folder serves a harness that reads
-	 *  both (spec Q16). Read-only here too.
+	 *  both (spec Q16). Saved by [`save_both_folders`] alone.
 	 */
 	both_folders: SharedFolder,
 	/**
@@ -473,6 +496,11 @@ path: string } |
  *  more. The operator is shown what there is now, and decides again.
  */
 { code: "REDEPLOY_PREVIEW_CHANGED" } |
+/**
+ *  The shared-folder preference was not turned off, and nothing else was saved: the
+ *  answers are not about the harnesses it asks about now. They are asked again.
+ */
+{ code: "FOLDER_CHOICES_CHANGED" } |
 /**
  *  A sync target is occupied by a folder the app does not own. Every
  *  producer's row carries what the one overwrite ask shows (D12): the
@@ -827,6 +855,36 @@ export type FloatRange = {
 	max: number,
 };
 
+/**  One global Deployment folder. */
+export type FolderCard = {
+	/**  The folder key: what the selection stores. */
+	key: string,
+	/**  For display (`~/.agents/skills`). */
+	path: string,
+	on: boolean,
+	/**
+	 *  The detected harnesses it serves. Like every list here, without the entry that
+	 *  stands for the shared folder itself, which is no harness.
+	 */
+	served: string[],
+	/**  The other detected harnesses that see what is deployed here. */
+	readers: string[],
+	/**  The detected harnesses with no folder of their own that it serves. */
+	reader_only: string[],
+	/**  The harnesses it serves that are not detected. */
+	undetected: string[],
+};
+
+/**  Where the cards' on / off comes from. */
+export type FolderSelectionState =
+/**  Nothing was ever saved: a folder is on while it serves a detected harness. */
+"unconfigured" | "configured" |
+/**
+ *  The saved selection cannot be read. No card is on and every global deploy is
+ *  refused until a selection is saved.
+ */
+"corrupt";
+
 /**
  *  What one cleanup pass did: entries removed, and entries due for removal
  *  that were skipped because an acquisition was using them — fetching into
@@ -873,6 +931,31 @@ export type GitSourceResolution = {
 export type GitignoreStatusDto = {
 	in_gitignore: boolean,
 	in_exclude: boolean,
+};
+
+/**
+ *  The global Deployment folders as Settings shows them: one card per folder, with one
+ *  switch each ([`save_folder_selection`]), and what turning the preference off asks.
+ *  Every answer is a registry fact, a detection or a saved setting, resolved here: no
+ *  surface derives a folder, a reader or a duplicate. Harnesses are named by key.
+ */
+export type GlobalFolderCatalog = {
+	selection: FolderSelectionState,
+	/**  Every folder that serves a harness, detected or not, in registry order. */
+	folders: FolderCard[],
+	/**
+	 *  The detected harnesses that would find a skill deployed to every folder that is
+	 *  on more than once, selected or not (spec Q20). A card's own duplicates are the
+	 *  entries naming it. About the folders deployed to from now on, not about copies
+	 *  an earlier deploy left elsewhere.
+	 */
+	seen_twice: SeenTwice[],
+	/**
+	 *  What turning the shared-folder preference off has to ask (spec Q30), each one
+	 *  ticked to begin with. The answers go to [`SharedFolderPreferenceSave::Off`].
+	 *  Empty while the preference is off.
+	 */
+	own_folder_choices: OwnFolderChoice[],
 };
 
 /**  A harness entry stored under a key the project catalog lists no more. */
@@ -1637,6 +1720,24 @@ export type OverrideDecision =
  *  re-asks or re-materialises it until the operator enables it.
  */
 "keep";
+
+export type OwnFolderAnswer = {
+	harness: string,
+	/**  Whether the harness's own folder is to be on. */
+	on: boolean,
+};
+
+/**
+ *  One detected harness served by a folder that is on, and the folder that would serve
+ *  it with the preference off. Several can have the same one (`~/.agents/skills` is
+ *  Codex's own, and a reader-only harness's only one): it is on when any is ticked.
+ */
+export type OwnFolderChoice = {
+	harness: string,
+	folder: string,
+	/**  For display. */
+	path: string,
+};
 
 export type ProjectDto = {
 	id: string,
@@ -2508,6 +2609,21 @@ export type RowRef =
 /**  A `project_skill_assignments` row (project scope). */
 { scope: "assignment"; id: string; project_id: string; skill_id: string; tool: string; folder_key: string };
 
+/**  One detected harness that reads more than one of the folders that are on. */
+export type SeenTwice = {
+	harness: string,
+	/**  Folder keys (len >= 2). */
+	folders: string[],
+	/**  What it does with a skill it finds twice. */
+	behaviour: DuplicateBehaviour,
+	/**
+	 *  The copy in its own folder is known to win over the one in a shared folder, both
+	 *  being among `folders`: what changes in the shared one does not show there.
+	 *  `false` when another copy wins, or when which one does is not known.
+	 */
+	own_copy_wins: boolean,
+};
+
 /**  One setting write, as sent by the frontend: `{ key, value }`. */
 export type SettingUpdate =
 /**  Clamped into `GIT_CACHE_CLEANUP_DAYS_RANGE`. */
@@ -2542,6 +2658,17 @@ export type SharedFolder =
 "agents" |
 /**  `~/.claude/skills`. */
 "claude";
+
+/**  A save of the shared-folder preference. */
+export type SharedFolderPreferenceSave =
+/**  A folder is on when it serves a harness whose folder was (spec Q26). */
+{ preference: "on" } |
+/**
+ *  With an answer for each of [`GlobalFolderCatalog::own_folder_choices`], no more
+ *  and no fewer: anything else was asked about another state and is refused
+ *  (`FOLDER_CHOICES_CHANGED`) with nothing saved.
+ */
+{ preference: "off"; answers: OwnFolderAnswer[] };
 
 export type SkillFileEntry = {
 	path: string,

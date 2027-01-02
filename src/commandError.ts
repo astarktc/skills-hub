@@ -22,6 +22,7 @@ const COMMAND_ERROR_CODE_MAP = {
   TARGET_DISABLED: true,
   REDEPLOY_PENDING: true,
   REDEPLOY_PREVIEW_CHANGED: true,
+  FOLDER_CHOICES_CHANGED: true,
   TARGET_EXISTS: true,
   TOOL_NOT_WRITABLE: true,
   SKILL_INVALID: true,
@@ -165,6 +166,9 @@ export function describeCommandError(
     case "REDEPLOY_PREVIEW_CHANGED":
       // Refused whole: what there is now is offered again.
       return t("errors.redeployPreviewChanged");
+    case "FOLDER_CHOICES_CHANGED":
+      // Refused whole: the question is asked again over what is there now.
+      return t("errors.folderChoicesChanged");
     case "TARGET_EXISTS":
       return t("errors.targetExists");
     case "TOOL_NOT_WRITABLE":
