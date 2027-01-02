@@ -1760,6 +1760,49 @@ fn remove_divergent_settles_and_reports_a_copy_in_a_shared_dir_once() {
     assert_eq!(originals.len(), 2, "the chosen one and it: {originals:?}");
 }
 
+/// An original in the folder Codex shares with `.agents/skills` has one outcome, which
+/// names both, whatever becomes of it: the review named both.
+#[test]
+fn an_originals_outcome_names_every_harness_it_was_found_for() {
+    // (same bytes, auto-deploy, remove originals, remove others, what becomes of it)
+    for (same, auto_sync, remove_originals, remove_divergent, expected) in [
+        (true, false, true, false, "Removed"),
+        (true, false, false, false, "LeftInPlace"),
+        (false, false, true, false, "KeptDivergent"),
+        (false, false, false, false, "KeptDivergent"),
+        (false, true, true, false, "KeptDivergent"),
+        (false, false, false, true, "Removed"),
+    ] {
+        let f = fixture();
+        install_tool(&f, "claude_code");
+        install_tool(&f, "codex");
+        let chosen = seed_skill_dir(&f, "claude_code", "alpha", "mine");
+        let body = if same { "mine" } else { "another" };
+        let shared = seed_skill_dir(&f, "codex", "alpha", body);
+        let mut picked = selection("alpha", &chosen);
+        picked.remove_divergent = remove_divergent;
+        let mut policy = policy_off(remove_originals);
+        policy.auto_sync = auto_sync;
+        policy.tools = Some(vec!["claude_code".into()]);
+
+        let report = run(&f, &[picked], policy);
+
+        let ImportGroupStatus::Imported { originals, .. } = imported(&report, "alpha") else {
+            panic!("{report:?}");
+        };
+        let of_shared: Vec<_> = originals.iter().filter(|o| o.path == shared).collect();
+        let [only] = of_shared[..] else {
+            panic!("one outcome: {originals:?}");
+        };
+        assert_eq!(format!("{:?}", only.status), expected);
+        assert_eq!(
+            (only.tool.as_str(), &only.also_in[..]),
+            ("agents_skills", &["codex".to_string()][..]),
+            "{expected}"
+        );
+    }
+}
+
 // ── physical admission of an original's removal (BACKLOG #107) ─────────────
 
 /// A Tool's skills dir linked onto a Managed skill's central copy makes an

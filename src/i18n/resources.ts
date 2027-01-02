@@ -262,7 +262,7 @@ export const resources = {
           cannotReplaceSafely:
             "Didn't replace the folder at {{path}}: this disk can't swap folders in one step, so an interruption could leave the skill missing. Nothing was changed and the move is still pending. Move the folder at {{path}} aside yourself, then Move again.",
           localSource:
-            "Didn't deploy to {{path}}: you added a skill from {{resolved}}, and that place is that folder, is in it, holds it or leads to it. Skills Hub never writes into, takes over or replaces a folder you added a skill from. No folder was changed. Change that skill's source to another folder, then try again.",
+            "Didn't deploy to {{path}}: you added a skill from {{resolved}}, and that place is that folder, is in it, holds it or leads to it. No folder was changed. Change that skill's source to another folder, then try again.",
           usedByDeployment:
             "Didn't replace the folder at {{path}}: another deployment is recorded there or reached through it ({{resolved}}), and Skills Hub couldn't confirm that it is what this move would put there. No folder was changed and the move is still pending. Remove or disable that deployment, then Move again.",
           useUnknown:

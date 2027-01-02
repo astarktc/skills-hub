@@ -1591,6 +1591,11 @@ export type OnlineSkillDto = {
 export type OriginalOutcome = {
 	path: string,
 	tool: string,
+	/**
+	 *  The other scanned harnesses whose folder it was in
+	 *  (`OnboardingVariant::also_in`): one original, one outcome, for all of them.
+	 */
+	also_in: string[],
 	status: OriginalStatus,
 };
 

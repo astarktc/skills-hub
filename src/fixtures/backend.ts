@@ -1953,7 +1953,7 @@ export function createFixtureBackend(
         if (status.status === "removed")
           state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
         settled.add(v.path);
-        originals.push({ path: v.path, tool: v.tool, status });
+        originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status });
       }
     }
     const variants = group.variants.filter((v) => !settled.has(v.path));
@@ -1965,7 +1965,7 @@ export function createFixtureBackend(
         if (identical(v)) {
           for (const tool of [v.tool, ...v.also_in]) if (!identicalTools.includes(tool)) identicalTools.push(tool);
         } else {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "kept_divergent" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "kept_divergent" } });
         }
       }
       const requested = policy.tools ?? effectiveTargets();
@@ -1988,24 +1988,24 @@ export function createFixtureBackend(
       originals.splice(0, originals.length, ...kept);
     } else if (!policy.remove_originals) {
       // Rust `leave_original`: nothing touched; every original still present
-      // is reported per Tool.
+      // is reported once.
       for (const v of variants) {
         if (!state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path)) continue;
-        originals.push({ path: v.path, tool: v.tool, status: { status: identical(v) ? "left_in_place" : "kept_divergent" } });
+        originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: identical(v) ? "left_in_place" : "kept_divergent" } });
       }
     } else {
       // Rust `settle_original`, per variant in plan order.
       for (const v of variants) {
         const gone = !state.foreign.some((f) => `${globalRoot(f.tool)}/${f.name}` === v.path);
         if (gone) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "removed" } });
         } else if (!identical(v)) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "kept_divergent" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "kept_divergent" } });
         } else if (state.unwritableTools.includes(v.tool)) {
-          originals.push({ path: v.path, tool: v.tool, status: { status: "failed", error: PERMISSION_DENIED(v.path) } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "failed", error: PERMISSION_DENIED(v.path) } });
         } else {
           state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== v.path);
-          originals.push({ path: v.path, tool: v.tool, status: { status: "removed" } });
+          originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "removed" } });
         }
       }
     }

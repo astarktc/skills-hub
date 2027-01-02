@@ -165,7 +165,21 @@ pub enum OriginalStatus {
 pub struct OriginalOutcome {
     pub path: PathBuf,
     pub tool: String,
+    /// The other scanned harnesses whose folder it was in
+    /// (`OnboardingVariant::also_in`): one original, one outcome, for all of them.
+    pub also_in: Vec<String>,
     pub status: OriginalStatus,
+}
+
+impl OriginalOutcome {
+    fn of(variant: &OnboardingVariant, status: OriginalStatus) -> Self {
+        Self {
+            path: variant.path.clone(),
+            tool: variant.tool.clone(),
+            also_in: variant.also_in.clone(),
+            status,
+        }
+    }
 }
 
 #[derive(Debug, serde::Serialize, specta::Type)]
@@ -492,15 +506,9 @@ fn apply_one_unlocked(
                 .filter(settled)
                 .filter_map(|variant| {
                     if policy.remove_originals {
-                        Some(settle_original(
-                            paths,
-                            store,
-                            &installed.skill_id,
-                            &variant.path,
-                            &variant.tool,
-                        ))
+                        Some(settle_original(paths, store, &installed.skill_id, variant))
                     } else {
-                        leave_original(store, &installed.skill_id, &variant.path, &variant.tool)
+                        leave_original(store, &installed.skill_id, variant)
                     }
                 })
                 .collect(),
@@ -598,18 +606,10 @@ fn sync_imported_unlocked(
                 serving(tool).is_none_or(|folder| Some(folder) == own)
             };
             if !variant.tools().any(taken_over) {
-                originals.push(OriginalOutcome {
-                    path: variant.path.clone(),
-                    tool: variant.tool.clone(),
-                    status: OriginalStatus::LeftInPlace,
-                });
+                originals.push(OriginalOutcome::of(variant, OriginalStatus::LeftInPlace));
             }
         } else {
-            originals.push(OriginalOutcome {
-                path: variant.path.clone(),
-                tool: variant.tool.clone(),
-                status: OriginalStatus::KeptDivergent,
-            });
+            originals.push(OriginalOutcome::of(variant, OriginalStatus::KeptDivergent));
         }
     }
     // A harness is covered when the folder serving it is already among the
@@ -741,20 +741,16 @@ fn chosen_variant<'a>(
 fn leave_original(
     store: &SkillStore,
     skill_id: &str,
-    path: &Path,
-    tool: &str,
+    variant: &OnboardingVariant,
 ) -> Option<OriginalOutcome> {
+    let path = variant.path.as_path();
     path.symlink_metadata().ok()?;
     let status = if content_identity::same_content(Source::Managed { store, skill_id }, path) {
         OriginalStatus::LeftInPlace
     } else {
         OriginalStatus::KeptDivergent
     };
-    Some(OriginalOutcome {
-        path: path.to_path_buf(),
-        tool: tool.to_string(),
-        status,
-    })
+    Some(OriginalOutcome::of(variant, status))
 }
 
 /// The keep/remove choice's "remove" for every copy of the group
@@ -771,11 +767,7 @@ fn remove_divergent_copies(
         .iter()
         .filter_map(|variant| {
             let status = remove_divergent_copy(paths, store, skill_id, chosen, &variant.path)?;
-            Some(OriginalOutcome {
-                path: variant.path.clone(),
-                tool: variant.tool.clone(),
-                status,
-            })
+            Some(OriginalOutcome::of(variant, status))
         })
         .collect()
 }
@@ -863,9 +855,9 @@ fn settle_original(
     paths: &InstallerPaths,
     store: &SkillStore,
     skill_id: &str,
-    path: &Path,
-    tool: &str,
+    variant: &OnboardingVariant,
 ) -> OriginalOutcome {
+    let path = variant.path.as_path();
     let status = match ensure_path_within_tool_dirs(&paths.roots, path) {
         Err(error) => OriginalStatus::Failed {
             error: CommandError::from_anyhow(error),
@@ -881,11 +873,7 @@ fn settle_original(
             },
         },
     };
-    OriginalOutcome {
-        path: path.to_path_buf(),
-        tool: tool.to_string(),
-        status,
-    }
+    OriginalOutcome::of(variant, status)
 }
 
 #[cfg(test)]

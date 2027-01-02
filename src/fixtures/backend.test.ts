@@ -956,7 +956,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
         // Not a target: the divergent copy stays a legitimate warning.
         expect(collided).toEqual([]);
         expect(status.originals).toEqual([
-          { path: gemini.path, tool: "gemini_cli", status: { status: "kept_divergent" } },
+          { path: gemini.path, tool: "gemini_cli", also_in: [], status: { status: "kept_divergent" } },
         ]);
       }
     }
@@ -2276,10 +2276,10 @@ describe("fixture parity with Rust (#90)", () => {
     );
     const status = report.groups[0].status;
     if (status.status !== "imported") throw new Error(`expected imported, got ${status.status}`);
-    const removed = status.originals.filter((o) => o.status.status === "removed").map((o) => [o.tool, o.path]);
+    const removed = status.originals.filter((o) => o.status.status === "removed").map((o) => [o.tool, o.also_in, o.path]);
     expect(removed).toEqual([
-      ["amp", `${globalRoot("amp")}/handoff`],
-      ["pi", `${globalRoot("pi")}/handoff`],
+      ["amp", ["kimi_cli"], `${globalRoot("amp")}/handoff`],
+      ["pi", [], `${globalRoot("pi")}/handoff`],
     ]);
     expect(state.foreign.some((f) => f.name === "handoff" && f.tool !== "claude_code")).toBe(false);
   });

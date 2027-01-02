@@ -6,6 +6,7 @@ import type {
   OnboardingGroup,
   OnboardingPlan,
   OnboardingVariant,
+  OriginalOutcome,
 } from "../components/skills/types";
 import {
   defaultChoices,
@@ -318,7 +319,7 @@ describe("importResultRows", () => {
             },
           ],
           forced_tools: [],
-          originals: [{ path: "/h/pi/e", tool: "pi", status: { status: "kept_divergent" } }],
+          originals: [{ path: "/h/pi/e", tool: "pi", also_in: [], status: { status: "kept_divergent" } }],
         },
       },
       {
@@ -331,9 +332,9 @@ describe("importResultRows", () => {
           targets: [],
           forced_tools: [],
           originals: [
-            { path: "/h/claude_code/handoff", tool: "claude_code", status: { status: "removed" } },
-            { path: "/h/pi/handoff", tool: "pi", status: { status: "removed" } },
-            { path: "/h/cursor/handoff", tool: "cursor", status: { status: "left_in_place" } },
+            { path: "/h/claude_code/handoff", tool: "claude_code", also_in: [], status: { status: "removed" } },
+            { path: "/h/pi/handoff", tool: "pi", also_in: [], status: { status: "removed" } },
+            { path: "/h/cursor/handoff", tool: "cursor", also_in: [], status: { status: "left_in_place" } },
           ],
         },
       },
@@ -465,6 +466,47 @@ describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
     );
   });
 
+  it.each(["projectDeployment", "recordedDeployment"] as const)("a place another Deployment has (%s) is a neutral line, never to look at or retry", (reason) => {
+    const error = { code: "DESTINATION_REFUSED", path: "/t/pi", resolved: "/t/old", reason, relativeSourceOf: null } as const;
+    const [row] = rows(replaced([{ ...synced("pi"), status: { status: "skipped", error } }]));
+    expect([row.status, row.attention, row.retryable]).toEqual(["skipped", false, false]);
+    expect(row.lines).toEqual([
+      t("importReview.result.skippedTarget", { harness: "Pi", reason: describeCommandError(error, t) }),
+    ]);
+  });
+
+  it("an original several harnesses share names all of them, whatever became of it", () => {
+    const line = (status: OriginalOutcome["status"]) => {
+      const [row] = rows({
+        groups: [
+          {
+            group_name: "pdf",
+            status: {
+              status: "imported",
+              skill_id: "p",
+              skill_name: "pdf",
+              central_path: "/c/pdf",
+              targets: [],
+              forced_tools: [],
+              originals: [{ path: "/shared/pdf", tool: "codex", also_in: ["pi"], status }],
+            },
+          },
+        ],
+      });
+      return row.lines.slice(1);
+    };
+    const harnesses = "Codex, Pi";
+    expect(line({ status: "removed" })).toEqual([t("importReview.result.removed", { harnesses })]);
+    expect(line({ status: "left_in_place" })).toEqual([t("importReview.result.leftInPlace", { harnesses })]);
+    expect(line({ status: "kept_divergent" })).toEqual([t("importReview.result.keptDifferent", { harnesses })]);
+    expect(line({ status: "failed", error: { code: "IDENTITY_UNKNOWN", path: "/shared/pdf", detail: "x" } })).toEqual([
+      t("importReview.result.identityUnknown", { harness: harnesses }),
+    ]);
+    expect(line({ status: "failed", error: { code: "OTHER", message: "busy" } })).toEqual([
+      t("importReview.result.removeFailed", { harness: harnesses, reason: "busy" }),
+    ]);
+  });
+
   it("a different copy the operator chose to keep needs no attention; one nobody chose does", () => {
     const report: ImportReport = {
       groups: [
@@ -477,7 +519,7 @@ describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
             central_path: "/c/handoff",
             targets: [],
             forced_tools: [],
-            originals: [{ path: "/h/pi/handoff", tool: "pi", status: { status: "kept_divergent" } }],
+            originals: [{ path: "/h/pi/handoff", tool: "pi", also_in: [], status: { status: "kept_divergent" } }],
           },
         },
       ],
@@ -503,6 +545,7 @@ describe("importResultRows by settled targets (audit F3 / F4 / F7)", () => {
               {
                 path: "/h/codex/alpha",
                 tool: "codex",
+                also_in: [],
                 status: { status: "failed", error: { code: "IDENTITY_UNKNOWN", path: "/h/codex/alpha", detail: "x" } },
               },
             ],
