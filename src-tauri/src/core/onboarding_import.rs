@@ -77,7 +77,7 @@ use super::onboarding::{
     build_onboarding_plan, OnboardingGroup, OnboardingScanScope, OnboardingVariant,
     ProjectDeployments,
 };
-use super::placement::{deployment_path, row_folder, Placement, ScopeKind};
+use super::placement::{deployment_path, own_folder, Placement, ScopeKind};
 use super::removal_fence::{Claim, Fence, ProtectedLibrary};
 use super::settings;
 use super::skill_discovery::require_skill_md;
@@ -595,8 +595,9 @@ fn sync_imported_unlocked(
             if !identical_tools.contains(&variant.tool) {
                 identical_tools.push(variant.tool.clone());
             }
-            let own = row_folder(ScopeKind::Global, &variant.tool);
-            if serving(&variant.tool).is_some_and(|folder| folder != own) {
+            // The scan looks in each harness's folder as the registry has it now.
+            let own = own_folder(ScopeKind::Global, &variant.tool);
+            if serving(&variant.tool).is_some_and(|folder| Some(folder) != own) {
                 originals.push(OriginalOutcome {
                     path: variant.path.clone(),
                     tool: variant.tool.clone(),

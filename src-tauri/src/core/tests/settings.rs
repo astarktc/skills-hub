@@ -6,11 +6,12 @@ use crate::core::errors::SignalError;
 use crate::core::settings::{
     apply_setting, effective_global_tool_targets, featured_skills_cache, git_cache_cleanup_days,
     git_cache_ttl_secs, github_token, load_settings, migrate_github_token_to_credential_store,
-    migrate_tool_selection_to_folders, onboarding_scan_selection, record_installed_tools,
-    resolve_central_repo_path, set_featured_skills_cache, ui_zoom_level, SettingUpdate,
-    TokenMigration, DEFAULT_AUTO_SYNC_ENABLED, DEFAULT_GIT_CACHE_CLEANUP_DAYS,
-    DEFAULT_GIT_CACHE_TTL_SECS, DEFAULT_SCAN_SELECTED_TOOLS_ONLY, DEFAULT_UI_ZOOM_LEVEL,
-    GIT_CACHE_CLEANUP_DAYS_RANGE, GIT_CACHE_TTL_SECS_RANGE, UI_ZOOM_LEVEL_RANGE,
+    migrate_selection_to_serving_folders, onboarding_scan_selection, placement_settings,
+    record_installed_tools, resolve_central_repo_path, set_featured_skills_cache, test_placement,
+    ui_zoom_level, SettingUpdate, SharedFolder, TokenMigration, DEFAULT_AUTO_SYNC_ENABLED,
+    DEFAULT_GIT_CACHE_CLEANUP_DAYS, DEFAULT_GIT_CACHE_TTL_SECS, DEFAULT_SCAN_SELECTED_TOOLS_ONLY,
+    DEFAULT_UI_ZOOM_LEVEL, GIT_CACHE_CLEANUP_DAYS_RANGE, GIT_CACHE_TTL_SECS_RANGE,
+    UI_ZOOM_LEVEL_RANGE,
 };
 use crate::core::skill_store::{SkillRecord, SkillStore};
 
@@ -18,6 +19,14 @@ fn make_store() -> (tempfile::TempDir, SkillStore) {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    (dir, store)
+}
+
+/// [`make_store`] with the shared-folder preference off: each harness's folder is its
+/// own, so a selection reads back as it was made.
+fn store_of_own_folders() -> (tempfile::TempDir, SkillStore) {
+    let (dir, store) = make_store();
+    test_placement::prefer_shared_folders(&store, false);
     (dir, store)
 }
 
@@ -49,6 +58,9 @@ fn load_on_empty_store_yields_defaults_and_bounds() {
     assert!(!s.global_selected_tools_corrupt);
     assert_eq!(s.scan_selected_tools_only, DEFAULT_SCAN_SELECTED_TOOLS_ONLY);
     assert_eq!(s.ui_zoom_level, DEFAULT_UI_ZOOM_LEVEL);
+    // An existing install has neither placement setting: on, and `.agents` (Q17, Q16).
+    assert!(s.prefer_shared_folders);
+    assert_eq!(s.both_folders, SharedFolder::Agents);
 
     assert_eq!(
         s.bounds.git_cache_cleanup_days,
@@ -61,6 +73,31 @@ fn load_on_empty_store_yields_defaults_and_bounds() {
 // ---------------------------------------------------------------------------
 // Table: malformed / legacy stored values parse to the default
 // ---------------------------------------------------------------------------
+
+/// The two placement settings: what every operation loads and what Settings shows are
+/// the same stored values, and an unreadable one is the default.
+#[test]
+fn the_placement_settings_are_read_as_stored_and_default_when_unreadable() {
+    use SharedFolder::{Agents, Claude};
+    let (dir, store) = make_store();
+    for (prefer, both, expected) in [
+        ("true", "claude", (true, Claude)),
+        ("false", " agents ", (false, Agents)),
+        ("", "", (true, Agents)),
+        ("maybe", "codex", (true, Agents)),
+    ] {
+        raw(&store, "prefer_shared_folders", prefer);
+        raw(&store, "both_folders", both);
+        let loaded = placement_settings(&store).unwrap();
+        let shown = load_settings(&store, &MemoryStore::new(), dir.path()).unwrap();
+        for read in [
+            (loaded.prefers_shared_folders(), loaded.both_folders()),
+            (shown.prefer_shared_folders, shown.both_folders),
+        ] {
+            assert_eq!(read, expected, "{prefer:?} {both:?}");
+        }
+    }
+}
 
 #[test]
 fn malformed_git_cache_cleanup_days_reads_as_default() {
@@ -222,7 +259,7 @@ fn scan_selected_tools_only_parses_bools_and_defaults_on_garbage() {
 
 #[test]
 fn global_selected_tools_parses_json_and_flags_corrupt_rows() {
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path();
     // (stored, displayed selection, corrupt flag). Display keeps the
     // "malformed parses to default" contract; the flag says why it is None.
@@ -248,7 +285,7 @@ fn global_selected_tools_parses_json_and_flags_corrupt_rows() {
 
 #[test]
 fn global_selected_tools_prunes_keys_the_registry_no_longer_knows() {
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path().join("home");
     raw(
         &store,
@@ -288,15 +325,15 @@ fn install_tool(home: &std::path::Path, key: &str) {
 
 #[test]
 fn effective_global_tool_targets_prefers_the_recorded_selection_over_detection() {
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path().join("home");
     install_tool(&home, "claude_code");
-    install_tool(&home, "codex");
+    install_tool(&home, "opencode");
 
     // Never configured: detection is the fallback.
     assert_eq!(
         effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
-        vec!["claude_code".to_string(), "codex".to_string()]
+        vec!["claude_code".to_string(), "opencode".to_string()]
     );
 
     // A selection is taken verbatim, even when it names an installed Tool the
@@ -317,17 +354,21 @@ fn effective_global_tool_targets_prefers_the_recorded_selection_over_detection()
 
     // A selected-but-uninstalled key survives: the set is never intersected
     // with detection, so downstream can report it as a stale-selection skip.
-    raw(&store, "global_selected_tools_v1", r#"["cursor","codex"]"#);
+    raw(
+        &store,
+        "global_selected_tools_v1",
+        r#"["cursor","opencode"]"#,
+    );
     assert_eq!(
         effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
-        vec!["cursor".to_string(), "codex".to_string()]
+        vec!["cursor".to_string(), "opencode".to_string()]
     );
 
     // A blank row is "never configured", hence detection again.
     raw(&store, "global_selected_tools_v1", "  ");
     assert_eq!(
         effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
-        vec!["claude_code".to_string(), "codex".to_string()]
+        vec!["claude_code".to_string(), "opencode".to_string()]
     );
 }
 
@@ -359,7 +400,7 @@ fn effective_global_tool_targets_refuses_a_corrupt_selection() {
 #[test]
 fn the_old_harness_selection_translates_to_folders() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path().join("home");
     raw(
         &store,
@@ -386,17 +427,17 @@ fn the_old_harness_selection_translates_to_folders() {
 
     // The startup migration writes the translation once, under the new key;
     // the old row stays for a downgrade and is never read again.
-    assert!(migrate_tool_selection_to_folders(&store).unwrap());
+    assert!(migrate_selection_to_serving_folders(&store).unwrap());
     assert_eq!(
         store
-            .get_setting("global_selected_folders_v2")
+            .get_setting("global_selected_serving_folders_v3")
             .unwrap()
             .as_deref(),
         Some(r#"["amp","claude_code"]"#)
     );
     raw(&store, "global_selected_tools_v1", r#"["cursor"]"#);
     assert!(
-        !migrate_tool_selection_to_folders(&store).unwrap(),
+        !migrate_selection_to_serving_folders(&store).unwrap(),
         "only once"
     );
     assert_eq!(
@@ -410,47 +451,49 @@ fn the_old_harness_selection_translates_to_folders() {
 /// (never a fallback to detection) until a save writes the folder row.
 #[test]
 fn a_corrupt_old_selection_stays_a_refusal_until_saved() {
-    let (dir, store) = make_store();
-    let home = dir.path().join("home");
-    install_tool(&home, "claude_code");
-    raw(&store, "global_selected_tools_v1", "not json");
+    for row in ["global_selected_tools_v1", "global_selected_folders_v2"] {
+        let (dir, store) = store_of_own_folders();
+        let home = dir.path().join("home");
+        install_tool(&home, "claude_code");
+        raw(&store, row, "not json");
 
-    assert!(!migrate_tool_selection_to_folders(&store).unwrap());
-    assert!(store
-        .get_setting("global_selected_folders_v2")
-        .unwrap()
-        .is_none());
-    let loaded = load_settings(&store, &MemoryStore::new(), &home).unwrap();
-    assert_eq!(loaded.global_selected_tools, None);
-    assert!(loaded.global_selected_tools_corrupt);
-    let err = effective_global_tool_targets(&store, &HostRoots::under_home(&home))
-        .expect_err("a corrupt old row refuses");
-    match err.downcast_ref::<SignalError>() {
-        Some(SignalError::SettingCorrupt { key, .. }) => {
-            assert_eq!(key, "global_selected_tools_v1")
+        assert!(!migrate_selection_to_serving_folders(&store).unwrap());
+        assert!(store
+            .get_setting("global_selected_serving_folders_v3")
+            .unwrap()
+            .is_none());
+        let loaded = load_settings(&store, &MemoryStore::new(), &home).unwrap();
+        assert_eq!(loaded.global_selected_tools, None);
+        assert!(loaded.global_selected_tools_corrupt);
+        let err = effective_global_tool_targets(&store, &HostRoots::under_home(&home))
+            .expect_err("a corrupt old row refuses");
+        match err.downcast_ref::<SignalError>() {
+            Some(SignalError::SettingCorrupt { key, .. }) => {
+                assert_eq!(key, row)
+            }
+            other => panic!("expected SettingCorrupt, got {other:?}"),
         }
-        other => panic!("expected SettingCorrupt, got {other:?}"),
-    }
 
-    let saved = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        &home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: vec!["claude_code".to_string()],
-            scan_selected_only: true,
-        },
-    )
-    .unwrap();
-    assert!(!saved.global_selected_tools_corrupt);
-    assert_eq!(
-        saved.global_selected_tools,
-        Some(vec!["claude_code".to_string()])
-    );
-    assert_eq!(
-        effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
-        vec!["claude_code".to_string()]
-    );
+        let saved = apply_setting(
+            &store,
+            &MemoryStore::new(),
+            &home,
+            SettingUpdate::GlobalToolConfig {
+                selected_tools: vec!["claude_code".to_string()],
+                scan_selected_only: true,
+            },
+        )
+        .unwrap();
+        assert!(!saved.global_selected_tools_corrupt);
+        assert_eq!(
+            saved.global_selected_tools,
+            Some(vec!["claude_code".to_string()])
+        );
+        assert_eq!(
+            effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
+            vec!["claude_code".to_string()]
+        );
+    }
 }
 
 /// A save stores the folders serving the named harnesses; a corrupt folder
@@ -458,7 +501,7 @@ fn a_corrupt_old_selection_stays_a_refusal_until_saved() {
 #[test]
 fn the_folder_selection_is_saved_as_folder_keys() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path().join("home");
     apply_setting(
         &store,
@@ -472,7 +515,7 @@ fn the_folder_selection_is_saved_as_folder_keys() {
     .unwrap();
     assert_eq!(
         store
-            .get_setting("global_selected_folders_v2")
+            .get_setting("global_selected_serving_folders_v3")
             .unwrap()
             .as_deref(),
         Some(r#"["amp","pi"]"#)
@@ -493,7 +536,7 @@ fn the_folder_selection_is_saved_as_folder_keys() {
 
     raw(
         &store,
-        "global_selected_folders_v2",
+        "global_selected_serving_folders_v3",
         r#"["kimi_cli","pi","ghost"]"#,
     );
     assert_eq!(
@@ -502,13 +545,13 @@ fn the_folder_selection_is_saved_as_folder_keys() {
         "a harness key that is not a folder key, and an unknown key, are pruned"
     );
 
-    raw(&store, "global_selected_folders_v2", "[1]");
+    raw(&store, "global_selected_serving_folders_v3", "[1]");
     match effective_global_tool_targets(&store, &HostRoots::under_home(&home))
         .expect_err("corrupt")
         .downcast_ref::<SignalError>()
     {
         Some(SignalError::SettingCorrupt { key, .. }) => {
-            assert_eq!(key, "global_selected_folders_v2")
+            assert_eq!(key, "global_selected_serving_folders_v3")
         }
         other => panic!("expected SettingCorrupt, got {other:?}"),
     }
@@ -1286,47 +1329,137 @@ fn legacy_row_cleanup_failure_fails_save_and_remove() {
 // The saved selection while another folder serves a selected harness
 // ---------------------------------------------------------------------------
 
-/// A stored key names a folder that exists, whatever serves its harness now: with
-/// the shared-folder preference on, Pi and Codex stay selected, shown, scanned and
-/// saved under the keys 1.3.5 and later stored. (Translating them is spec Q26.)
+/// The upgrade (Q26): what 1.3.6 stored, by the folder each harness had then, or an
+/// older version by harness, selects the folders that serve those harnesses now. A
+/// shared one is on when any harness it serves was selected, here or not; the order
+/// stays. Nothing stored turns the preference on. It reads the same before the startup
+/// translation and after, every older row is kept, and a save that changes nothing
+/// changes nothing.
 #[test]
-fn a_selected_folder_stays_selected_when_another_one_serves_its_harness() {
+fn an_older_selection_selects_the_folders_serving_its_harnesses() {
+    const SERVING: &str = "global_selected_serving_folders_v3";
+    // (stored, the folders with the preference on, and off)
+    for (stored, on, off) in [
+        (
+            r#"["claude_code","codex","pi","antigravity"]"#,
+            r#"["claude_code","agents_skills","antigravity"]"#,
+            r#"["claude_code","agents_skills","pi","antigravity"]"#,
+        ),
+        (
+            r#"["pi","claude_code","codex"]"#,
+            r#"["agents_skills","claude_code"]"#,
+            r#"["pi","claude_code","agents_skills"]"#,
+        ),
+        // Goose is installed nowhere; Claude Code's folder does not serve it.
+        (
+            r#"["goose"]"#,
+            r#"["agents_skills"]"#,
+            r#"["agents_skills"]"#,
+        ),
+        (
+            r#"["agents_skills"]"#,
+            r#"["agents_skills"]"#,
+            r#"["agents_skills"]"#,
+        ),
+        (
+            r#"["ghost","cortex_code"]"#,
+            r#"["claude_code"]"#,
+            r#"["cortex_code"]"#,
+        ),
+        ("[]", "[]", "[]"),
+    ] {
+        for row in ["global_selected_folders_v2", "global_selected_tools_v1"] {
+            for (preference, expected) in [(None, on), (Some(false), off)] {
+                let case = format!("{row} {stored} {preference:?}");
+                let (dir, store) = make_store();
+                let roots = HostRoots::under_home(&dir.path().join("home"));
+                if let Some(on) = preference {
+                    test_placement::prefer_shared_folders(&store, on);
+                }
+                raw(&store, row, stored);
+                let folders: Vec<String> = serde_json::from_str(expected).unwrap();
+                let targets = || effective_global_tool_targets(&store, &roots).unwrap();
+                let shown = || {
+                    load_settings(&store, &MemoryStore::new(), dir.path())
+                        .unwrap()
+                        .global_selected_tools
+                        .unwrap()
+                };
+                assert_eq!(targets(), folders, "{case}");
+                let before = shown();
+
+                assert!(migrate_selection_to_serving_folders(&store).unwrap());
+
+                let kept = |key| store.get_setting(key).unwrap();
+                assert_eq!(kept(SERVING).as_deref(), Some(expected), "{case}");
+                assert_eq!(kept(row).as_deref(), Some(stored), "{case}");
+                assert_eq!(targets(), folders, "{case}");
+                assert_eq!(shown(), before, "{case}");
+                assert!(!migrate_selection_to_serving_folders(&store).unwrap());
+
+                apply_setting(
+                    &store,
+                    &MemoryStore::new(),
+                    dir.path(),
+                    SettingUpdate::GlobalToolConfig {
+                        selected_tools: before,
+                        scan_selected_only: true,
+                    },
+                )
+                .unwrap();
+                assert_eq!(kept(SERVING).as_deref(), Some(expected), "{case}");
+                assert_eq!(kept(row).as_deref(), Some(stored), "{case}");
+            }
+        }
+    }
+}
+
+/// A selection that was never made is not made by the upgrade: every detected harness
+/// is deployed to, each through the folder serving it.
+#[test]
+fn an_unconfigured_selection_stays_unconfigured_through_the_upgrade() {
+    for stored in [None, Some("  ")] {
+        let (dir, store) = make_store();
+        let home = dir.path().join("home");
+        for key in ["pi", "claude_code", "codex"] {
+            install_tool(&home, key);
+        }
+        if let Some(stored) = stored {
+            raw(&store, "global_selected_folders_v2", stored);
+        }
+
+        assert!(!migrate_selection_to_serving_folders(&store).unwrap());
+
+        let shown = load_settings(&store, &MemoryStore::new(), &home).unwrap();
+        assert_eq!(shown.global_selected_tools, None);
+        assert!(!shown.global_selected_tools_corrupt);
+        assert_eq!(
+            effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
+            ["claude_code", "agents_skills"]
+        );
+    }
+}
+
+/// A folder is shown as every harness it serves: what Settings switches together, and
+/// what an import scans when it is scoped to the selection.
+#[test]
+fn a_selected_shared_folder_is_shown_as_every_harness_it_serves() {
     let (dir, store) = make_store();
-    let home = dir.path().join("home");
-    crate::core::settings::test_placement::prefer_shared_folders(&store);
-    const STORED: &str = r#"["claude_code","codex","pi"]"#;
-    let selected: Vec<String> = ["claude_code", "codex", "pi"].map(String::from).into();
-    raw(&store, "global_selected_folders_v2", STORED);
-
-    let shown = load_settings(&store, &MemoryStore::new(), &home).unwrap();
-    assert_eq!(shown.global_selected_tools.as_ref(), Some(&selected));
+    raw(&store, "global_selected_folders_v2", r#"["claude_code"]"#);
+    let claude = ["claude_code", "neovate", "cortex_code"].map(String::from);
+    let shown = load_settings(&store, &MemoryStore::new(), dir.path()).unwrap();
+    assert_eq!(shown.global_selected_tools.as_deref(), Some(&claude[..]));
     assert_eq!(
-        onboarding_scan_selection(&store).unwrap().as_ref(),
-        Some(&selected)
-    );
-    assert_eq!(
-        effective_global_tool_targets(&store, &HostRoots::under_home(&home)).unwrap(),
-        selected
+        onboarding_scan_selection(&store).unwrap().as_deref(),
+        Some(&claude[..])
     );
 
-    // Saved back as shown, as a save for any other reason does.
-    apply_setting(
-        &store,
-        &MemoryStore::new(),
-        &home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: selected,
-            scan_selected_only: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        store
-            .get_setting("global_selected_folders_v2")
-            .unwrap()
-            .as_deref(),
-        Some(STORED)
-    );
+    raw(&store, "global_selected_folders_v2", r#"["pi"]"#);
+    let shown = load_settings(&store, &MemoryStore::new(), dir.path()).unwrap();
+    let shown = shown.global_selected_tools.unwrap();
+    for (key, served) in [("pi", true), ("codex", true), ("antigravity", false)] {
+        assert_eq!(shown.iter().any(|k| k == key), served, "{key}");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1350,7 +1483,7 @@ fn onboarding_scan_selection_table() {
         (None, Some(r#"["claude_code"]"#), valid.clone()),
         (None, Some("not json"), None),
     ] {
-        let (_dir, store) = make_store();
+        let (_dir, store) = store_of_own_folders();
         if let Some(flag) = flag {
             raw(&store, "scan_selected_tools_only", flag);
         }
@@ -1389,7 +1522,7 @@ fn apply_auto_sync_round_trips() {
 
 #[test]
 fn apply_global_tool_config_round_trips_and_keeps_empty_selection() {
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path();
 
     let selected = vec!["claude_code".to_string(), "cursor".to_string()];
@@ -1423,7 +1556,7 @@ fn apply_global_tool_config_round_trips_and_keeps_empty_selection() {
 
 #[test]
 fn apply_global_tool_config_refuses_an_unknown_tool_key_and_leaves_the_row() {
-    let (dir, store) = make_store();
+    let (dir, store) = store_of_own_folders();
     let home = dir.path();
     raw(&store, "global_selected_tools_v1", r#"["claude_code"]"#);
 
@@ -1659,8 +1792,13 @@ fn a_selection_under_a_retired_key_selects_the_harness_it_became() {
             r#"["moltbot","claude_code","openclaw","ghost"]"#,
             vec!["openclaw", "claude_code"],
         ),
+        (
+            "global_selected_serving_folders_v3",
+            r#"["moltbot","claude_code","ghost"]"#,
+            vec!["openclaw", "claude_code"],
+        ),
     ] {
-        let (dir, store) = make_store();
+        let (dir, store) = store_of_own_folders();
         raw(&store, row, stored);
         assert_eq!(
             effective_global_tool_targets(&store, &HostRoots::under_home(dir.path())).unwrap(),
@@ -1674,16 +1812,16 @@ fn a_selection_under_a_retired_key_selects_the_harness_it_became() {
 /// stored: re-keying it is the redeploy's, once its successor is on the machine.
 #[test]
 fn the_folder_translation_leaves_a_retired_key_to_the_redeploy() {
-    let (_dir, store) = make_store();
+    let (_dir, store) = store_of_own_folders();
     raw(
         &store,
         "global_selected_tools_v1",
         r#"["moltbot","claude_code"]"#,
     );
-    assert!(super::migrate_tool_selection_to_folders(&store).unwrap());
+    assert!(migrate_selection_to_serving_folders(&store).unwrap());
     assert_eq!(
         store
-            .get_setting("global_selected_folders_v2")
+            .get_setting("global_selected_serving_folders_v3")
             .unwrap()
             .as_deref(),
         Some(r#"["moltbot","claude_code"]"#)
@@ -1697,7 +1835,8 @@ fn the_folder_translation_leaves_a_retired_key_to_the_redeploy() {
 /// beside it is saved.
 #[test]
 fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
-    let stored = "global_selected_folders_v2";
+    let stored = "global_selected_serving_folders_v3";
+    let older = "global_selected_folders_v2";
     for (row, before, change, after) in [
         // Only the scan preference changes.
         (stored, r#"["clawdbot","pi"]"#, None, r#"["clawdbot","pi"]"#),
@@ -1713,6 +1852,7 @@ fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
             None,
             r#"["clawdbot"]"#,
         ),
+        (older, r#"["clawdbot","pi"]"#, None, r#"["clawdbot","pi"]"#),
         (
             stored,
             r#"["clawdbot","pi"]"#,
@@ -1726,7 +1866,7 @@ fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
             r#"["pi"]"#,
         ),
     ] {
-        let (dir, store) = make_store();
+        let (dir, store) = store_of_own_folders();
         raw(&store, row, before);
         let read = load_settings(&store, &MemoryStore::new(), dir.path())
             .unwrap()
@@ -1751,12 +1891,12 @@ fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
     }
 }
 
-/// Round 20 relabels (Xum, Devin, QwenPaw, Zenflow) keep every stored key: a
+/// Round 20 relabels (Xum, Devin, QwenPaw) keep every stored key: a
 /// selection saved under the old keys still saves and reads back unchanged.
 #[test]
 fn a_selection_of_relabelled_harnesses_round_trips_under_their_stored_keys() {
-    let (dir, store) = make_store();
-    let keys: Vec<String> = ["mux", "windsurf", "copaw", "zencoder"]
+    let (dir, store) = store_of_own_folders();
+    let keys: Vec<String> = ["mux", "windsurf", "copaw"]
         .iter()
         .map(|k| k.to_string())
         .collect();

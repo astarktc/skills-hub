@@ -90,6 +90,8 @@ fn fixture() -> Fixture {
 
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     let skill = SkillRecord {
         id: "skill-1".to_string(),
         name: "skill".to_string(),

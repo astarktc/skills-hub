@@ -41,11 +41,7 @@ fn groups_by_name_and_detects_conflicts_by_fingerprint() {
     let home = tempfile::tempdir().unwrap();
 
     installed_with_skill(home.path(), "cursor", "foo", b"cursor");
-    installed_with_skill(home.path(), "codex", "foo", b"codex");
-
-    // Codex .system should be ignored
-    fs::create_dir_all(home.path().join(".codex/skills/.system")).unwrap();
-    fs::write(home.path().join(".codex/skills/.system/SKILL.md"), b"x").unwrap();
+    installed_with_skill(home.path(), "opencode", "foo", b"opencode");
 
     let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
@@ -83,16 +79,16 @@ fn selected_scope_scans_exactly_the_selection() {
     let home = tempfile::tempdir().unwrap();
 
     installed_with_skill(home.path(), "cursor", "foo", b"cursor");
-    installed_with_skill(home.path(), "codex", "foo", b"codex");
+    installed_with_skill(home.path(), "opencode", "foo", b"opencode");
     // Selected but absent: scans to nothing, still counted as visited.
-    let scope = OnboardingScanScope::Selected(vec!["codex".into(), "claude_code".into()]);
+    let scope = OnboardingScanScope::Selected(vec!["opencode".into(), "claude_code".into()]);
 
     let plan = plan_in(home.path(), &scope, None, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
     assert_eq!(plan.copy_count, 1);
     assert_eq!(plan.groups.len(), 1);
     assert_eq!(plan.groups[0].variants.len(), 1);
-    assert_eq!(plan.groups[0].variants[0].tool, "codex");
+    assert_eq!(plan.groups[0].variants[0].tool, "opencode");
     assert!(!plan.groups[0].has_conflict);
 }
 
@@ -149,8 +145,7 @@ fn excludes_managed_skill_targets() {
     installed_with_skill(home.path(), "cursor", "foo", b"cursor");
 
     let mut exclude = std::collections::HashSet::new();
-    exclude.insert(super::managed_target_key(
-        "cursor",
+    exclude.insert(super::normalize_path_for_key(
         &home.path().join(".cursor/skills/foo"),
     ));
 
@@ -202,7 +197,7 @@ fn invalid_manifests_are_listed_apart_from_the_groups() {
 fn plan_counts_groups_and_copies_separately() {
     let home = tempfile::tempdir().unwrap();
     installed_with_skill(home.path(), "cursor", "foo", b"same");
-    installed_with_skill(home.path(), "codex", "foo", b"same");
+    installed_with_skill(home.path(), "opencode", "foo", b"same");
     installed_with_skill(home.path(), "claude_code", "foo", b"other");
     installed_with_skill(home.path(), "claude_code", "bar", b"bar");
 
@@ -310,7 +305,7 @@ fn each_copy_carries_its_description_modified_time_and_managed_comparison() {
         None,
     )
     .unwrap();
-    // Cursor holds the same bytes; Pi holds a fork; Codex an unmanaged name.
+    // Cursor holds the same bytes; Pi holds a fork; OpenCode an unmanaged name.
     for (key, text) in [
         ("cursor", body.to_string()),
         (
@@ -324,7 +319,7 @@ fn each_copy_carries_its_description_modified_time_and_managed_comparison() {
         fs::create_dir_all(&skill).unwrap();
         fs::write(skill.join("SKILL.md"), text).unwrap();
     }
-    installed_with_skill(&home, "codex", "solo", b"solo");
+    installed_with_skill(&home, "opencode", "solo", b"solo");
 
     let plan = super::build_onboarding_plan(
         &HostRoots::under_home(&home),
@@ -345,4 +340,67 @@ fn each_copy_carries_its_description_modified_time_and_managed_comparison() {
     let solo = plan.groups.iter().find(|g| g.name == "solo").unwrap();
     assert_eq!(solo.variants[0].same_as_managed, None, "not a managed name");
     assert_eq!(solo.variants[0].description, None);
+}
+
+/// A copy Skills Hub deployed is never offered for import, whichever harness's scan
+/// meets it: Codex deploys to `~/.agents/skills`, and the one row of that folder is
+/// keyed by the folder.
+#[test]
+fn a_deployed_copy_is_not_offered_to_a_harness_sharing_its_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    let store = crate::core::skill_store::SkillStore::new(dir.path().join("t.db"));
+    store.ensure_schema().unwrap();
+    for name in ["ours", "theirs"] {
+        installed_with_skill(&home, "codex", name, b"same");
+    }
+    let skill = |id: &str| crate::core::skill_store::SkillRecord {
+        id: id.into(),
+        name: id.into(),
+        description: None,
+        source_type: "imported".into(),
+        source_ref: None,
+        source_subpath: None,
+        source_revision: None,
+        central_path: dir.path().join("central").join(id).to_string_lossy().into(),
+        content_hash: None,
+        created_at: 1,
+        updated_at: 1,
+        last_sync_at: None,
+        last_seen_at: 1,
+        status: "ok".into(),
+        imported_from_tool: None,
+    };
+    store.upsert_skill(&skill("ours")).unwrap();
+    store
+        .upsert_skill_target(&crate::core::skill_store::SkillTargetRecord {
+            id: "row".into(),
+            skill_id: "ours".into(),
+            tool: "agents_skills".into(),
+            target_path: HostRoots::under_home(&home)
+                .home
+                .join(".agents")
+                .join("skills")
+                .join("ours")
+                .to_string_lossy()
+                .into(),
+            mode: crate::core::sync_status::SyncMode::Copy,
+            status: crate::core::sync_status::SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: None,
+        })
+        .unwrap();
+
+    let plan = super::build_onboarding_plan(
+        &HostRoots::under_home(&home),
+        &dir.path().join("central"),
+        &store,
+        &OnboardingScanScope::Installed,
+    )
+    .unwrap();
+
+    let names: Vec<&str> = plan.groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(names, ["theirs"]);
 }

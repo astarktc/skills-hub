@@ -102,6 +102,8 @@ fn fixture() -> Fixture {
     fs::create_dir_all(&paths.roots.home).expect("create home");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
 
     let source = tempfile::tempdir().expect("source tempdir");
     fs::write(source.path().join("SKILL.md"), "---\nname: alpha\n---\n").expect("write SKILL.md");
@@ -228,13 +230,13 @@ fn a_skill_that_fails_acquisition_is_reported_and_never_finalized() {
 fn refresh_all_with_auto_sync_on_creates_no_deployment() {
     use crate::core::global_sync::{sync_skills_to_tools, BatchPolicy, BatchSkill};
     let f = fixture();
-    for key in ["claude_code", "codex", "cursor"] {
+    for key in ["claude_code", "opencode", "cursor"] {
         mark_installed_in(&f.paths.roots, adapter_by_key(key).expect("adapter"));
     }
     f.store
         .set_setting(
             "global_selected_tools_v1",
-            r#"["claude_code","codex","cursor"]"#,
+            r#"["claude_code","opencode","cursor"]"#,
         )
         .expect("record the selection");
     f.store
@@ -296,7 +298,12 @@ fn refresh_all_with_auto_sync_on_creates_no_deployment() {
         .map(|row| row.tool)
         .collect();
     assert_eq!(rows, vec!["claude_code".to_string()], "no row is created");
-    assert!(!f.paths.roots.home.join(".codex/skills/alpha").exists());
+    assert!(!f
+        .paths
+        .roots
+        .home
+        .join(".config/opencode/skills/alpha")
+        .exists());
     assert!(!f.paths.roots.home.join(".cursor/skills/alpha").exists());
 }
 

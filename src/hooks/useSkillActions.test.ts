@@ -885,6 +885,8 @@ describe("one operator action, one overwrite ask (the real sync world)", () => {
     git_cache_ttl_secs: 60,
     github_token_set: false,
     auto_sync_enabled: true,
+    prefer_shared_folders: true,
+    both_folders: "agents",
     global_selected_tools: ["claude", "cursor"],
     global_selected_tools_corrupt: false,
     scan_selected_tools_only: true,

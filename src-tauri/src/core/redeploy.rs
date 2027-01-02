@@ -604,7 +604,13 @@ pub fn preview(
             counts.records += 1;
             &mut preview.record_harnesses
         };
-        for row in &planned.rows {
+        // A Deployment the others join where it is moves nowhere.
+        let moves = planned.moves_on_disk();
+        for row in planned
+            .rows
+            .iter()
+            .filter(|row| !moves || !planned.holds(row))
+        {
             name(&row.tool, harnesses);
         }
     }

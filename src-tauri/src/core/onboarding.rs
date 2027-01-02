@@ -150,7 +150,7 @@ pub fn build_onboarding_plan(
         .list_owned_skill_target_paths()
         .unwrap_or_default()
         .into_iter()
-        .map(|(tool, path)| managed_target_key(&tool, Path::new(&path)))
+        .map(|(_, path)| normalize_path_for_key(Path::new(&path)))
         .collect::<std::collections::HashSet<_>>();
     let managed_names = managed_names(store)?;
     let mut plan = build_onboarding_plan_in_home(
@@ -340,7 +340,9 @@ fn is_unmanaged(
         }
     }
     if let Some(exclude) = exclude_managed_targets {
-        if exclude.contains(&managed_target_key(skill.tool.as_key(), &skill.path)) {
+        // By the path alone: one row stands for a folder several harnesses share, and
+        // the app's copy is the app's whichever one's scan meets it.
+        if exclude.contains(&normalize_path_for_key(&skill.path)) {
             return false;
         }
     }
@@ -349,12 +351,6 @@ fn is_unmanaged(
 
 fn is_under(path: &Path, base: &Path) -> bool {
     path.starts_with(base)
-}
-
-fn managed_target_key(tool: &str, path: &Path) -> String {
-    let tool = tool.to_ascii_lowercase();
-    let normalized = normalize_path_for_key(path);
-    format!("{tool}\n{normalized}")
 }
 
 fn normalize_path_for_key(path: &Path) -> String {

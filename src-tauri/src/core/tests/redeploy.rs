@@ -1,10 +1,10 @@
 //! Tests for `core::redeploy` — moving global Deployments to where placement
 //! says they belong (round 20 ticket 10), ported from the former
-//! `target_relocation` tests where they still apply. The registry corrections
-//! 1.3.5 ships (Antigravity, Kimi Code, Kilo, Xum, Devin) are exercised
-//! directly; the `.agents` moves held for 1.4.0 (Codex, Goose) run on a
-//! registry shadow ([`agents_shape`]) because they are what collapses several
-//! harnesses' rows into one folder.
+//! `target_relocation` tests where they still apply. The registry corrections are
+//! the shipped ones: 1.3.5's to a harness's own folder (Antigravity, Kimi Code,
+//! Kilo, Xum, Devin) and 1.4.0's into `~/.agents/skills` (Codex, Goose, …), which
+//! collapse several harnesses' rows into one folder. They run with the shared-folder
+//! preference off, so nothing but a correction moves.
 //!
 //! Every case runs against a temp home, a temp database and a central repo
 //! beside it (`removal_fence::central_repo_of`), with every harness dir
@@ -148,6 +148,8 @@ pub(super) fn fixture(installed: &[&str]) -> Fixture {
     fs::create_dir_all(&roots.home).expect("home");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     let central = central_repo_of(&store).join("alpha");
     fs::create_dir_all(&central).expect("central skill");
     fs::write(central.join("SKILL.md"), "---\nname: alpha\n---\n").expect("SKILL.md");
@@ -183,45 +185,6 @@ pub(super) fn fixture(installed: &[&str]) -> Fixture {
     f
 }
 
-/// The `.agents` moves held for 1.4.0 (release split; ticket 12): Codex and
-/// Goose deploy to `~/.agents/skills`, their old dirs former dirs, Codex still
-/// reading its deprecated folder. 1.3.5 ships without them, but it is the
-/// shape that collapses several harnesses' rows into one folder (Q24) — the
-/// redeploy must handle it the day ticket 12 lands — so these tests run on
-/// it as a registry shadow.
-fn agents_shape() {
-    use crate::core::tool_adapters::reads::{AlsoRead, ReadMode};
-    use crate::core::tool_adapters::{test_overrides, RegistryPath, ToolAdapter};
-    const CODEX_FORMER: &[RegistryPath] = &[RegistryPath::home(".codex/skills")];
-    const CODEX_ALSO: &[AlsoRead] = &[AlsoRead {
-        dir: RegistryPath::home(".codex/skills"),
-        mode: ReadMode::Default,
-    }];
-    const GOOSE_FORMER: &[RegistryPath] = &[RegistryPath::home(".config/goose/skills")];
-    let codex = adapter_by_key("codex").expect("codex").clone();
-    test_overrides::shadow(ToolAdapter {
-        skills_dir: RegistryPath::home(".agents/skills"),
-        former_skills_dirs: CODEX_FORMER,
-        reads: crate::core::tool_adapters::reads::ReadFacts {
-            also_reads: CODEX_ALSO,
-            ..codex.reads
-        },
-        ..codex
-    });
-    let goose = adapter_by_key("goose").expect("goose").clone();
-    test_overrides::shadow(ToolAdapter {
-        skills_dir: RegistryPath::home(".agents/skills"),
-        former_skills_dirs: GOOSE_FORMER,
-        ..goose
-    });
-}
-
-/// [`fixture`] on the [`agents_shape`].
-fn agents_fixture(installed: &[&str]) -> Fixture {
-    agents_shape();
-    fixture(installed)
-}
-
 #[cfg(unix)]
 pub(super) fn link(source: &Path, target: &Path) {
     fs::create_dir_all(target.parent().unwrap()).expect("link parent");
@@ -249,14 +212,14 @@ pub(super) fn only_move(report: &RedeployReport) -> &crate::core::redeploy::Rede
 // The move: deploy first, switch, remove what is provably ours
 // ---------------------------------------------------------------------------
 
-/// Codex's correction (Q12, held for 1.4.0 — [`agents_shape`]): its link in
+/// Codex's correction (Q12): its link in
 /// `~/.codex/skills` moves to `~/.agents/skills`, the folder that serves it
 /// then; the row becomes that folder's row and the old link — ours — is
 /// removed.
 #[cfg(unix)]
 #[test]
 fn a_corrected_link_moves_to_its_folder_and_the_old_link_is_removed() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
 
     let report = f.run(&[]);
@@ -287,7 +250,7 @@ fn a_corrected_link_moves_to_its_folder_and_the_old_link_is_removed() {
 #[cfg(unix)]
 #[test]
 fn the_old_artifact_is_present_until_the_new_one_is_recorded() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
 
     test_seams::crash_after_switch();
@@ -339,7 +302,7 @@ fn an_unrecorded_old_copy_identical_to_the_library_is_removed() {
 #[cfg(unix)]
 #[test]
 fn identical_content_at_the_new_place_is_adopted() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     copy_of(&f.central, &f.at(".agents/skills/alpha"));
 
@@ -376,7 +339,7 @@ fn a_deployment_already_in_place_is_no_move() {
 #[cfg(unix)]
 #[test]
 fn a_second_run_is_a_no_op() {
-    let f = agents_fixture(&["codex", "kilo_code"]);
+    let f = fixture(&["codex", "kilo_code"]);
     f.link_row("codex", ".codex/skills/alpha");
     f.link_row("kilo_code", ".kilocode/skills/alpha");
     assert_eq!(f.preview().global.moves, 2);
@@ -396,7 +359,7 @@ fn a_second_run_is_a_no_op() {
 #[cfg(unix)]
 #[test]
 fn a_harness_that_is_not_installed_is_left_as_recorded() {
-    let f = agents_fixture(&[]);
+    let f = fixture(&[]);
     let old = f.link_row("codex", ".codex/skills/alpha");
 
     assert_eq!(f.preview(), RedeployPreview::default());
@@ -420,7 +383,7 @@ fn foreign_at(f: &Fixture, rel: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn a_different_folder_at_the_new_place_is_asked_about() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
 
@@ -481,7 +444,7 @@ fn occupied(f: &Fixture, decision: OverrideDecision) -> RedeployAnswer {
 #[cfg(unix)]
 #[test]
 fn keep_leaves_the_move_undone_and_pending() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
 
@@ -504,7 +467,7 @@ fn keep_leaves_the_move_undone_and_pending() {
 #[cfg(unix)]
 #[test]
 fn overwrite_replaces_the_folder_in_the_way() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     foreign_at(&f, ".agents/skills/alpha");
 
@@ -530,7 +493,7 @@ fn overwrite_replaces_the_folder_in_the_way() {
 #[cfg(unix)]
 #[test]
 fn an_answer_naming_another_path_is_stale_and_touches_nothing() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
 
@@ -568,7 +531,7 @@ fn edited_copy(f: &Fixture) -> PathBuf {
 
 #[test]
 fn an_edited_old_copy_is_asked_about_and_kept_until_answered() {
-    let f = agents_fixture(&["codex", "cursor"]);
+    let f = fixture(&["codex", "cursor"]);
     let old = edited_copy(&f);
 
     let report = f.run(&[]);
@@ -606,7 +569,7 @@ fn edited_answer(asked: &RedeployReport, decision: EditedCopyDecision) -> Redepl
 
 #[test]
 fn delete_removes_the_edited_copy() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     let asked = f.run(&[]);
 
@@ -622,7 +585,7 @@ fn delete_removes_the_edited_copy() {
 
 #[test]
 fn leave_disowns_the_edited_copy_and_names_its_readers() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     let asked = f.run(&[]);
 
@@ -663,7 +626,7 @@ fn misnamed(f: &Fixture, asked: &EditedCopy) -> Vec<(&'static str, String, Optio
 /// for exactly it — is refused: the copy stays, still asked about.
 #[test]
 fn an_edited_copy_answer_that_does_not_name_its_question_is_refused() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     let asked = f.run(&[]).edited_copies[0].clone();
     for (wrong, path, identity) in misnamed(&f, &asked) {
@@ -734,7 +697,7 @@ fn an_unreadable_journal_entry_reports_only_what_is_there() {
 #[test]
 fn an_answer_about_a_copy_unreadable_when_asked_is_refused() {
     use std::os::unix::fs::PermissionsExt;
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let secret = edited_copy(&f).join("local.txt");
     foreign_at(&f, ".agents/skills/alpha");
     let mode = |mode| fs::set_permissions(&secret, fs::Permissions::from_mode(mode)).unwrap();
@@ -764,7 +727,7 @@ fn an_answer_about_a_copy_unreadable_when_asked_is_refused() {
 #[test]
 fn an_answer_about_contents_that_changed_since_is_not_applied() {
     for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
-        let f = agents_fixture(&["codex"]);
+        let f = fixture(&["codex"]);
         let old = edited_copy(&f);
         let asked = f.run(&[]);
         fs::write(old.join("local.txt"), "never shown").unwrap();
@@ -791,7 +754,6 @@ fn an_answer_about_contents_that_changed_since_is_not_applied() {
 #[test]
 fn a_left_copy_is_still_visible_and_a_duplicate_only_where_both_folders_are_read() {
     // A Cursor that reads Codex's folder but not `~/.agents/skills`.
-    agents_shape();
     {
         use crate::core::tool_adapters::reads::SharedRead;
         use crate::core::tool_adapters::{test_overrides, ToolAdapter};
@@ -835,7 +797,7 @@ fn a_left_copy_is_still_visible_and_a_duplicate_only_where_both_folders_are_read
 #[test]
 fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
     for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
-        let f = agents_fixture(&["codex"]);
+        let f = fixture(&["codex"]);
         let old = edited_copy(&f);
         foreign_at(&f, ".agents/skills/alpha");
 
@@ -892,7 +854,7 @@ fn a_folder_in_the_way_and_an_edited_old_copy_are_asked_in_one_ask() {
 #[test]
 fn an_ahead_answer_that_does_not_name_its_question_is_refused() {
     for case in 0..4 {
-        let f = agents_fixture(&["codex"]);
+        let f = fixture(&["codex"]);
         let old = edited_copy(&f);
         foreign_at(&f, ".agents/skills/alpha");
         let asked = f.run(&[]).edited_copies[0].clone();
@@ -925,7 +887,7 @@ fn an_ahead_answer_that_does_not_name_its_question_is_refused() {
 #[cfg(unix)]
 #[test]
 fn an_ahead_answer_about_contents_that_changed_since_is_not_applied() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     foreign_at(&f, ".agents/skills/alpha");
     let asked = f.run(&[]);
@@ -970,7 +932,7 @@ fn an_ahead_answer_about_contents_that_changed_since_is_not_applied() {
 #[cfg(unix)]
 #[test]
 fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_move() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
     let answer = occupied(&f, OverrideDecision::Overwrite);
@@ -990,7 +952,7 @@ fn an_overwrite_into_a_place_emptied_since_the_ask_is_a_plain_move() {
 #[test]
 fn an_ahead_answer_spares_a_folder_swapped_in_while_the_ask_was_open() {
     for decision in [EditedCopyDecision::Delete, EditedCopyDecision::Leave] {
-        let f = agents_fixture(&["codex"]);
+        let f = fixture(&["codex"]);
         let old = edited_copy(&f);
         foreign_at(&f, ".agents/skills/alpha");
         let asked = f.run(&[]);
@@ -1030,7 +992,7 @@ fn an_ahead_answer_spares_a_folder_swapped_in_while_the_ask_was_open() {
 #[test]
 fn an_edited_copy_whose_move_did_not_go_ahead_is_still_reported_undecided() {
     for decision in [OverrideDecision::Keep, OverrideDecision::Overwrite] {
-        let f = agents_fixture(&["codex"]);
+        let f = fixture(&["codex"]);
         let old = edited_copy(&f);
         foreign_at(&f, ".agents/skills/alpha");
         let ahead = f.run(&[]).edited_copies[0].clone();
@@ -1085,7 +1047,7 @@ fn a_harness_not_proven_to_list_both_copies_is_a_reader_never_a_duplicate() {
 #[cfg(unix)]
 #[test]
 fn an_overwrite_for_a_row_recreated_since_is_refused() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let foreign = foreign_at(&f, ".agents/skills/alpha");
     let asked = f.run(&[]);
@@ -1133,7 +1095,7 @@ fn an_overwrite_for_a_row_recreated_since_is_refused() {
 /// path. The answer is refused, and the later copy waits for the next offer.
 #[test]
 fn an_old_delete_answer_never_deletes_a_later_entrys_copy() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     let asked = f.run(&[]);
     let first = edited_answer(&asked, EditedCopyDecision::Delete);
@@ -1179,7 +1141,7 @@ fn an_old_delete_answer_never_deletes_a_later_entrys_copy() {
 /// Enable deploys it there.
 #[test]
 fn a_disabled_row_is_re_recorded_with_nothing_written() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.at(".codex/skills/alpha");
     f.seed(
         "codex",
@@ -1238,7 +1200,7 @@ fn a_never_deployed_row_is_re_recorded_with_nothing_written() {
 #[cfg(unix)]
 #[test]
 fn rows_collapsing_into_one_folder_keep_the_skill_live_and_report_lost_disables() {
-    let f = agents_fixture(&["codex", "goose"]);
+    let f = fixture(&["codex", "goose"]);
     let codex = f.link_row("codex", ".codex/skills/alpha");
     f.seed(
         "goose",
@@ -1267,7 +1229,7 @@ fn rows_collapsing_into_one_folder_keep_the_skill_live_and_report_lost_disables(
 /// records it disabled — and no disable is lost.
 #[test]
 fn rows_all_disabled_collapse_into_a_disabled_folder_row() {
-    let f = agents_fixture(&["codex", "goose"]);
+    let f = fixture(&["codex", "goose"]);
     for (tool, rel) in [
         ("codex", ".codex/skills/alpha"),
         ("goose", ".config/goose/skills/alpha"),
@@ -1294,7 +1256,7 @@ fn rows_all_disabled_collapse_into_a_disabled_folder_row() {
 #[cfg(unix)]
 #[test]
 fn a_legacy_row_merges_into_the_folders_row_already_in_place() {
-    let f = agents_fixture(&["codex", "agents_skills"]);
+    let f = fixture(&["codex", "agents_skills"]);
     let codex = f.link_row("codex", ".codex/skills/alpha");
     f.link_row("agents_skills", ".agents/skills/alpha");
 
@@ -1311,7 +1273,7 @@ fn a_legacy_row_merges_into_the_folders_row_already_in_place() {
 #[cfg(unix)]
 #[test]
 fn a_disabled_skill_with_an_artifact_left_is_not_touched() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let mut row = f.row("codex").unwrap();
     row.status = SyncStatus::Error;
@@ -1442,7 +1404,7 @@ fn an_edited_old_copy_another_deployment_uses_is_kept_and_never_offered() {
 #[test]
 fn a_deployment_that_cannot_be_read_keeps_the_old_copy_and_is_not_named() {
     use std::os::unix::fs::PermissionsExt;
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     let asked = f.run(&[]);
     // Claude Code is not installed: its row is a record, never a move.
@@ -1685,7 +1647,7 @@ fn crash(f: &Fixture, arm: fn()) {
 /// is recorded. The next run adopts it (ours) and finishes the move.
 #[test]
 fn a_crash_before_the_switch_is_finished_by_the_next_run() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.copy_row("codex", ".codex/skills/alpha");
     crash(&f, test_seams::crash_before_switch);
     assert!(present(&old) && present(&f.at(".agents/skills/alpha")));
@@ -1702,7 +1664,7 @@ fn a_crash_before_the_switch_is_finished_by_the_next_run() {
 /// journal finish removes it and records a report taken once.
 #[test]
 fn a_crash_after_the_switch_is_finished_by_the_launch_check() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.copy_row("codex", ".codex/skills/alpha");
     crash(&f, test_seams::crash_after_switch);
 
@@ -1729,7 +1691,7 @@ fn a_crash_after_the_switch_is_finished_by_the_launch_check() {
 /// is gone, so the entry finishes with nothing to do.
 #[test]
 fn a_crash_after_the_removal_finishes_with_nothing_to_remove() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.copy_row("codex", ".codex/skills/alpha");
     crash(&f, test_seams::crash_after_switch);
     fs::remove_dir_all(&old).unwrap();
@@ -1746,7 +1708,7 @@ fn a_crash_after_the_removal_finishes_with_nothing_to_remove() {
 #[cfg(unix)]
 #[test]
 fn a_journal_entry_that_no_longer_matches_is_reported_and_touches_nothing() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     crash(&f, test_seams::crash_after_switch);
     // Someone replaced the old link with a folder of their own.
@@ -1769,7 +1731,7 @@ fn a_journal_entry_that_no_longer_matches_is_reported_and_touches_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_journal_entry_whose_new_artifact_is_gone_stays_unfinished() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     crash(&f, test_seams::crash_after_switch);
     let new = f.at(".agents/skills/alpha");
@@ -1854,7 +1816,7 @@ fn a_journal_entry_whose_skill_is_gone_is_dropped_touching_nothing() {
 #[cfg(unix)]
 #[test]
 fn f14_aliased_old_and_new_roots_are_one_entry_and_nothing_is_removed() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     link(&f.at(".codex/skills"), &f.at(".agents/skills"));
 
@@ -1879,7 +1841,7 @@ fn f14_aliased_old_and_new_roots_are_one_entry_and_nothing_is_removed() {
 #[cfg(unix)]
 #[test]
 fn f14_a_missing_old_artifact_with_a_foreign_destination_is_not_reported_synced() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     fs::remove_file(&old).unwrap();
     let foreign = foreign_at(&f, ".agents/skills/alpha");
@@ -2079,7 +2041,7 @@ fn inode(path: &Path) -> u64 {
 #[cfg(unix)]
 #[test]
 fn an_identical_copy_at_the_new_place_is_adopted_where_it_is() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.copy_row("codex", ".codex/skills/alpha");
     fs::remove_dir_all(&old).unwrap();
     let new = f.at(".agents/skills/alpha");
@@ -2255,7 +2217,7 @@ fn without_an_exchange_the_only_deployment_is_never_replaced() {
 #[cfg(unix)]
 #[test]
 fn an_overwrite_interrupted_after_the_swap_is_finished_under_the_answer() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     foreign_at(&f, ".agents/skills/alpha");
     test_seams::crash_after_swap();
@@ -2817,7 +2779,7 @@ fn f12_a_cut_replacement_never_forgets_an_unserved_skill() {
 #[cfg(unix)]
 #[test]
 fn f15_a_destination_aliased_onto_the_central_repo_is_refused() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     fs::create_dir_all(f.at(".agents")).unwrap();
     link(&f.central_dir(), &f.at(".agents/skills"));
@@ -2851,7 +2813,7 @@ fn f15_a_destination_aliased_onto_the_central_repo_is_refused() {
 #[cfg(unix)]
 #[test]
 fn f15_an_old_root_aliased_onto_the_central_repo_never_loses_central_bytes() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     fs::create_dir_all(f.at(".codex")).unwrap();
     link(&f.central_dir(), &f.at(".codex/skills"));
     let old = f.at(".codex/skills/alpha");
@@ -2876,7 +2838,7 @@ fn f15_an_old_root_aliased_onto_the_central_repo_never_loses_central_bytes() {
 /// its row unchanged.
 #[test]
 fn f16_keep_over_a_copy_with_local_only_edits_keeps_the_edits() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = edited_copy(&f);
     foreign_at(&f, ".agents/skills/alpha");
 
@@ -2904,7 +2866,7 @@ fn f16_keep_over_a_copy_with_local_only_edits_keeps_the_edits() {
 #[cfg(unix)]
 #[test]
 fn the_report_crosses_the_wire_with_its_tags() {
-    let f = agents_fixture(&["codex", "goose"]);
+    let f = fixture(&["codex", "goose"]);
     f.link_row("codex", ".codex/skills/alpha");
     f.seed(
         "goose",
@@ -2925,7 +2887,7 @@ fn the_report_crosses_the_wire_with_its_tags() {
 #[cfg(unix)]
 #[test]
 fn the_preview_counts_moves_and_names_their_harnesses() {
-    let f = agents_fixture(&["codex", "kilo_code", "claude_code"]);
+    let f = fixture(&["codex", "kilo_code", "claude_code"]);
     f.link_row("codex", ".codex/skills/alpha");
     f.link_row("kilo_code", ".kilocode/skills/alpha");
     f.link_row("claude_code", ".claude/skills/alpha");
@@ -2943,7 +2905,7 @@ fn the_preview_counts_moves_and_names_their_harnesses() {
 #[cfg(unix)]
 #[test]
 fn a_skill_name_that_is_not_a_folder_name_is_refused() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     let old = f.link_row("codex", ".codex/skills/alpha");
     let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
     skill.name = "../escape".into();
@@ -2970,8 +2932,8 @@ fn the_global_batch_leaves_a_pending_move_to_the_redeploy() {
     use crate::core::global_sync::{
         sync_skills_to_tools, BatchPolicy, BatchSkill, BatchTargetStatus,
     };
-    let f = agents_fixture(&["codex"]);
-    let old = f.link_row("codex", ".codex/skills/alpha");
+    let f = fixture(&["kilo_code"]);
+    let old = f.link_row("kilo_code", ".kilocode/skills/alpha");
 
     let outcomes = sync_skills_to_tools(
         &f.roots,
@@ -2982,7 +2944,7 @@ fn the_global_batch_leaves_a_pending_move_to_the_redeploy() {
             skill_name: "alpha".into(),
             source_path: f.central.clone(),
         }],
-        &["codex".to_string()],
+        &["kilo_code".to_string()],
         &BatchPolicy {
             overwrite: false,
             overwrite_if_same_content: true,
@@ -2998,13 +2960,13 @@ fn the_global_batch_leaves_a_pending_move_to_the_redeploy() {
             [o] if matches!(
                 &o.status,
                 BatchTargetStatus::Skipped { error: CommandError::RedeployPending { tool, path } }
-                    if tool == "codex" && Path::new(path) == old
+                    if tool == "kilo_code" && Path::new(path) == old
             )
         ),
         "{outcomes:?}"
     );
-    assert!(!present(&f.at(".agents/skills/alpha")), "nothing written");
-    assert_eq!(Path::new(&f.row("codex").unwrap().target_path), old);
+    assert!(!present(&f.at(".kilo/skills/alpha")), "nothing written");
+    assert_eq!(Path::new(&f.row("kilo_code").unwrap().target_path), old);
     assert_eq!(f.preview().global.moves, 1, "still the redeploy's");
 }
 
@@ -3012,7 +2974,7 @@ fn the_global_batch_leaves_a_pending_move_to_the_redeploy() {
 /// reported as a launch-check run of its own on every launch.
 #[test]
 fn the_launch_check_records_nothing_for_an_edited_copy_still_awaiting() {
-    let f = agents_fixture(&["codex"]);
+    let f = fixture(&["codex"]);
     edited_copy(&f);
     f.run(&[]);
 
@@ -3101,16 +3063,27 @@ fn devins_copy_moves_to_its_folder_on_this_os() {
     assert!(!present(&old));
 }
 
-/// The operator's machine on 1.3.5 (Claude Code, Codex, Pi and `.agents`,
-/// every row in its own folder): nothing to move, so no launch offer.
+/// The operator's machine as 1.3.6 left it (Claude Code, Codex, Pi and `.agents`,
+/// every row in the folder its harness had then): Codex's correction is the one move
+/// with the preference off, and its copy joins the one already in `.agents`.
 #[test]
-fn the_operators_machine_has_nothing_to_move() {
+fn the_operators_machine_moves_only_codex_with_the_preference_off() {
     let f = fixture(&["claude_code", "codex", "pi", "agents_skills"]);
     f.copy_row("claude_code", ".claude/skills/alpha");
-    f.copy_row("codex", ".codex/skills/alpha");
+    let codex = f.copy_row("codex", ".codex/skills/alpha");
     f.copy_row("pi", ".pi/agent/skills/alpha");
     f.copy_row("agents_skills", ".agents/skills/alpha");
 
+    let offer = f.preview();
+    assert_eq!((offer.global.moves, offer.global.records), (1, 0));
+    assert_eq!(offer.harnesses, ["codex"], "what moves, not what is there");
+    assert!(matches!(
+        only_move(&f.run(&[])).status,
+        RedeployStatus::Adopted
+    ));
+
+    assert!(!present(&codex));
+    let keys: Vec<String> = f.rows().into_iter().map(|row| row.tool).collect();
+    assert_eq!(keys, ["agents_skills", "claude_code", "pi"]);
     assert_eq!(f.preview(), RedeployPreview::default());
-    assert!(f.run(&[]).moves.is_empty());
 }

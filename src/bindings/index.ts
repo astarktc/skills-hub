@@ -279,11 +279,22 @@ export type AppSettings = {
 	github_token_set: boolean | null,
 	auto_sync_enabled: boolean,
 	/**
+	 *  The shared-folder preference: each harness is served by a shared skills
+	 *  folder it reads by default, where there is one (spec Q15). Read-only here: no
+	 *  [`SettingUpdate`] writes it.
+	 */
+	prefer_shared_folders: boolean,
+	/**
+	 *  The both-folders choice: which shared folder serves a harness that reads
+	 *  both (spec Q16). Read-only here too.
+	 */
+	both_folders: SharedFolder,
+	/**
 	 *  `None` = never configured (distinct from an empty selection). The
 	 *  selection is stored as Deployment folder keys; this is every harness a
-	 *  selected folder serves (`core::placement`) — folder by folder in the
-	 *  stored order, each folder's harnesses in registry order — so two
-	 *  harnesses sharing one folder are on or off together. Keys the registry
+	 *  selected folder serves (`core::placement`), detected or not — folder by
+	 *  folder in the stored order, each folder's harnesses in registry order — so
+	 *  two harnesses served by one folder are on or off together. Keys the registry
 	 *  no longer knows are pruned on read (round 12 D2).
 	 */
 	global_selected_tools: string[] | null,
@@ -2500,6 +2511,16 @@ export type SettingsBounds = {
 	git_cache_ttl_secs: IntRange,
 	ui_zoom_level: FloatRange,
 };
+
+/**
+ *  Which of the two shared skills folders serves a harness that reads both by
+ *  default (spec Q16: one global choice, never per harness).
+ */
+export type SharedFolder =
+/**  `~/.agents/skills`. */
+"agents" |
+/**  `~/.claude/skills`. */
+"claude";
 
 export type SkillFileEntry = {
 	path: string,

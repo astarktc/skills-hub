@@ -5,8 +5,8 @@
 //! different answers, and ADR-0007 rule 2 holds: until the redeploy moves it, a
 //! row keeps its meaning where it is.
 //!
-//! Production cannot load the preference yet (`settings::placement_settings`);
-//! these tests store it through `settings::test_placement`.
+//! This is an existing install as 1.4.0 finds it: nobody stored a preference, so it is
+//! on, and nothing has moved. The rows are made with it off, as 1.3.6 deployed.
 //!
 //! Every case runs against a temp home, a temp database and a central repo
 //! beside it. Nothing touches the operator's home.
@@ -29,13 +29,17 @@ use crate::core::redeploy::{
     pending_in_project, preview, redeploy, EditedCopyDecision, RedeployAnswer, RedeployPreview,
     RedeployReport, RedeployRequest, RedeployStatus,
 };
-use crate::core::settings::{placement_settings, test_placement};
+use crate::core::settings::{
+    effective_global_tool_targets, migrate_selection_to_serving_folders, placement_settings,
+    test_placement,
+};
 use crate::core::skill_disable::{
     disable_targets, enable_targets, enable_targets_with, DisableScope, EnableReport,
 };
 use crate::core::skill_store::{
     ProjectRecord, ProjectToolRecord, SkillRecord, SkillStore, SkillTargetRecord,
 };
+use crate::core::sync_engine::sync_dir_hybrid;
 use crate::core::sync_status::{SyncMode, SyncStatus};
 use crate::core::tool_adapters::{adapter_by_key, installed_set_in, mark_installed_in};
 
@@ -67,7 +71,7 @@ impl Fixture {
         self.paths.central_dir.join("alpha")
     }
     fn prefer_shared_folders(&self) {
-        test_placement::prefer_shared_folders(&self.store);
+        test_placement::prefer_shared_folders(&self.store, true);
     }
     /// Every row of the skill, as (key, place, status), in key order.
     fn rows(&self) -> Vec<(String, PathBuf, SyncStatus)> {
@@ -160,6 +164,8 @@ fn fixture(installed: &[&str]) -> Fixture {
     }
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("schema");
+    // What 1.3.6 deployed by.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     let central = paths.central_dir.join("alpha");
     fs::create_dir_all(&central).unwrap();
     fs::write(central.join("SKILL.md"), "---\nname: alpha\n---\n").unwrap();
@@ -189,18 +195,56 @@ fn fixture(installed: &[&str]) -> Fixture {
     }
 }
 
-/// `installed` harnesses, the skill deployed to `deployed` while each harness was
-/// served by its own folder, and the preference switched on since.
+/// `installed` harnesses, the skill deployed to `deployed` by 1.3.6, when each
+/// harness had a folder of its own, and the preference switched on since.
 fn unmoved(installed: &[&str], deployed: &[&str]) -> Fixture {
-    let f = fixture(installed);
-    for outcome in f.sync(deployed) {
-        assert!(
-            matches!(outcome.status, BatchTargetStatus::Synced { .. }),
-            "{outcome:?}"
-        );
-    }
+    let f = deployed_by_1_3_6(installed, deployed);
     f.prefer_shared_folders();
     f
+}
+
+/// The same, with the preference still off. Codex's folder was `~/.codex/skills`.
+fn deployed_by_1_3_6(installed: &[&str], deployed: &[&str]) -> Fixture {
+    let f = fixture(installed);
+    for key in deployed {
+        if *key == "codex" {
+            deploy_at(&f, key, CODEX);
+            continue;
+        }
+        for outcome in f.sync(&[key]) {
+            assert!(
+                matches!(outcome.status, BatchTargetStatus::Synced { .. }),
+                "{outcome:?}"
+            );
+        }
+    }
+    f
+}
+
+/// A Deployment in a folder the registry has corrected since: what a deploy makes
+/// here, and the row that owns it.
+fn deploy_at(f: &Fixture, key: &str, rel: &str) {
+    let place = f.at(rel);
+    fs::create_dir_all(place.parent().unwrap()).unwrap();
+    let made =
+        sync_dir_hybrid(&f.central(), Source::Directory(&f.central()), &place).expect("deploy");
+    f.store
+        .upsert_skill_target(&SkillTargetRecord {
+            id: format!("row-{key}"),
+            skill_id: "alpha".into(),
+            tool: key.into(),
+            target_path: place.to_string_lossy().into_owned(),
+            mode: made.mode_used,
+            status: SyncStatus::Synced,
+            last_error: None,
+            synced_at: Some(1),
+            content_hash: made
+                .mode_used
+                .can_drift()
+                .then(|| content_identity::read(Source::Directory(&f.central())))
+                .flatten(),
+        })
+        .unwrap();
 }
 
 fn pair(tool: &str) -> DisableScope {
@@ -351,6 +395,178 @@ fn a_deploy_goes_ahead_while_a_move_waits_and_the_redeploy_cleans_up() {
         assert_eq!(f.preview(), RedeployPreview::default());
         assert_eq!(f.run().moves.len(), 0);
         assert_eq!(f.rows(), settled);
+    }
+}
+
+/// Codex's folder was corrected to `~/.agents/skills`, which others share: what 1.3.6
+/// deployed for it is still in `~/.codex/skills`, with the preference on or off. That
+/// row is no row of the shared folder: a deploy there adds the folder's own beside it,
+/// an Update keeps both in line, and Disable and Enable of one leave the other. Codex
+/// still reads the old folder, so its row works there until the redeploy moves it.
+#[test]
+fn a_row_left_by_a_correction_into_a_shared_folder_waits_beside_it() {
+    use SyncStatus::{Disabled, Synced};
+    for shared in [false, true] {
+        let f = deployed_by_1_3_6(&["codex"], &["codex"]);
+        if shared {
+            f.prefer_shared_folders();
+        }
+        let old = f.row("codex");
+        let rows = |agents, codex| {
+            f.at_rows(&[("agents_skills", AGENTS, agents), ("codex", CODEX, codex)])
+        };
+
+        assert_eq!(
+            told(&f.sync(&["codex"])),
+            [("agents_skills", "synced".to_string())],
+            "{shared}"
+        );
+        assert_eq!(f.rows(), rows(Synced, Synced), "{shared}");
+        assert_eq!(
+            (f.row("codex").id, f.row("codex").synced_at),
+            (old.id.clone(), old.synced_at)
+        );
+        for place in [AGENTS, CODEX] {
+            remove_entry(&f.at(place));
+        }
+        propagate_unlocked(&f.store, &f.paths, "alpha", NOW).unwrap();
+        assert!(f.present(AGENTS) && f.present(CODEX), "{shared}");
+
+        f.disable(pair("agents_skills"));
+        assert_eq!(f.rows(), rows(Disabled, Synced), "{shared}");
+        assert!(!f.present(AGENTS) && f.present(CODEX), "{shared}");
+        f.enable(pair("agents_skills"));
+        f.disable(pair("codex"));
+        assert_eq!(f.rows(), rows(Synced, Disabled), "{shared}");
+        assert!(f.present(AGENTS) && !f.present(CODEX), "{shared}");
+        let report = f.enable(pair("codex"));
+        assert_eq!(told(&report.global), [("codex", "synced".to_string())]);
+        assert_eq!(f.rows(), rows(Synced, Synced), "{shared}");
+        assert_eq!(f.row("codex").id, old.id);
+
+        let report = f.run();
+        assert!(
+            matches!(&report.moves[..], [only] if matches!(only.status, RedeployStatus::Adopted)),
+            "{report:#?}"
+        );
+        assert!(report.left_behind.is_empty(), "{report:#?}");
+        let settled = f.at_rows(&[("agents_skills", AGENTS, Synced)]);
+        assert_eq!(f.rows(), settled, "{shared}");
+        assert!(f.present(AGENTS) && !f.present(CODEX));
+        assert_eq!(f.preview(), RedeployPreview::default());
+    }
+}
+
+/// The place a corrected row waits for is held to the local-source rule like any: the
+/// folder the skill was added from is never taken by a deploy there, identical as it
+/// is, and the row that waits is left alone.
+#[test]
+fn a_deploy_where_a_corrected_row_belongs_never_takes_a_local_source() {
+    for shared in [false, true] {
+        let f = deployed_by_1_3_6(&["codex"], &["codex"]);
+        test_placement::prefer_shared_folders(&f.store, shared);
+        let source = local_source_at_agents(&f, false);
+        let before = f.rows();
+
+        let outcomes = f.sync(&["codex"]);
+
+        assert!(
+            matches!(
+                &outcomes[..],
+                [BatchTargetOutcome {
+                    status: BatchTargetStatus::Failed {
+                        error: CommandError::DestinationRefused {
+                            reason: DestinationRefusal::LocalSource,
+                            ..
+                        },
+                    },
+                    ..
+                }]
+            ),
+            "{shared}: {outcomes:?}"
+        );
+        assert!(source.join(".git").join("HEAD").is_file(), "{shared}");
+        assert_eq!(f.rows(), before, "{shared}");
+        assert!(f.present(CODEX), "{shared}");
+    }
+}
+
+/// The first launch of 1.4.0 over what 1.3.6 left: three Deployments in the folders
+/// their harnesses had, and a selection naming those. The upgrade translates the
+/// selection and moves nothing. The offer is the same work every time it is read, so a
+/// decline can be remembered; and declined, a deploy to the selection goes to the
+/// folders serving it now with the old ones still working. Only the run moves them.
+/// With the preference stored off, Codex's correction alone is offered.
+#[test]
+fn an_install_of_1_3_6_upgrades_and_moves_nothing_until_asked() {
+    use SyncStatus::Synced;
+    for off in [false, true] {
+        let f = deployed_by_1_3_6(
+            &["claude_code", "codex", "pi"],
+            &["claude_code", "codex", "pi"],
+        );
+        if !off {
+            // 1.3.6 stored no preference.
+            let forgotten = ["prefer_shared_folders"];
+            f.store.write_settings(&forgotten, &[]).unwrap();
+        }
+        let stored = (
+            "global_selected_folders_v2",
+            r#"["claude_code","codex","pi"]"#,
+        );
+        f.store.write_settings(&[], &[stored]).unwrap();
+        let rows = f.rows();
+
+        assert!(migrate_selection_to_serving_folders(&f.store).unwrap());
+
+        let selected = effective_global_tool_targets(&f.store, &f.paths.roots).unwrap();
+        let (serving, moving): (&[&str], &[&str]) = if off {
+            (&["claude_code", "agents_skills", "pi"], &["codex"])
+        } else {
+            (&["claude_code", "agents_skills"], &["codex", "pi"])
+        };
+        assert_eq!(selected, serving);
+        let offer = f.preview();
+        assert_eq!(
+            (offer.global.moves, offer.harnesses.clone()),
+            (1, moving.iter().map(|k| k.to_string()).collect())
+        );
+        assert_eq!(f.preview().fingerprint, offer.fingerprint);
+        assert_eq!(f.rows(), rows, "nothing moved");
+        assert!(!f.present(AGENTS));
+
+        // Declined.
+        for outcome in f.sync(serving) {
+            assert!(
+                matches!(outcome.status, BatchTargetStatus::Synced { .. }),
+                "{outcome:?}"
+            );
+        }
+        for place in [CLAUDE, AGENTS, CODEX, PI] {
+            assert!(f.at(place).join("SKILL.md").is_file(), "{off}: {place}");
+        }
+        for (key, ..) in &rows {
+            assert_eq!(f.row(key).status, Synced);
+        }
+
+        let report = f.run();
+
+        assert!(report.left_behind.is_empty(), "{report:#?}");
+        let mut settled = vec![
+            ("agents_skills", AGENTS, Synced),
+            ("claude_code", CLAUDE, Synced),
+        ];
+        if off {
+            settled.push(("pi", PI, Synced));
+        }
+        assert_eq!(f.rows(), f.at_rows(&settled));
+        assert!(!f.present(CODEX));
+        assert_eq!(f.present(PI), off);
+        assert_eq!(f.preview(), RedeployPreview::default());
+        assert_eq!(
+            effective_global_tool_targets(&f.store, &f.paths.roots).unwrap(),
+            serving
+        );
     }
 }
 

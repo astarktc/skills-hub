@@ -36,6 +36,8 @@ fn fixture() -> Fixture {
     fs::create_dir_all(&paths.roots.home).expect("create home");
     let store = SkillStore::new(dir.path().join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     Fixture {
         _dir: dir,
         paths,
@@ -466,7 +468,7 @@ fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() 
         ("claude_code", vec!["pi".to_string()]),
     ] {
         let f = fixture();
-        crate::core::settings::test_placement::prefer_shared_folders(&f.store);
+        crate::core::settings::test_placement::prefer_shared_folders(&f.store, true);
         install_tool(&f, "pi");
         install_tool(&f, "claude_code");
         let original = seed_skill_dir(&f, "pi", "alpha", "v1");
@@ -511,6 +513,42 @@ fn an_identical_original_outside_the_folder_serving_its_tool_is_reported_left() 
         );
         assert!(original.join("SKILL.md").is_file());
     }
+}
+
+/// Codex deploys to `~/.agents/skills`: an identical original there is where the import
+/// lands, so it is taken over, never reported as left.
+#[test]
+fn an_identical_original_in_a_folder_its_harness_shares_is_taken_over() {
+    let f = fixture();
+    install_tool(&f, "codex");
+    let original = seed_skill_dir(&f, "codex", "alpha", "v1");
+
+    let report = run(
+        &f,
+        &[selection("alpha", &original)],
+        ImportPolicy {
+            auto_sync: true,
+            remove_originals: true,
+            tools: Some(vec!["codex".to_string()]),
+            scan_scope: OnboardingScanScope::Selected(vec!["codex".to_string()]),
+        },
+    );
+
+    let ImportGroupStatus::Imported {
+        targets, originals, ..
+    } = imported(&report, "alpha")
+    else {
+        panic!("alpha should import: {report:?}");
+    };
+    assert!(
+        matches!(
+            &targets[..],
+            [only] if only.tool_key == "agents_skills"
+                && matches!(only.status, crate::core::global_sync::BatchTargetStatus::Synced { .. })
+        ),
+        "{targets:?}"
+    );
+    assert!(originals.is_empty(), "{originals:?}");
 }
 
 #[test]
@@ -942,7 +980,7 @@ fn import_without_a_policy_selection_follows_the_recorded_global_selection() {
     // not to every detected Tool.
     let f = fixture();
     install_tool(&f, "claude_code");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     crate::core::settings::apply_setting(
         &f.store,
         &crate::core::credentials::MemoryStore::new(),
@@ -977,8 +1015,12 @@ fn import_without_a_policy_selection_follows_the_recorded_global_selection() {
         targets
     );
     assert!(
-        !f.paths.roots.home.join(".codex/skills/alpha").exists(),
-        "codex is detected but not selected, so it gets no artifact"
+        !f.paths
+            .roots
+            .home
+            .join(".config/opencode/skills/alpha")
+            .exists(),
+        "OpenCode is detected but not selected, so it gets no artifact"
     );
 }
 
@@ -992,10 +1034,10 @@ fn auto_sync_off_without_remove_originals_leaves_and_reports_every_original() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "same");
     let sibling = seed_skill_dir(&f, "cursor", "alpha", "same");
-    let divergent = seed_skill_dir(&f, "codex", "alpha", "different");
+    let divergent = seed_skill_dir(&f, "opencode", "alpha", "different");
 
     let report = run(&f, &[selection("alpha", &chosen)], policy_off(false));
 
@@ -1017,7 +1059,7 @@ fn auto_sync_off_without_remove_originals_leaves_and_reports_every_original() {
                 matches!(status, OriginalStatus::LeftInPlace),
                 "{tool}: {status:?}"
             ),
-            "codex" => assert!(
+            "opencode" => assert!(
                 matches!(status, OriginalStatus::KeptDivergent),
                 "{tool}: {status:?}"
             ),
@@ -1476,11 +1518,11 @@ fn remove_divergent_retains_a_copy_whose_identity_is_unknown() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "same-body");
     fs::write(chosen.join("notes.txt"), "notes").unwrap();
     let divergent = seed_skill_dir(&f, "cursor", "alpha", "different-body");
-    let unknown = seed_skill_dir(&f, "codex", "alpha", "same-body");
+    let unknown = seed_skill_dir(&f, "opencode", "alpha", "same-body");
     fs::write(unknown.join("notes.txt"), "notes").unwrap();
     if !make_unreadable(&unknown.join("notes.txt")) {
         eprintln!("skipped: this user can read a 000 file");
@@ -1502,7 +1544,7 @@ fn remove_divergent_retains_a_copy_whose_identity_is_unknown() {
     );
     assert!(divergent.symlink_metadata().is_err(), "B is gone");
     assert!(
-        is_identity_unknown(original_at(originals, &unknown, "codex"), &unknown),
+        is_identity_unknown(original_at(originals, &unknown, "opencode"), &unknown),
         "C is retained and reported as an unknown comparison: {originals:?}"
     );
     assert_eq!(
@@ -1622,9 +1664,9 @@ fn remove_divergent_removes_a_link_not_the_other_tools_dir_it_points_at() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "cursor");
-    install_tool(&f, "codex");
+    install_tool(&f, "opencode");
     let chosen = seed_skill_dir(&f, "claude_code", "alpha", "chosen-body");
-    let beta = seed_skill_dir(&f, "codex", "beta", "beta-body");
+    let beta = seed_skill_dir(&f, "opencode", "beta", "beta-body");
     let link = seed_skill_link(&f, "cursor", "alpha", &beta);
 
     let report = run(&f, &[remove_others("alpha", &chosen)], policy_off(false));

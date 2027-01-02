@@ -24,6 +24,8 @@ use crate::core::tool_adapters::{adapter_by_key, mark_installed_in, ToolAdapter}
 fn make_store(base: &Path) -> SkillStore {
     let store = SkillStore::new(base.join("test.db"));
     store.ensure_schema().expect("ensure_schema");
+    // Each harness's own folder, unless a case says otherwise.
+    crate::core::settings::test_placement::prefer_shared_folders(&store, false);
     store
 }
 

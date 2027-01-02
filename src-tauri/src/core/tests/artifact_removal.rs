@@ -452,7 +452,7 @@ fn skill_tool_scope_expands_the_shared_dir_group_and_leaves_other_tools_alone() 
 /// registry for a Tool that is not there.
 ///
 /// The rows here sit under `~/.agents/skills` (a Tool skills dir of its own),
-/// so seeding them does not create `~/.cursor` / `~/.codex` and leave those
+/// so seeding them does not create `~/.cursor` / `~/.config/opencode` and leave those
 /// Tools "detected" — every adapter's detect dir is an ancestor of its own
 /// skills dir.
 #[test]
@@ -465,7 +465,12 @@ fn skill_tool_scope_plans_the_row_by_its_stored_path_when_no_group_tool_is_insta
     let orphan = home.join(".agents/skills/nope");
     seed_global_target_at(&store, &skill, "cursor", &orphan);
     // A row for a different (also undetected) tool stays out of the plan.
-    seed_global_target_at(&store, &skill, "codex", &home.join(".agents/skills/other"));
+    seed_global_target_at(
+        &store,
+        &skill,
+        "opencode",
+        &home.join(".agents/skills/other"),
+    );
 
     let planned = plan(
         &store,
@@ -986,7 +991,7 @@ fn a_partial_failure_isolates_the_healthy_target() {
     let central = make_skill_dir(&tmp.path().join("central"), "eta");
     let skill = seed_skill(&store, "eta", &central);
     let good = seed_global_target(&store, &skill, "claude_code");
-    let bad = seed_global_target(&store, &skill, "codex");
+    let bad = seed_global_target(&store, &skill, "opencode");
     if !make_unremovable(&bad) {
         return;
     }
@@ -1002,7 +1007,7 @@ fn a_partial_failure_isolates_the_healthy_target() {
         .unwrap()
         .is_none());
     let kept = store
-        .get_skill_target(&skill.id, "codex")
+        .get_skill_target(&skill.id, "opencode")
         .unwrap()
         .expect("failed row kept");
     assert_eq!(kept.status, SyncStatus::Error);
@@ -1191,7 +1196,7 @@ fn unsync_all_skill_targets_sweeps_every_skill() {
     let a = seed_skill(&store, "a", &make_skill_dir(&central, "a"));
     let b = seed_skill(&store, "b", &make_skill_dir(&central, "b"));
     let a_target = seed_global_target(&store, &a, "claude_code");
-    let b_target = seed_global_target(&store, &b, "codex");
+    let b_target = seed_global_target(&store, &b, "opencode");
 
     let report = unsync_all_skill_targets(&store).expect("unsync all");
 

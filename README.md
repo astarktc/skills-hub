@@ -37,7 +37,7 @@ A cross-platform desktop app (Tauri + React) to manage Agent Skills in one place
 | `agents_skills` | .agents/skills | `.agents/skills` | `.agents/skills` | `.agents` |
 | `cursor` | Cursor | `.cursor/skills` | `.agents/skills` | `.cursor` |
 | `claude_code` | Claude Code | `.claude/skills` | `.claude/skills` | `.claude` |
-| `codex` | Codex | `.codex/skills` | `.agents/skills` | `.codex` |
+| `codex` | Codex | `.agents/skills` | `.agents/skills` | `.codex` |
 | `opencode` | OpenCode | `.config/opencode/skills` | `.agents/skills` | `.config/opencode` |
 | `antigravity` | Antigravity | `.gemini/config/skills` | `.agents/skills` | `.gemini/antigravity` or `.gemini/antigravity-cli` |
 | `amp` | Amp | `.config/agents/skills` | `.agents/skills` | `.config/amp` |
@@ -58,20 +58,20 @@ A cross-platform desktop app (Tauri + React) to manage Agent Skills in one place
 | `mistral_vibe` | Mistral Vibe | `.vibe/skills` | `.vibe/skills` | `.vibe` |
 | `mux` | Xum | `.xum/skills` | `.xum/skills` | `.mux` or `.xum` |
 | `openclaude` | OpenClaude IDE | `.openclaude/skills` | `.openclaude/skills` | `.openclaude` |
-| `openhands` | OpenHands | `.openhands/skills` | `.agents/skills` | `.openhands` |
+| `openhands` | OpenHands | `.agents/skills` | `.agents/skills` | `.openhands` |
 | `pi` | Pi | `.pi/agent/skills` | `.pi/skills` | `.pi` |
 | `qoder` | Qoder | `.qoder/skills` | `.qoder/skills` | `.qoder` |
 | `qoderwork` | QoderWork | `.qoderwork/skills` | `.qoderwork/skills` | `.qoderwork` |
 | `qwen_code` | Qwen Code | `.qwen/skills` | `.qwen/skills` | `.qwen` |
 | `trae` | Trae | `.trae/skills` | `.trae/skills` | `.trae` |
 | `trae_cn` | Trae CN | `.trae-cn/skills` | `.trae/skills` | `.trae-cn` |
-| `zencoder` | Zencoder / Zenflow | `.zencoder/skills` | `.agents/skills` | `.zencoder` |
+| `zencoder` | Zencoder / Zenflow | `.agents/skills` | `.agents/skills` | `.zencoder` |
 | `neovate` | Neovate | `.neovate/skills` | `.neovate/skills` | `.neovate` |
 | `pochi` | Pochi | `.pochi/skills` | `.pochi/skills` | `.pochi` |
 | `adal` | AdaL | `.adal/skills` | `.adal/skills` | `.adal` |
 | `kilo_code` | Kilo Code | `.kilo/skills` | `.kilo/skills` | `.kilocode` or `.kilo` |
 | `roo_code` | Roo Code | `.roo/skills` | `.roo/skills` | `.roo` |
-| `goose` | Goose | `.config/goose/skills` | `.agents/skills` | `.config/goose` |
+| `goose` | Goose | `.agents/skills` | `.agents/skills` | `.config/goose` |
 | `gemini_cli` | Gemini CLI | `.gemini/skills` | `.agents/skills` | `.gemini` |
 | `github_copilot` | GitHub Copilot | `.copilot/skills` | `.agents/skills` | `.copilot` |
 | `droid` | Droid | `.factory/skills` | `.factory/skills` | `.factory` |
@@ -115,9 +115,10 @@ A cross-platform desktop app (Tauri + React) to manage Agent Skills in one place
 | `crow_cli` | crow-cli | — | — | `.agents/crow` |
 | `corust_agent` | Corust Agent | — | — | `.corust-agent` |
 
-`agents_skills` is scope-dependent. **Globally** it is a plain, independently selectable target: it
-manages `~/.agents/skills` and nothing else — Cursor still reads `~/.cursor/skills`, Codex still reads
-`~/.codex/skills`, so those harnesses keep their own rows in the global list. **In a project** it is an
+`agents_skills` is scope-dependent. **Globally** it is `~/.agents/skills`, a folder many harnesses read. The
+shared-folder preference is on by default: a harness that reads `~/.agents/skills` by default gets its skills there,
+one that reads only `~/.claude/skills` gets them there, and any other keeps the skills dir in the table. Skills
+deployed to a harness's earlier folder stay there and keep working until you accept the move. **In a project** it is an
 aggregate shown as `.agents/skills (N harnesses)`: one folder, `<project>/.agents/skills`, that every harness
 in the group reads (today Cursor, Codex, OpenCode, Antigravity, Amp, Kimi Code CLI, Cline, OpenHands,
 Zencoder / Zenflow, Goose, Gemini CLI, GitHub Copilot, Letta Code, Muse Code, Poolside and Dirac, plus the
@@ -152,6 +153,12 @@ Kilo to `~/.kilo/skills`, Xum to `~/.xum/skills` and Devin to `~/.config/devin/s
 `%APPDATA%\devin\skills`). At the first launch Skills Hub offers to move the skills you deployed to the old folders;
 Settings → Harnesses keeps a "Move N Deployments" line until they move. An old folder is removed only when it is
 provably Skills Hub's own copy or link; anything else is left and reported.
+
+<!-- round 20 ticket 12 notes -->
+Codex, Goose, OpenHands and Zencoder now use `~/.agents/skills` (after 1.3.6), and with the shared-folder preference on
+so do the other harnesses that read it by default. The same offer covers both. "Not now" is remembered for that offer:
+nothing moves, and a skill you deploy meanwhile goes to the shared folder, so a harness that reads both folders can show
+it twice until you move it.
 
 Project folders moved too (after 1.3.6): Kilo to `.kilo/skills`, Xum to `.xum/skills`, Devin to `.devin/skills`, and
 Goose, OpenHands and Zencoder to the shared `.agents/skills`. Clawdbot and MoltBot are now OpenClaw, their former name's
