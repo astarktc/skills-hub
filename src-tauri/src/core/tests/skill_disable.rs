@@ -2037,6 +2037,97 @@ fn an_enable_collision_kept_stays_disabled_and_reads_declined() {
     assert!(!row.owns_artifact());
 }
 
+/// A question is not an answer: Enable over a row it did not turn off, one whose
+/// removal failed (ADR-0002), leaves that row and its claim as they were when another
+/// folder is in its place. The answer, given at the place asked about, is what settles
+/// it. So with the shared-folder preference off and on.
+#[test]
+fn an_unanswered_enable_collision_leaves_a_failed_removals_row_as_it_was() {
+    use crate::core::global_sync::OverrideDecision;
+    use crate::core::settings::test_placement;
+    use crate::core::skill_disable::enable_targets_with;
+    for prefer_shared in [false, true] {
+        for decision in [OverrideDecision::Overwrite, OverrideDecision::Keep] {
+            let case = format!("preference {prefer_shared}, {decision:?}");
+            let f = fixture(&["claude_code"]);
+            if prefer_shared {
+                test_placement::prefer_shared_folders(&f.store);
+            }
+            f.sync(&["claude_code"]);
+            let path = f.global_path(".claude/skills");
+            let row = || {
+                let row = f.store.get_skill_target(&f.skill_id, "claude_code");
+                row.unwrap().expect("the row")
+            };
+            let mut failed = row();
+            failed.status = SyncStatus::Error;
+            failed.last_error = Some("could not be removed".into());
+            failed.content_hash = Some("as deployed".into());
+            f.store.upsert_skill_target(&failed).unwrap();
+            fs::remove_file(&path)
+                .or_else(|_| fs::remove_dir(&path))
+                .or_else(|_| fs::remove_dir_all(&path))
+                .unwrap();
+            foreign_folder(&path);
+            let enable = |overrides: &[_]| {
+                let (central, roots) = (central_repo_of(&f.store), &f.paths.roots);
+                let scope = f.pair("claude_code");
+                enable_targets_with(&f.store, &central, roots, &scope, overrides, NOW)
+                    .unwrap()
+                    .global
+            };
+
+            let asked = enable(&[]);
+
+            let [BatchTargetOutcome {
+                status: BatchTargetStatus::Failed { error },
+                ..
+            }] = asked.as_slice()
+            else {
+                panic!("{case}: {asked:?}")
+            };
+            ask_facts(error, &path);
+            assert_eq!(format!("{:?}", row()), format!("{failed:?}"), "{case}");
+
+            let mut answer = overwrite_or_keep(&f, "claude_code", decision);
+            answer[0].path = Some(path.clone());
+            let settled = enable(&answer);
+
+            let overwrites = decision == OverrideDecision::Overwrite;
+            assert!(
+                matches!(
+                    (settled.as_slice(), overwrites),
+                    (
+                        [BatchTargetOutcome {
+                            status: BatchTargetStatus::Overwritten { .. },
+                            ..
+                        }],
+                        true
+                    ) | (
+                        [BatchTargetOutcome {
+                            status: BatchTargetStatus::Declined,
+                            ..
+                        }],
+                        false
+                    )
+                ),
+                "{case}: {settled:?}"
+            );
+            assert_eq!(foreign_bytes_survive(&path), !overwrites, "{case}");
+            let status = if overwrites {
+                SyncStatus::Synced
+            } else {
+                SyncStatus::Disabled
+            };
+            assert_eq!(
+                (row().status, row().owns_artifact()),
+                (status, overwrites),
+                "{case}"
+            );
+        }
+    }
+}
+
 /// Review F1 arrangement: an assignment synced (so it owned its artifact),
 /// then the skill disabled successfully (artifact removed, row `disabled`
 /// with its historical `synced_at`), then a foreign folder at the path and a

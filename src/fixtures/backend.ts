@@ -1251,8 +1251,9 @@ export function createFixtureBackend(
    * Enable's first sync (Rust `skill_disable::first_sync_global`): the taken
    * rows (`plan`), each under its own key — or, a pair with no disabled row,
    * the folder as an ordinary first sync. A folder in the way is the one
-   * ask's (D12) — until answered the row stays `disabled`, re-recorded as a
-   * marker owning nothing there — and the ask's retry is the same scope with
+   * ask's (D12) — until answered a taken row stays `disabled`, re-recorded as a
+   * marker owning nothing there, and one that was not taken (a failed removal's)
+   * stays as it was — and the ask's retry is the same scope with
    * the per-row decisions; any other failure is the batch's own `error` row.
    */
   const firstSync = async (
@@ -1273,8 +1274,11 @@ export function createFixtureBackend(
       null,
       plan,
     );
+    // With no row taken nothing was off, and a question does not turn it off.
+    if (taken.length === 0) return outcomes;
     for (const o of outcomes) {
       if (o.status.status !== "failed") continue;
+      if (skill.dto.targets.some((t) => t.tool === o.tool_key)) continue;
       if (o.status.error.code === "TARGET_EXISTS") {
         recordKept(skill, { key: o.tool_key, path: o.status.error.path });
         continue;
@@ -1282,7 +1286,7 @@ export function createFixtureBackend(
       // A taken row the batch recorded nothing for (a stale answer) is
       // restored exactly as it was taken: still `disabled`.
       const row = taken.find((t) => t.tool === o.tool_key);
-      if (row && !skill.dto.targets.some((t) => t.tool === row.tool)) skill.dto.targets.push(row);
+      if (row) skill.dto.targets.push(row);
     }
     return outcomes;
   };

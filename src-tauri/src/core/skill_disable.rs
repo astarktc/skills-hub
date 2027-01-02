@@ -46,7 +46,8 @@
 //!    their folders) and
 //!    `project_sync::first_sync_assignments_unlocked` for assignments — with
 //!    overwrite off, so `TARGET_EXISTS` can occur and is report data. A
-//!    global pair whose folder is in the way stays `disabled` until the
+//!    global pair with a folder in its way stays as it was — `disabled`, or
+//!    `error` with its claim after a failed removal — until the
 //!    operator answers the one overwrite ask (D12) — the retry is the same
 //!    scope with per-pair decisions ([`enable_targets_with`]); any other
 //!    failed pair is the batch's `error` row; an assignment keeps its row
@@ -610,59 +611,59 @@ fn first_sync_global(
             now,
         ),
     };
-    // A folder in the way is asked about, never recorded as a failure (D9);
-    // until the operator answers, the row keeps the state it was enabled from:
-    // `disabled`, re-recorded as a marker owning nothing at that path (the
-    // taken row was deleted so the batch could record afresh), under the id
-    // it had. Any other failed row the batch recorded nothing for — a stale
-    // answer (its asked path is no longer the row's destination) or a name
-    // that is not one folder name, both refused before anything was touched —
-    // is restored exactly as it was taken: still `disabled`, same id, same
-    // path. So is one that waits: a Deployment the redeploy moves into the
-    // folder would have been its second copy. Any other failure is the batch's
-    // own `error` row.
+    // A folder in the way is asked about, never recorded as a failure (D9), and
+    // a question settles nothing. A taken row keeps the state it was enabled
+    // from until the operator answers: `disabled`, re-recorded as a marker
+    // owning nothing at the asked path (it was deleted so the batch could
+    // record afresh), under the id it had; the folder's one new row, standing in
+    // for taken rows nothing installed reaches, gets that marker. Any other
+    // failed row the batch recorded nothing for — a stale answer (its asked path
+    // is no longer the row's destination) or a name that is not one folder name,
+    // both refused before anything was touched — is restored exactly as it was
+    // taken: still `disabled`, same id, same path. Any other failure is the
+    // batch's own `error` row.
+    //
+    // A row the store still holds is none of these: the batch settled it, or
+    // this Enable never took it (one whose removal failed, still `error`) and
+    // the question leaves it its state and its claim (ADR-0002). And with no row
+    // taken nothing was off: a question does not turn the folder off.
+    if taken.is_empty() {
+        return outcomes;
+    }
     for outcome in &outcomes {
-        let error = match &outcome.status {
-            BatchTargetStatus::Failed { error }
-            | BatchTargetStatus::Skipped {
-                error: error @ CommandError::RedeployPending { .. },
-            } => error,
-            _ => continue,
+        let BatchTargetStatus::Failed { error } = &outcome.status else {
+            continue;
         };
         let taken_row = taken
             .iter()
             .find(|row| row.skill_id == skill.id && row.tool == outcome.tool_key);
-        let restored = match error {
-            CommandError::TargetExists { path, .. } => store.transition_skill_target(
-                &taken_row
-                    .map(|row| row.id.clone())
-                    .unwrap_or_else(|| Uuid::new_v4().to_string()),
+        let restore = || -> Result<()> {
+            if store
+                .get_skill_target(&skill.id, &outcome.tool_key)?
+                .is_some()
+            {
+                return Ok(());
+            }
+            let (id, mode, target_path) = match (error, taken_row) {
+                (CommandError::TargetExists { path, .. }, _) => (
+                    taken_row.map_or_else(|| Uuid::new_v4().to_string(), |row| row.id.clone()),
+                    placement::folder_mode(ScopeKind::Global, &outcome.folder_key).first_attempt(),
+                    path,
+                ),
+                (_, Some(row)) => (row.id.clone(), row.mode, &row.target_path),
+                (_, None) => return Ok(()),
+            };
+            store.transition_skill_target(
+                &id,
                 TargetTransition::DisabledRecorded {
                     skill_id: &skill.id,
                     tool: &outcome.tool_key,
-                    mode: placement::folder_mode(ScopeKind::Global, &outcome.folder_key)
-                        .first_attempt(),
-                    target_path: path,
+                    mode,
+                    target_path,
                 },
-            ),
-            _ => match taken_row {
-                Some(row) => match store.get_skill_target(&skill.id, &row.tool) {
-                    Ok(None) => store.transition_skill_target(
-                        &row.id,
-                        TargetTransition::DisabledRecorded {
-                            skill_id: &row.skill_id,
-                            tool: &row.tool,
-                            mode: row.mode,
-                            target_path: &row.target_path,
-                        },
-                    ),
-                    Ok(Some(_)) => Ok(()),
-                    Err(err) => Err(err),
-                },
-                None => Ok(()),
-            },
+            )
         };
-        if let Err(err) = restored {
+        if let Err(err) = restore() {
             log::warn!(
                 "keeping {} disabled on {} after its first sync failed: {err:#}",
                 skill.id,

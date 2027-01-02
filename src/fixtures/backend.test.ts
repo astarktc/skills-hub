@@ -1777,6 +1777,21 @@ describe("ticket 04: one install batch, one overwrite ask (D12, D20)", () => {
     expect(state.foreign.some((f) => f.tool === "cursor" && f.name === "zod-schema-first")).toBe(false);
   });
 
+  it("an unanswered Enable collision leaves a failed removal's row and its claim as they were", async () => {
+    const { handlers, state } = backendFor("rich");
+    const zod = state.skills.find((s) => s.dto.name === "zod-schema-first")!;
+    const scope = { kind: "skill_tool" as const, skill_id: zod.dto.id, tool: "cursor" };
+    await handlers.disableSkillTargets(scope);
+    const row = zod.dto.targets.find((t) => t.tool === "cursor")!;
+    Object.assign(row, { status: "error", synced_at: 1 });
+    const before = { ...row };
+
+    const first = await handlers.enableSkillTargets(scope, []);
+
+    expect(first.global[0].status).toMatchObject({ status: "failed", error: { code: "TARGET_EXISTS" } });
+    expect(zod.dto.targets.find((t) => t.tool === "cursor")).toEqual(before);
+  });
+
   it("an Enable answer applies only at the path its ask showed: the skill renamed since, it touches nothing", async () => {
     for (const decision of ["overwrite", "keep"] as const) {
       const { handlers, state } = backendFor("rich");
