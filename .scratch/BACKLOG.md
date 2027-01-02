@@ -19,8 +19,9 @@ the code that day (`archive/round19/closure/extract-{A..G}.md`).
    `round20/issues/01`–`08`). **Wave B = 1.4.0** (`round20/spec.md` § Wave B, grilled and specced 2026-11-06) absorbed
    #108 → tickets 10 + 11, #87 → 11, #109 → 12 + 15, #116 → 12, #84 → 14 + 15, #70 → 16 (`round20/issues/09`–`17`).
    **Release split (operator 2026-11-06): 1.3.5** = tickets 09, 18, 19 and 10 (minus the `.agents` moves) → ticket 20;
-   **released 2026-11-07** (`28252e75`, tag `v1.3.5`). **1.4.0** = 11–16 and 21 → ticket 17; next. 16 and 21 are
-   merged; 11–15 are open, in the order and with the file ownership in
+   **released 2026-11-07** (`28252e75`, tag `v1.3.5`). **1.4.0** = 11–16, 21 and 22 → ticket 17; next. 11, 16 and 21
+   are merged; 12 is in progress (pending moves: `round20/spec.md` § While a move is pending). Then 13–15 and 22.
+   For file ownership see
    `reviews/round20-pre-11-15-read-only-studies.md` § File ownership.
 3. **After 1.4.0:** #85/#86, #93.
 

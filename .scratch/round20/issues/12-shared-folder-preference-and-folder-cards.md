@@ -8,13 +8,23 @@ Status: claimed
 grill Q14–Q17, Q20, Q24, Q26, Q30, Q31; user stories 20–32, 38–41. Absorbs BACKLOG **#109** (global scope) and
 **#116**.
 
-**What to build:** with the preference on (the default), each harness gets each skill from exactly one folder. The
+**What to build:** with the preference on (the default), choose one intended folder per harness. One Deployment
+per intended folder is the end state, not a restriction during migration (spec § While a move is pending). The
 Harnesses pane shows one **folder card** per folder written: one switch per card, harness names first, and every
 installed harness that sees the folder listed. Changing the preference, the both-folders choice or a card switch
 previews "would move N" and runs as one redeploy action with a report.
 
 ## Acceptance criteria
 
+- [ ] **Pending moves (replacement for PR #36; production preference still off).**
+  - Allow ordinary deploys while an old Deployment waits. Prove both places stay accounted for until the explicit
+    Redeploy adopts the new place and safely removes the old one. Do not predict duplicates, reserve future paths or
+    make Propagation wait for migration. A write that would orphan a recorded artifact still waits, even when the
+    old path is unreadable. Never turn an explicit Disable into a deploy.
+  - Enable the requested folder even if only its incoming rows exist; a harness key must not enable an unrelated
+    row. An unanswered overwrite preserves the previous claim, including after a failed removal, preference on or
+    off. Preserve path-bound answers and report what the retry actually settled. Test these through the existing
+    core operations with temporary roots and frontend report folds/hooks, not a model of potential duplicates.
 - [ ] **The serving rule in placement (Q15/Q16).**
   - Reads `.agents` by default and not `.claude` → `.agents`.
   - Reads `.claude` and not `.agents` → `.claude`.
@@ -71,9 +81,8 @@ previews "would move N" and runs as one redeploy action with a report.
 - 2026-11-06 (orchestrator): **release split.** This ticket now also carries the moves of Codex (`.codex/skills`),
   Goose (`.config/goose/skills`), OpenHands (`.openhands/skills`) and Zencoder (`.zencoder/skills`) into
   `~/.agents/skills`, taken from ticket 10's Q12 table. Each old dir goes into `former_skills_dirs`, and the redeploy
-  (ticket 10) moves their Deployments. They land together with the serving rule, so no harness reading both folders
-  (Pi) ever lists them twice. This ticket's tests cover the operator's machine: Codex and Pi are both served from
-  `.agents` with no duplicate.
+  (ticket 10) moves their Deployments. They land together with the serving rule. This ticket's tests cover the
+  operator's machine: Codex and Pi are both served from `.agents` with no duplicate **after completed cleanup**.
 - 2026-11-07 (orchestrator): carried over from the ticket 10 review, round 1
   (`reviews/round20-t10-redeploy-review.md`).
   - **Sol 101:** surface a `REDEPLOY_PENDING` skip in a normal sync with an actionable line that points to Settings →
@@ -218,4 +227,13 @@ previews "would move N" and runs as one redeploy action with a report.
   blockers remain in its implementation (M1 case-insensitive names in a dangling alias, M2 presence cached by
   predicted slot, M3 an unanswered Enable collision at a corrected place), all reachable only with the preference on.
   Production is unchanged apart from the approved item E. Not merged.
+- 2027-01-02 (operator): **replace, do not merge or re-review #36** (`21a775ba`). The pending-move criteria above
+  supersede earlier duplicate holds, including those in #35. M1/M2 concern predicting aliases and presence only;
+  M3 needs no reservation, but the actual answer must still work. No relaxation of physical checks when acting on
+  files. Keep #34 and #35's separation of recorded place from intended folder.
+  - **Then switch-on:** typed settings, preview-bound changes, four registry moves (including preference off),
+    selection translation, Q30 and launch offer. Check retired keys, row identity and folder-vs-harness actions;
+    no cross-folder duplicate gate. The cards and fixture still need truthful pending/repair actions and Q31's
+    reader-specific consequences. Ticket 13 remains required alongside 12; Import's review and results stay in 22.
+    Before 14: BACKLOG #50 and the Windows link → copy decision. Ticket 17 retains the whole-release review.
 
