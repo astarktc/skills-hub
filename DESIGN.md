@@ -1224,8 +1224,9 @@ dialog, so it never reaches the hash (D5).
 
 ## Settings (ticket 20)
 
-Files: `components/settings/{PaneDialog,SettingsDialog,GeneralPane,HarnessesPane,AppearancePane,UpdatesPane,DiagnosticsPane,ShortcutsDialog,DeployHarnessAsk}.tsx`,
-the vocabulary in `lib/settingsPanes.ts`, D48's flow in `hooks/useHarnessSelection.ts`. Composed from primitives and
+Files: `components/settings/{PaneDialog,SettingsDialog,GeneralPane,HarnessesPane,AppearancePane,UpdatesPane,DiagnosticsPane,ShortcutsDialog,OwnFoldersAsk}.tsx`,
+the vocabulary in `lib/settingsPanes.ts`, the folder settings in `hooks/useFolderSettings.ts` and their words in
+`lib/folderPresentation.ts`. Composed from primitives and
 tokens; two variants were added (Dialog `size="settings"`, Tabs `variant="pane"`) and one primitive (RadioGroup).
 
 - **A dialog, not an area (D37).** Settings is the surface module's `settings` dialog `{ pane, field? }` on the layer
@@ -1240,7 +1241,7 @@ tokens; two variants were added (Dialog `size="settings"`, Tabs `variant="pane"`
 - **The frame** (`PaneDialog`, D50): `Dialog size="settings"` (880 × 640, ≤ 90 vw / 85 vh, fixed), the title in the
   header (`h2`, 48 px + hairline), the pane list on the left (`Tabs variant="pane"`: General · Harnesses ·
   Appearance · Updates · Diagnostics, each with its Lucide icon), the shown pane on the right. The header and the
-  list never scroll; the pane does. While an action this dialog started runs (D48's deploy, its scan), the header
+  list never scroll; the pane does. While an action this dialog started runs (a save, a move), the header
   progress sits at the frame's foot (App's `progressInDialog`; the page copy yields).
 - **Pane anatomy.** `px-6 py-5`, 20 px between blocks. Heading `h3` (`base` semibold `foreground`, 17.71 / 17.76 on
   `popover`) · what the pane holds (`sm muted`, 7.65 / 8.36) · how it saves (`xs faint`, 5.52 / 6.24). Settings sit
@@ -1249,62 +1250,49 @@ tokens; two variants were added (Dialog `size="settings"`, Tabs `variant="pane"`
   goes under its label (`stacked`). Every control is labelled: Field wiring (`FieldLabel` ↔ control,
   `FieldDescription` → `aria-describedby`), or `aria-labelledby` / `aria-describedby` for a Switch / RadioGroup.
 - **Saving, disclosed once per pane** ("Changes save as you make them."): Auto-deploy, zoom, the Library folder (on
-  a pick), both Git cache numbers (each change, clamped by the backend's bounds), every harness switch and the scan
-  scope **auto-save**; the GitHub token is the one **explicit Save** (Save token / Remove token; Diagnostics says so).
-  A harness switch or the scan scope saves as a **lifecycle action** ("Harness settings change", D19): admitted
-  before anything moves, it holds the slot, so while it runs every other harness switch, Remove from selection, the
-  scan checkbox and General's Auto-deploy / Browse… / Clean Now are held with the reason (`focusableWhenDisabled`);
-  settled, the pane shows what the backend echoed it saved, or — on failure — rolls back that one write and shows
-  the error. Nothing is queued.
+  a pick), both Git cache numbers (each change, clamped by the backend's bounds), every folder switch, the folder rule
+  and the scan scope **auto-save**; the GitHub token is an **explicit Save** (Save token / Remove token; Diagnostics
+  says so), and so is repairing a folder selection that cannot be read.
+  Each folder setting saves as a **lifecycle action** ("Harness settings change", D19): admitted before anything
+  shows, it holds the slot, so while it runs the pane's other controls and General's Auto-deploy / Browse… / Clean
+  Now are held with the reason (`focusableWhenDisabled`; the native `Select` is `aria-disabled` and the lifecycle
+  refuses its change). Settled, saved or not, the pane reads the folders again and shows what the backend holds.
+  Nothing is queued, and no save deploys, removes or moves anything.
 - **General:** Auto-deploy (Switch; it, Browse… and Clean Now are held with the lifecycle's reason while an action
   runs) with D49's line on where it
   acts — "When on, a skill you add or import is deployed to your selected harnesses. Deployments that already exist
   are never changed by it." · Default zoom (`Select`) · Library folder (read-only `Input` + **Browse…** →
   `pickFolder`) · group "Git cache": cleanup days (`Input` number) + **Clean Now**, freshness seconds.
-- **Harnesses** (D47; Configure harnesses retired here — the project world's own harness dialog stays, as
-  `projects/ProjectToolsModal.tsx`). Above the list: "Deploying to N of M harnesses · K detected on this computer"
-  (`sm foreground`), Auto-deploy's state where it acts (D49: "Auto-deploy is on: turning a harness on offers to deploy
-  your skills to it." / "…off: turning a harness on deploys nothing until you choose Deploy all.", `xs muted`, with a
-  `ghost accent sm` **Change in General**) and "Turning a harness off removes nothing: skills already deployed there
-  stay, and Update keeps them current." (true: a saved selection writes no target; Propagation ignores it). The list
-  (a `rounded-lg` bordered card, `divide-y`) has one 36 px row per **detected** Tool catalog entry, in catalog order —
-  `ghost` disclosure button (chevron, name; `aria-expanded` / `aria-controls`) · Badge **Detected** (`soft neutral`) /
-  **Not detected** (`outline neutral`; `soft stale` when it is selected — the one that needs a decision) · Switch `sm`
-  "Deploy to {harness}" (the saved global selection = the Effective target set; held while an action runs). Every
-  undetected harness — a selected one and the reader-only ones included — sits below in one **Not detected (N)**
-  group (round 20 ticket 02; it replaced the "Show detected harnesses only" checkbox): a `ghost` disclosure button
-  (chevron; `aria-expanded` / `aria-controls`), closed whenever Settings opens and never persisted, with a `soft stale`
-  "N selected" Badge when it holds a selected harness; open, the same card of rows, then each undetected reader-only
-  harness as a switchless row ("Reads .agents/skills", Badge **Not detected**). **Cross-read warning**: a row whose
-  harness is in a cross-read pair with both harnesses selected (the backend's `ToolInfoDto.duplicate_readers`,
-  folded by `lib/harnessPresentation.ts`; a reader-only harness's pairs, `ReaderHarnessDto.duplicate_readers`, count
-  its group entry as its switch and warn on that entry's row) carries one line under it — `xs`, `text-stale`, a `TriangleAlert` icon —
-  naming what it also reads and who reads its folder, with the consequence from the reader's duplicate behaviour
-  (shows twice · can't be invoked by name · flagged as a conflict); the Switch is `aria-describedby` it. Nothing is
-  deselected. Expanded (`xs`, a `8rem / 1fr`
-  grid): Skills folder `~/…` (`font-mono`) with "Shared with …" when the dir is shared · Deploys as (the registry's
-  `supports_symlink`: a link, a copy where the system refuses links — or a copy) · Detected by `~/…`. A **selected but
-  undetected** harness explains itself — "Selected, but not detected on this computer: every deploy skips it, and the
-  Deployments strip shows it hollow. Remove it unless you are about to install it." — with **Remove from selection**
-  (`outline sm`); the row stays put (the list splits by detection, never by selection), and since the button
-  itself goes once the row is deselected, pressing it hands focus to the row's disclosure first (never `<body>`).
-  The placement facts are the backend's (`ToolInfoDto.placement`, global list only), never re-derived. Below, its own
-  group **Import scan**: "Only scan for existing skills within selected harnesses" (Checkbox) — "Which harness folders
-  Import reviews for skills that are already there. It deploys nothing."
-- **D48 — turning a harness on.** The switch saves the selection (`useSyncOrchestration.setHarnessSelected`; the
-  save rescans the import plan). With Auto-deploy **on**, for a harness the Tool catalog **detects** (an undetected
-  one is saved with no ask — every deploy would skip it; its row explains and offers Remove from selection), and with
-  skills to give it (`bulkCounts.harnessArrivals`: enabled, locatable, no deployment there yet; N ≥ 1) it asks once, a ConfirmDialog above Settings (the `deployHarness` ask): "Deploy
-  your N skills to {harness} now?" — **Deploy now** (`solid accent`, initial focus) / **Not now**. Deploy now waits
-  out the rescan (`reporter.whenIdle`) and runs one global batch of exactly those skills to that harness through the
-  door (`run("syncToTargets", skills, { tools: [harness], confirmed: true })`: the one overwrite ask, the header
-  progress at the frame's foot, one report). When turning the harness on completes a cross-read pair, the ask's body
-  repeats the row's warning line under its sentence (same `xs text-stale` + icon). Not now, Escape or Auto-deploy off: nothing (hollow marks; Deploy all per
-  group). Turning a harness off never asks. Focus returns to the switch, which stays focused while the batch runs.
-  Only the harness's **latest** gesture asks or deploys: before the ask and again after the rescan, the gesture must
-  still be current, the saved selection must still include the harness, and Auto-deploy and detection must still
-  permit it — else it drops silently; turning the harness off withdraws its open ask. A refused gesture supersedes
-  nothing.
+- **Harnesses** (round 20 ticket 12; prototype C with Q31). Top to bottom:
+  - "N folders on · K harnesses detected on this computer" (`sm foreground`), Auto-deploy's state with a `ghost accent
+    sm` **Change in General**, and that these settings are for future deployments alone (`xs muted`).
+  - The pending moves, when there are any (a bordered row: what is left, its hints, and the redeploy's own button). It
+    says it is about **every** waiting Deployment: it is never offered as "apply what I just changed".
+  - **Shared folders**: the preference (Switch) and, while it is on, the both-folders choice (`Select`, `w-44`). The
+    choice turns no folder on or off; when the folder it names is off, its description says what that means.
+  - **Folders**: one **folder card** each (`rounded-lg`, a `border` edge, `px-3 py-2.5`, 8 px apart). Title: the
+    folder's name (`h5`, `sm` medium; "Shared folder" for `~/.agents/skills`, else the harness it belongs to) and its
+    path (`font-mono xs muted`), so a title stays put when harnesses regroup. Under it, `xs`: "Serves …"
+    (`foreground`), the reader-only harnesses it serves, "Also seen by …" (`muted`): names only, no consequence. One
+    Switch `sm` at the right, named by title and path and described by those lines. Two closed `ghost sm` disclosures:
+    **Details** (deployed as a link or a copy, what each harness is detected by) and **Not detected (N)**.
+  - A card whose edge is `stale` (with a `TriangleAlert`) holds a harness that can't invoke a skill it finds twice
+    (`loads_none`, fx). Nothing else turns a card amber.
+  - Folders nothing on this computer is served by sit in one closed **Not detected (N)** group, with a `soft stale`
+    "N on" Badge when it holds one that is on; that card says every deploy skips it.
+  - **Seen twice (N)**: one line per harness that reads several of the folders that are on, selected or not, saying what
+    it does with the copies. Only the `loads_none` line is `stale`, with the icon; a flagged conflict and a winning own
+    copy are plain notes.
+  - **Import scan**: its checkbox, which decides what Import reviews and deploys nothing.
+- **A folder selection that cannot be read.** Every switch is off and saves nothing; a `stale`-edged row above the cards
+  says deploying is paused and carries **Save N folders** (`solid accent sm`), which replaces the selection with exactly
+  what is turned on. One switch never does. When a button goes away with its work (this one, **Try again** after a
+  failed read), focus goes to the Folders heading.
+- **Turning shared folders off** (Q30, `OwnFoldersAsk`) asks first: a ConfirmDialog `size="lg"` above Settings, one
+  `FieldSet` per destination (its path as the legend, a Badge **On** / **Off** that follows the ticks) with a Checkbox per
+  harness, all ticked. Where several harnesses have the same folder it says that the folder is on while any is ticked and
+  that an unticked one still sees what is in it. **Turn off shared folders** saves; Cancel, Escape or an outside press
+  leaves the preference on. When the harnesses changed meanwhile nothing is saved and it asks again, keeping the unticks.
 - **Appearance:** Theme as a RadioGroup System · Light · Dark (icon + word), arrow keys move and select, applied at
   once; the sidebar's Theme menu stays as the quick toggle over the same preference (operator 2026-11-04).
 - **Updates** (`useAppUpdate`, the module the sidebar item and `UpdateDialog` read): "Skills Hub v…" with the status
