@@ -1267,7 +1267,8 @@ tokens; two variants were added (Dialog `size="settings"`, Tabs `variant="pane"`
   - "N folders on · K harnesses detected on this computer" (`sm foreground`), Auto-deploy's state with a `ghost accent
     sm` **Change in General**, and that these settings are for future deployments alone (`xs muted`).
   - The pending moves, when there are any (a bordered row: what is left, its hints, and the redeploy's own button). It
-    says it is about **every** waiting Deployment: it is never offered as "apply what I just changed".
+    says it covers **every** waiting Deployment: it is never offered as "apply what I just changed". Saving the folder
+    rule reads it again, as that decides what has to move; it moves nothing.
   - **Shared folders**: the preference (Switch) and, while it is on, the both-folders choice (`Select`, `w-44`). The
     choice turns no folder on or off; when the folder it names is off, its description says what that means.
   - **Folders**: one **folder card** each (`rounded-lg`, a `border` edge, `px-3 py-2.5`, 8 px apart). Title: the
@@ -1285,13 +1286,15 @@ tokens; two variants were added (Dialog `size="settings"`, Tabs `variant="pane"`
     copy are plain notes.
   - **Import scan**: its checkbox, which decides what Import reviews and deploys nothing.
 - **A folder selection that cannot be read.** Every switch is off and saves nothing; a `stale`-edged row above the cards
-  says deploying is paused and carries **Save N folders** (`solid accent sm`), which replaces the selection with exactly
-  what is turned on. One switch never does. When a button goes away with its work (this one, **Try again** after a
-  failed read), focus goes to the Folders heading.
+  says no folder gets new skills by default until then and carries **Save N folders** (`solid accent sm`), which replaces
+  the selection with exactly what is turned on. One switch never does. Until it is repaired Deploy all, Add and Import
+  have no harness to go to by themselves (Deploy all says why); harnesses the operator names are deployed to as ever. When a button
+  goes away with its work (this one, **Try again** after a failed read), the focus it held goes to the Folders heading as
+  it leaves (`useFocusHandover`): a frame later the Dialog's focus manager has taken it.
 - **Turning shared folders off** (Q30, `OwnFoldersAsk`) asks first: a ConfirmDialog `size="lg"` above Settings, one
   `FieldSet` per destination (its path as the legend, a Badge **On** / **Off** that follows the ticks) with a Checkbox per
-  harness, all ticked. Where several harnesses have the same folder it says that the folder is on while any is ticked and
-  that an unticked one still sees what is in it. **Turn off shared folders** saves; Cancel, Escape or an outside press
+  harness, all ticked. It says that a folder stays on while any harness in its group is ticked and, where several share
+  one, that all of them see what is in it. Leaving the pane before it asks drops it. **Turn off shared folders** saves; Cancel, Escape or an outside press
   leaves the preference on. When the harnesses changed meanwhile nothing is saved and it asks again, keeping the unticks.
 - **Appearance:** Theme as a RadioGroup System · Light · Dark (icon + word), arrow keys move and select, applied at
   once; the sidebar's Theme menu stays as the quick toggle over the same preference (operator 2026-11-04).
