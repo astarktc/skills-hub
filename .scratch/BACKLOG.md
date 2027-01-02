@@ -56,12 +56,13 @@ code before scheduling.)
   OpenClaw's project folder is a plain `skills/`, so a skills repository registered as a project can have a local
   skill's source at the assignment's destination. Assign and re-sync raise `TARGET_EXISTS` and own nothing, but an
   answered Overwrite replaces the source (`project_sync.rs` ~:324, ~:788, ~:1167; `sync_engine.rs` ~:381). Ticket 11
-  refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`); project sync and the global batch do not check
-  recorded local sources. Also: a recorded local source that no longer exists cannot be matched by identity, so a
+  refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`). PR #37 (`9ec8a733`) extends that protection
+  to global batch writes at a shared destination a Deployment is waiting to move into, including Enable. Also: a recorded local source that no longer exists cannot be matched by identity, so a
   write can land at exactly its path. Since ticket 11 merged, Re-point and Add store a typed relative folder by its
   full path, and the redeploy refuses to move anything while a local skill's source is recorded by a path that is not
-  absolute; project sync, the global batch and Import's overwrite retry still check no source. Read at `cfac7623`,
-  not run. Source: ticket 11 fix round 1 report;
+  absolute. Still unchecked: project sync, global writes outside the pending-move case (including Import's
+  overwrite retry there) and Propagation answers. Original reading at `cfac7623`, not run; PR #37 reproduced
+  silent replacement of a same-content source in the pending-move case. Source: ticket 11 fix round 1 report;
   `reviews/round20-t11-redeploy-projects-review.md`.
 - **#135 Two small upgrade and housekeeping gaps found by ticket 11.** (1) Nothing refreshes a project's managed
   ignore block after a redeploy moves its Deployments: the old folder's pattern stays and the new folder shows as

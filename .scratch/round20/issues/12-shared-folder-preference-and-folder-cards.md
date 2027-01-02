@@ -16,7 +16,7 @@ previews "would move N" and runs as one redeploy action with a report.
 
 ## Acceptance criteria
 
-- [ ] **Pending moves (replacement for PR #36; production preference still off).**
+- [x] **Pending moves (PR #37, `9ec8a733`; production preference still off).**
   - Allow ordinary deploys while an old Deployment waits. Prove both places stay accounted for until the explicit
     Redeploy adopts the new place and safely removes the old one. Do not predict duplicates, reserve future paths or
     make Propagation wait for migration. A write that would orphan a recorded artifact still waits, even when the
@@ -242,4 +242,10 @@ previews "would move N" and runs as one redeploy action with a report.
   action points to Settings. Predates this PR. For Q19/Q24, a shared write may make a skill visible to a reader
   whose own row is still disabled. Name readers before the action; don't imply per-reader exclusion or silently
   change the old row. The eventual Redeploy reports any Disable lost when rows merge.
+- 2027-01-02: **PR #37 merged** (`9ec8a733`, tree identical to `8cddd4d1`). A pending move alone no longer
+  blocks a global deploy. The actual files and records survive coexistence, then Redeploy adopts and cleans up.
+  Deployment writes to a pending shared destination use the Redeploy's physical local-source check. For the
+  cards step: `errors.destinationRefused.localSource` and the relative-source remedy still speak only of Move;
+  make the action clear when a deploy or Enable was refused. Review and tests:
+  `../../reviews/round20-t12-pending-moves-review.md`. Next: the upgrade and settings work, not a release.
 
