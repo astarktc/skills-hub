@@ -30,8 +30,10 @@ Disable on a shared folder applies to the folder, and its confirmation names eve
   - The confirmation names every detected harness the folder serves and every other installed reader, and says one
     reader can't be excluded while another needs the folder.
   - `bulkCounts` counts what the settlement touches.
-- [ ] **Unavoidable duplicates (Q18).** A skill on both shared folders is marked on its row and in the inspector where
-      it hurts (fx `LoadsNone`, Cortex Code `FlagsConflict`).
+- [ ] **Duplicate consequences (Q18).** Mark a skill on both shared folders on its row and in the inspector where
+      it hurts (fx `LoadsNone`, Cortex Code `FlagsConflict`), including while a move is pending. Show the recorded
+      place separately from the intended one when they differ. A pending move alone does not disable Deploy or Retry
+      (spec § While a move is pending); a real `REDEPLOY_PENDING` skip points to the move, not another Retry.
 - [ ] **No surface derives a folder** from a path or rebuilds a card. Everything comes from `useToolCatalog`.
 - [ ] **Tests:** hook and pure-fold tests (`skillHealth`, `bulkCounts`, the add flow, the presentation fold), the door's
       Disable confirmation, i18n coverage.

@@ -389,11 +389,12 @@ The operator keeps one skill Library and deploys it to many harnesses. Three thi
 - **Wave A released as v1.3.4** (`ed8e442`, 2026-11-06). Next: the Wave B grill in this effort.
 - 2026-11-06: Wave B grilled (below, Q1–Q31), prototype verdict C, spec body written, tickets 09–17 opened.
 - 2026-11-07: **1.3.5 released** (`28252e75`). It contains tickets 09, 18, 19 and 10, and the final-review fix (PR #25).
-  Next: 1.4.0, which is tickets 11–16, then 17.
+  For the remaining 1.4.0 release gates see `issues/17-release-1.4.0.md`.
 
 # Wave B — redeploy, shared folders, link vs copy (grilled 2026-11-06)
 
-Status: ready-for-agent (tickets `issues/09`–`17`, breakdown approved 2026-11-06)
+Status: in progress. See `../BACKLOG.md` for order and § While a move is pending for the 2027-01-02
+clarification of the original grill log.
 
 Ships as **1.4.0** (operator 2026-11-06, Q1 + Q29). Absorbs BACKLOG **#108** (with **#87** as its project leg), **#109**,
 **#84**, **#116** and **#70**. #85/#86 and #93 go to the release after (Q23). Grilled against the registry facts as built
