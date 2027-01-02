@@ -132,6 +132,7 @@ function setup(options: { skills?: ManagedSkill[]; sharedDir?: boolean; effectiv
   mockInvoke.mockImplementation((command) => Promise.resolve(answer(command)));
   const sync = {
     effectiveSyncTargetIds: options.effective ?? ["claude", "cursor"],
+    noTargetsKey: "noSyncTargets",
     requestSharedDirConfirmation: vi.fn(async () => options.sharedDir ?? true),
     syncSkillsToTools: vi.fn(async () => EMPTY_SYNC),
     // The sync world's Enable seam (one overwrite ask), a passthrough here.

@@ -171,7 +171,7 @@ export function useSettingsState({
           setZoomLevel(next.ui_zoom_level);
           break;
         default:
-          // auto_sync_enabled / global_tool_config are owned by other worlds.
+          // auto_sync_enabled / scan_selected_tools_only are owned by other worlds.
           break;
       }
       return next;

@@ -981,16 +981,8 @@ fn import_without_a_policy_selection_follows_the_recorded_global_selection() {
     let f = fixture();
     install_tool(&f, "claude_code");
     install_tool(&f, "opencode");
-    crate::core::settings::apply_setting(
-        &f.store,
-        &crate::core::credentials::MemoryStore::new(),
-        &f.paths.roots.home,
-        crate::core::settings::SettingUpdate::GlobalToolConfig {
-            selected_tools: vec!["claude_code".to_string()],
-            scan_selected_only: false,
-        },
-    )
-    .expect("save the selection");
+    crate::core::settings::save_folder_selection(&f.store, &["claude_code".to_string()])
+        .expect("save the selection");
     let alpha = seed_skill_dir(&f, "claude_code", "alpha", "v1");
 
     let report = run(

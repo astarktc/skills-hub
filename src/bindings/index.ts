@@ -88,7 +88,13 @@ export const commands = {
 	 *  re-reads its own views. Streams progress. Not cancellable.
 	 */
 	redeployDeployments: (request: RedeployRequest, onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { request, onProgress }),
-	getToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_tool_status"),
+	/**
+	 *  The global harness catalog. Each harness is named in `newly_installed` once: by the
+	 *  first read with `record_detected`, which the app makes at startup to announce them. Any
+	 *  later read leaves it off, names none and records nothing, so a harness installed while
+	 *  the app runs is still new to the next launch.
+	 */
+	getToolStatus: (recordDetected: boolean) => __TAURI_INVOKE<ToolStatusDto>("get_tool_status", { recordDetected }),
 	getProjectToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_project_tool_status"),
 	/**
 	 *  Clean Now: clear every git cache entry nobody is using. An entry an
@@ -2631,10 +2637,12 @@ export type SettingUpdate =
 /**  Clamped into `GIT_CACHE_TTL_SECS_RANGE`. */
 { key: "git_cache_ttl_secs"; value: number } |
 /**  Trimmed and written to the `CredentialStore`; blank clears the token. */
-{ key: "github_token"; value: string } | { key: "auto_sync_enabled"; value: boolean } | { key: "global_tool_config"; value: {
-	selected_tools: string[],
-	scan_selected_only: boolean,
-} } |
+{ key: "github_token"; value: string } | { key: "auto_sync_enabled"; value: boolean } |
+/**
+ *  Whether Import scans only the harnesses a folder that is on serves. The folders
+ *  themselves are saved by [`save_folder_selection`] alone.
+ */
+{ key: "scan_selected_tools_only"; value: boolean } |
 /**
  *  Clamped into `UI_ZOOM_LEVEL_RANGE`; non-finite falls back to default.
  *  Typed `number` (not specta's `number | null` for `f64`): `null` would

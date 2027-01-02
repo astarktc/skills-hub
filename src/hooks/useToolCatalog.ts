@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ToolOption, ToolStatusDto } from "../components/skills/types";
+import { toCommandError } from "../commandError";
+import type { CommandError, GlobalFolderCatalog, ToolOption, ToolStatusDto } from "../components/skills/types";
 import { invokeTauri, isTauri } from "../lib/tauri";
 import type { TranslateFn } from "./useStatusReporter";
 
@@ -17,16 +18,36 @@ const RETIRED_HARNESSES = ["clawdbot", "moltbot"] as const;
  * It holds no target set and no sync policy — those are the sync world's.
  *
  * Two lists, as the backend defines them: the **global** tool status
- * (`getToolStatus`, loaded once at startup — the call also records
- * detection, so its `newly_installed` is answered only once) and the
+ * (`getToolStatus`, whose startup read records detection and is the one that
+ * answers `newly_installed`; re-read with the folder cards, recording nothing) and the
  * **project** tool status (`getProjectToolStatus`, the project-scoped tool
  * entries), loaded on demand and re-read whenever the project world asks,
  * so a tool installed meanwhile shows up in its configuration dialog.
+ *
+ * And the global **folder cards** (`getGlobalFolders`): one per Deployment
+ * folder, with who sees it, as the backend resolves them. Settings → Harnesses
+ * reads them as it opens and after every save (`refreshFolders`), always with
+ * the global tool status: a save can change which folder serves a harness
+ * (`ToolInfoDto.folder_key`), and both have to say the same.
  */
 export function useToolCatalog({ t }: { t: TranslateFn }) {
   const [toolStatus, setToolStatus] = useState<ToolStatusDto | null>(null);
   const [projectToolStatus, setProjectToolStatus] =
     useState<ToolStatusDto | null>(null);
+  const [folderCatalog, setFolderCatalog] = useState<GlobalFolderCatalog | null>(null);
+  /** Why the last read of the cards failed; they are then not shown, never shown stale. */
+  const [folderError, setFolderError] = useState<CommandError | null>(null);
+  /** The latest re-read whose answer is shown; 0 while that is the startup read's. */
+  const shownRefresh = useRef(0);
+  /** What the startup read announced: no later read names them again. */
+  const newlyInstalled = useRef<string[]>([]);
+  /** Whether that read has answered: until it has, `newly_installed` being empty says nothing. */
+  const [detectionRead, setDetectionRead] = useState(false);
+  /**
+   * Whether the saved folder selection can be read, by the latest answer about it: of a
+   * read of the folders, or of a save. It holds while later reads fail.
+   */
+  const [selectionUnreadable, setSelectionUnreadable] = useState(false);
 
   // The startup read happens once per catalog: the call records detection,
   // so a second read (StrictMode runs a mount effect twice in development)
@@ -35,11 +56,16 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
   const startupRead = useRef<Promise<ToolStatusDto> | null>(null);
   useEffect(() => {
     if (!isTauri) return;
-    startupRead.current ??= invokeTauri("getToolStatus");
+    startupRead.current ??= invokeTauri("getToolStatus", true);
     const read = startupRead.current;
     void (async () => {
       try {
-        setToolStatus(await read);
+        const first = await read;
+        newlyInstalled.current = first.newly_installed;
+        setDetectionRead(true);
+        // A re-read that settled first is the newer one.
+        if (shownRefresh.current === 0) setToolStatus(first);
+        else setToolStatus((current) => current && { ...current, newly_installed: first.newly_installed });
       } catch (err) {
         // Non-fatal; the app still works without detection.
         console.warn(err);
@@ -125,6 +151,56 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
     return out;
   }, [toolInfos]);
 
+  const lastAnswer = useRef(0);
+  const shownAnswer = useRef(0);
+  /**
+   * Read the folders. Whether the selection can be read is shown as soon as they answer,
+   * whatever else the caller waits for: no harness may be deployed to by default from
+   * then on. An answer a later one, or a save, overtook shows nothing.
+   */
+  const readFolders = useCallback(async (): Promise<GlobalFolderCatalog> => {
+    const read = ++lastAnswer.current;
+    const folders = await invokeTauri("getGlobalFolders");
+    if (read > shownAnswer.current) {
+      shownAnswer.current = read;
+      setSelectionUnreadable(folders.selection === "corrupt");
+    }
+    return folders;
+  }, []);
+  /** A save answered whether the selection can be read now: any read still on its way is older. */
+  const settleSelection = useCallback((unreadable: boolean) => {
+    shownAnswer.current = ++lastAnswer.current;
+    setSelectionUnreadable(unreadable);
+  }, []);
+
+  /**
+   * Re-read the folder cards and the global tool status, together. Answers the
+   * cards, or null when either could not be read (`folderError` says why); never
+   * rejects, and an answer a later read overtook shows nothing. Each half stands by
+   * itself: a status that was read is shown though the cards were not, and one that
+   * was not is **dropped** — what it said about which folder serves a harness may no
+   * longer hold — until the pane, which says so, reads it again.
+   */
+  const lastRefresh = useRef(0);
+  const refreshFolders = useCallback(async (): Promise<GlobalFolderCatalog | null> => {
+    const refresh = ++lastRefresh.current;
+    const [folders, status] = await Promise.allSettled([
+      readFolders(),
+      invokeTauri("getToolStatus", false),
+    ]);
+    const failed = [folders, status].find((read) => read.status === "rejected");
+    const cards = !failed && folders.status === "fulfilled" ? folders.value : null;
+    if (refresh > shownRefresh.current) {
+      shownRefresh.current = refresh;
+      setToolStatus(
+        status.status === "fulfilled" ? { ...status.value, newly_installed: newlyInstalled.current } : null,
+      );
+      setFolderCatalog(cards);
+      setFolderError(failed ? toCommandError(failed.reason) : null);
+    }
+    return cards;
+  }, [readFolders]);
+
   /** Re-read the project tool entries; rejects when the read fails. */
   const loadProjectToolStatus = useCallback(async () => {
     const status = await invokeTauri("getProjectToolStatus");
@@ -142,10 +218,24 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
       sharedToolIdsByToolId,
       folderOf,
       isFolderDetected,
+      folderCatalog,
+      folderError,
+      refreshFolders,
+      readFolders,
+      settleSelection,
+      selectionUnreadable,
+      detectionRead,
       projectToolStatus,
       loadProjectToolStatus,
     }),
     [
+      detectionRead,
+      readFolders,
+      selectionUnreadable,
+      settleSelection,
+      folderCatalog,
+      folderError,
+      refreshFolders,
       folderOf,
       isFolderDetected,
       toolStatus,

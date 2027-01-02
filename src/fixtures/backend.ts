@@ -71,6 +71,7 @@ import type {
   RepointTarget,
   RowRef,
   SettingUpdate,
+  SharedFolder,
   SharedFolderPreferenceSave,
   SkillMoveOutcome,
   SkillMutationResultDto,
@@ -95,6 +96,8 @@ import {
   globalSharers,
   isFolderRow,
   isRetiredKey,
+  ownFolderOf,
+  servingFolderOf,
   projectEntryKey,
   projectFolderOf,
   totalStatus,
@@ -596,10 +599,11 @@ export function createFixtureBackend(
         }
         continue;
       }
-      const key = globalFolderOf(requested);
+      // Enable names the folders of the rows it took; anything else asks the serving rule.
+      const key = plan ? globalFolderOf(requested) : servingFolder(requested);
       if (seenFolders.has(key)) continue;
       seenFolders.add(key);
-      if (!folderHarnesses(key).some(isInstalled)) {
+      if (!folderReachable(key)) {
         for (const s of skills) {
           // A skill Enable reports each planned row under its own key; a
           // pair names its folder.
@@ -681,8 +685,22 @@ export function createFixtureBackend(
   const isDisabledFor = (skill: FixtureSkill, folder: string) =>
     skill.dto.disabled_at !== null || folderRows(skill, folder).some((t) => t.status === "disabled");
 
+  /** The folder serving a harness now (Rust `placement::global_serving_folder`): where a new Deployment of it goes. */
+  const servingFolder = (key: string) => servingFolderOf(state.settings, key);
+  const servedBy = (folder: string) => folderHarnesses(state.settings, folder);
+  /**
+   * Rust `Placement::folder_reachable`: a detected harness is served by the folder, or it
+   * is, or was until a correction, that harness's own — where its rows are until moved.
+   */
+  const folderReachable = (folder: string) =>
+    TOOL_REGISTRY.some(
+      ({ key }) => isInstalled(key) && [servingFolder(key), ownFolderOf(key), globalFolderOf(key)].includes(folder),
+    );
+  const isReaderDetected = (key: string) => state.detectedReaders.includes(key);
+
   /** Effective global target set: the recorded selection, else every detected Tool. */
-  const effectiveTargets = () => state.settings.global_selected_tools ?? state.installedTools;
+  const effectiveTargets = () =>
+    state.settings.global_selected_tools_corrupt ? [] : (state.settings.global_selected_tools ?? state.installedTools);
 
   // -------------------------------------------------------------------------
   // Artifact removal
@@ -1467,7 +1485,7 @@ export function createFixtureBackend(
       }
       // Rust `placement::row_reachable`: a folder row through any harness its
       // folder serves, a legacy row through its own harness alone.
-      if (!(isFolderRow(row.tool) ? folderHarnesses(folder).some(isInstalled) : isInstalled(row.tool))) {
+      if (!(isFolderRow(row.tool) ? folderReachable(folder) : isInstalled(row.tool))) {
         skippedGlobal(row.tool, { reason: "tool_not_installed", tool: row.tool });
         continue;
       }
@@ -1802,7 +1820,7 @@ export function createFixtureBackend(
     // lists one folder once: harnesses sharing it (Amp and Kimi's
     // `.config/agents/skills`) after the first are its `also_in`.
     for (const tool of TOOL_REGISTRY.filter((t) => scope.includes(t.key))) {
-      const root = globalRoot(tool.key);
+      const root = globalRoot(ownFolderOf(tool.key));
       for (const dir of state.foreign.filter((f) => globalRoot(f.tool) === root)) {
         const path = `${root}/${dir.name}`;
         // One folder per path, whoever reads it (`state.foreign` may name it twice).
@@ -1965,13 +1983,18 @@ export function createFixtureBackend(
       const identicalTools: string[] = [];
       for (const v of variants) {
         if (identical(v)) {
-          for (const tool of [v.tool, ...v.also_in]) if (!identicalTools.includes(tool)) identicalTools.push(tool);
+          const tools = [v.tool, ...v.also_in];
+          for (const tool of tools) if (!identicalTools.includes(tool)) identicalTools.push(tool);
+          // The batch writes to the folder serving a harness: one in another folder stays.
+          if (!tools.some((tool) => servingFolder(tool) === ownFolderOf(tool)))
+            originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "left_in_place" } });
         } else {
           originals.push({ path: v.path, tool: v.tool, also_in: v.also_in, status: { status: "kept_divergent" } });
         }
       }
       const requested = policy.tools ?? effectiveTargets();
-      forced = identicalTools.filter((tool) => !requested.includes(tool));
+      const covered = requested.map(servingFolder);
+      forced = identicalTools.filter((tool) => !covered.includes(servingFolder(tool)));
       targets = await syncBatch(
         [{ skill_id: skill.dto.id, name: skill.dto.name, source_path: skill.dto.central_path }],
         [...requested, ...forced],
@@ -2034,11 +2057,33 @@ export function createFixtureBackend(
   const clamp = (value: number, range: { min: number; max: number }) =>
     Math.min(range.max, Math.max(range.min, value));
 
-  /** A stored retired key is answered as the harness it became (Rust `read_folder_selection`). */
-  const settingsDto = (): AppSettings => {
-    const dto = clone(state.settings);
-    const selected = dto.global_selected_tools;
-    return { ...dto, global_selected_tools: selected && [...new Set(selected.map((key) => toolByKey(key)?.key ?? key))] };
+  /**
+   * The folders the saved selection has on (Rust `FolderSettings::selected_folders`):
+   * the ones serving the harnesses it names, a retired key being what it became.
+   * `null` while none was ever saved, or the saved one cannot be read.
+   */
+  const selectedFolders = (): string[] | null => {
+    const stored = state.settings.global_selected_tools_corrupt ? null : state.settings.global_selected_tools;
+    return stored && [...new Set(stored.filter((key) => toolByKey(key)).map((key) => servingFolder(toolByKey(key)!.key)))];
+  };
+
+  /** The selection on the wire: every harness a selected folder serves (Rust `harnesses_served_by`). */
+  const settingsDto = (): AppSettings => ({
+    ...clone(state.settings),
+    global_selected_tools: selectedFolders()?.flatMap(servedBy) ?? null,
+  });
+
+  /**
+   * Record `folders` as the ones that are on. A harness stored under a retired key stays
+   * so while its folder is on (Rust `keep_retired_keys`): re-keying is the redeploy's.
+   */
+  const recordFolders = (folders: string[]) => {
+    const stored = state.settings.global_selected_tools ?? [];
+    state.settings.global_selected_tools = [...new Set(folders)].flatMap(servedBy).flatMap((key) => {
+      const retired = stored.filter((old) => isRetiredKey(old) && toolByKey(old)?.key === key);
+      return retired.length > 0 && !stored.includes(key) ? retired : [key, ...retired];
+    });
+    state.settings.global_selected_tools_corrupt = false;
   };
 
   const applySetting = (update: SettingUpdate): AppSettings => {
@@ -2056,23 +2101,9 @@ export function createFixtureBackend(
       case "auto_sync_enabled":
         s.auto_sync_enabled = update.value;
         break;
-      case "global_tool_config": {
-        // Rust stores the folders serving the named harnesses and answers
-        // every harness those folders serve (`settings::harnesses_served_by`):
-        // two harnesses sharing a folder are on or off together.
-        // A harness stored under a retired key stays so while it is selected.
-        const selected = [
-          ...new Set(update.value.selected_tools.filter((k) => toolByKey(k)).map(globalFolderOf)),
-        ].flatMap(folderHarnesses);
-        const stored = s.global_selected_tools ?? [];
-        s.global_selected_tools = selected.flatMap((key) => {
-          const retired = stored.filter((old) => isRetiredKey(old) && toolByKey(old)?.key === key);
-          return retired.length > 0 && !stored.includes(key) ? retired : [key, ...retired];
-        });
-        s.scan_selected_tools_only = update.value.scan_selected_only;
-        s.global_selected_tools_corrupt = false;
+      case "scan_selected_tools_only":
+        s.scan_selected_tools_only = update.value;
         break;
-      }
       case "ui_zoom_level":
         s.ui_zoom_level = Number.isFinite(update.value) ? clamp(update.value, s.bounds.ui_zoom_level) : 1;
         break;
@@ -2080,64 +2111,59 @@ export function createFixtureBackend(
     return settingsDto();
   };
 
-  /**
-   * Rust `settings::global_folder_catalog` while every harness is served by its own
-   * folder, as the fixture deploys (`globalFolderOf`): with the preference off.
-   */
+  /** Rust `settings::global_folder_catalog`. */
   const folderCatalog = (): GlobalFolderCatalog => {
-    const settings = settingsDto();
-    const selected = settings.global_selected_tools ?? state.installedTools;
+    const { global_selected_tools_corrupt: corrupt } = state.settings;
+    const selected = selectedFolders();
     const isOn = (folder: string) =>
-      !settings.global_selected_tools_corrupt && folderHarnesses(folder).some((key) => selected.includes(key));
+      !corrupt && (selected ? selected.includes(folder) : servedBy(folder).some(isInstalled));
     const real = (keys: string[]) => keys.filter((key) => key !== VIRTUAL_GROUP_KEY);
+    const pathOf = (folder: string) => `~/${toolByKey(folder)!.globalDir}`;
     // Rust `placement::loads_deployments`: a copy-only harness loads no link, which is
     // what is deployed to every folder that is not copy-only itself.
     const loads = (key: string, folder: string) =>
       toolByKey(key)?.supportsSymlink !== false || globalCopyOnly(folder);
-    // Every detected harness, and the folders beside its own whose Deployments it sees.
+    // Every detected harness: the folder serving it, its own, and all it reads. Who reads
+    // a folder follows from its own one and the read facts, never from what serves it.
     const harnesses = [
       ...real(TOOL_REGISTRY.map((tool) => tool.key))
         .filter(isInstalled)
-        .map((key) => ({ key, own: globalFolderOf(key), reads: DUPLICATE_READS[key] })),
-      ...READER_REGISTRY.filter((reader) => reader.detected).map((reader) => ({
+        .map((key) => ({ key, serving: servingFolder(key), own: ownFolderOf(key), reads: DUPLICATE_READS[key] })),
+      ...READER_REGISTRY.filter((reader) => isReaderDetected(reader.key)).map((reader) => ({
         key: reader.key,
+        serving: VIRTUAL_GROUP_KEY,
         own: VIRTUAL_GROUP_KEY,
         reads: reader.duplicates,
       })),
     ].map(({ reads, ...harness }) => ({
       ...harness,
-      others: new Set((reads?.keys ?? []).map(globalFolderOf).filter((folder) => loads(harness.key, folder))),
+      sees: new Set([harness.own, ...(reads?.keys ?? [])].filter((folder) => loads(harness.key, folder))),
       behaviour: reads?.behaviour ?? "unknown",
     }));
-    const folders = [...new Set(TOOL_REGISTRY.map((tool) => globalFolderOf(tool.key)))].map((key) => {
-      const members = real(folderHarnesses(key));
-      const readerOnly = key === VIRTUAL_GROUP_KEY ? READER_REGISTRY : [];
+    const folders = [...new Set(TOOL_REGISTRY.map((tool) => servingFolder(tool.key)))].map((key) => {
+      const members = real(servedBy(key));
+      const readerOnly = key === VIRTUAL_GROUP_KEY ? READER_REGISTRY.map((reader) => reader.key) : [];
       return {
         key,
-        path: `~/${toolByKey(key)!.globalDir}`,
+        path: pathOf(key),
         on: isOn(key),
         served: members.filter(isInstalled),
-        readers: harnesses.filter((harness) => harness.own !== key && harness.others.has(key)).map((harness) => harness.key),
-        reader_only: readerOnly.filter((reader) => reader.detected).map((reader) => reader.key),
+        readers: harnesses.filter((harness) => harness.serving !== key && harness.sees.has(key)).map((harness) => harness.key),
+        reader_only: readerOnly.filter(isReaderDetected),
         undetected: [
           ...members.filter((member) => !isInstalled(member)),
-          ...readerOnly.filter((reader) => !reader.detected).map((reader) => reader.key),
+          ...readerOnly.filter((reader) => !isReaderDetected(reader)),
         ],
       };
     });
-    const deployed = folders.filter((card) => card.on && folderHarnesses(card.key).some(isInstalled));
+    const deployed = folders.filter((card) => card.on && folderReachable(card.key)).map((card) => card.key);
+    const shared = [VIRTUAL_GROUP_KEY, "claude_code"];
     return {
-      selection: settings.global_selected_tools_corrupt
-        ? "corrupt"
-        : settings.global_selected_tools === null
-          ? "unconfigured"
-          : "configured",
+      selection: corrupt ? "corrupt" : selected === null ? "unconfigured" : "configured",
       folders,
       seen_twice: harnesses
-        .filter((harness) => harness.others.size > 0)
-        .map(({ key, own, others, behaviour }) => {
-          const read = deployed.map((card) => card.key).filter((folder) => folder === own || others.has(folder));
-          const shared = [VIRTUAL_GROUP_KEY, "claude_code"];
+        .map(({ key, own, sees, behaviour }) => {
+          const read = deployed.filter((folder) => sees.has(folder));
           return {
             harness: key,
             folders: read,
@@ -2147,32 +2173,67 @@ export function createFixtureBackend(
           };
         })
         .filter((line) => line.folders.length > 1),
-      own_folder_choices: [],
+      own_folder_choices: state.settings.prefer_shared_folders
+        ? folders
+            .filter((card) => card.on)
+            .flatMap((card) => [...card.served, ...card.reader_only])
+            .map((harness) => {
+              const folder = toolByKey(harness) ? ownFolderOf(harness) : VIRTUAL_GROUP_KEY;
+              return { harness, folder, path: pathOf(folder) };
+            })
+        : [],
     };
   };
 
   /** Rust `settings::save_folder_selection`. */
   const saveFolderSelection = (folders: string[]): AppSettings => {
-    for (const id of folders)
-      if (!toolByKey(id) || globalFolderOf(id) !== id) fail({ code: "NOT_FOUND", kind: "folder", id });
-    return applySetting({
-      key: "global_tool_config",
-      value: {
-        selected_tools: folders.flatMap(folderHarnesses),
-        scan_selected_only: state.settings.scan_selected_tools_only,
-      },
-    });
+    const unknown = folders.find((id) => servedBy(id).length === 0);
+    if (unknown !== undefined) fail({ code: "NOT_FOUND", kind: "folder", id: unknown });
+    recordFolders(folders);
+    return settingsDto();
   };
 
   /**
-   * Rust `settings::save_shared_folder_preference`, as far as the fixture goes: it
-   * deploys to own folders only, so the preference is off, turning it off asks nothing,
-   * and turning it on is refused rather than saved and then not followed.
+   * Rust `settings::save_shared_folder_preference`. Settings alone: no row and no project
+   * is touched. What has to move follows from it (`placeMoves`), and waits.
    */
   const saveSharedFolderPreference = (save: SharedFolderPreferenceSave): AppSettings => {
-    if (save.preference === "on")
-      fail({ code: "OTHER", message: "The fixture deploys to each harness's own folder only." });
-    else if (save.answers.length > 0) fail({ code: "FOLDER_CHOICES_CHANGED" });
+    const { settings } = state;
+    if (save.preference === "on") {
+      const before = selectedFolders();
+      settings.prefer_shared_folders = true;
+      // A folder that still serves a harness stays as it is, whoever else has it of their
+      // own; one that serves nobody now stands for what serves the harness it was.
+      if (before)
+        recordFolders(before.flatMap((folder) => (servedBy(folder).length > 0 ? [folder] : [servingFolder(folder)])));
+      return settingsDto();
+    }
+    const { folders, own_folder_choices: asked, selection } = folderCatalog();
+    const ticked = new Map(save.answers.map((answer) => [answer.harness, answer.on]));
+    if (ticked.size !== save.answers.length || ticked.size !== asked.length || asked.some((choice) => !ticked.has(choice.harness)))
+      fail({ code: "FOLDER_CHOICES_CHANGED" });
+    // A folder that is on and serves nobody detected was not asked about: it stays, unless
+    // the answers are about it as somebody's own.
+    const kept = folders.filter(
+      (card) =>
+        card.on &&
+        card.served.length + card.reader_only.length === 0 &&
+        !asked.some((choice) => choice.folder === card.key),
+    );
+    const on = settings.prefer_shared_folders
+      ? [...kept.map((card) => card.key), ...asked.filter((choice) => ticked.get(choice.harness)).map((choice) => choice.folder)]
+      : null;
+    settings.prefer_shared_folders = false;
+    // An unreadable selection stays unreadable, and one never made with nobody to ask about unmade.
+    if (on && (selection === "configured" || (selection === "unconfigured" && asked.length > 0))) recordFolders(on);
+    return settingsDto();
+  };
+
+  /** Rust `settings::save_both_folders`: no folder is turned on or off by it. */
+  const saveBothFolders = (choice: SharedFolder): AppSettings => {
+    const on = selectedFolders();
+    state.settings.both_folders = choice;
+    if (on) recordFolders(on);
     return settingsDto();
   };
 
@@ -2337,8 +2398,79 @@ export function createFixtureBackend(
    * row removed since has nothing left to plan.
    */
   const isPlanned = (move: FixtureRedeployMove) =>
-    rowOf(move) !== undefined &&
-    (move.projectId === undefined ? isInstalled(move.tool) : !waitsForSuccessor(move.tool));
+    rowOf(move) !== undefined && (move.projectId === undefined || !waitsForSuccessor(move.tool));
+
+  /**
+   * What the scenario states about a global row, by skill and key, for as long as the row
+   * is where it was: its move, and the new place the statement is about. Kept apart from
+   * the moves as grouped, where another row can answer for it or it has nowhere to go.
+   */
+  type Stated = { move: FixtureRedeployMove; to: string; there: Pick<FixtureRedeployMove, "occupied" | "newEntry" | "newContent"> };
+  const statedRows = new Map<string, Stated>();
+  const derivedMoves = new WeakSet<FixtureRedeployMove>();
+  const rowKey = (skillId: string, tool: string) => `${skillId}\n${tool}`;
+  /**
+   * The global moves the rows and the placement in force come to (Rust `redeploy::plan`):
+   * one per skill and folder, of every reachable row recorded somewhere else than in the
+   * folder serving its harness. A scenario's own move keeps what it says of the old copy
+   * (its id, an edit) wherever it goes now; what it says of the new place holds there.
+   * Rows that only collapse where they are, as an older version left Amp's and Kimi's,
+   * are not counted. Projects place by themselves, so their moves stay as stated.
+   */
+  const placeMoves = () => {
+    for (const move of state.redeploy.moves) {
+      if (move.projectId !== undefined || derivedMoves.has(move)) continue;
+      const key = rowKey(move.skillId, move.tool);
+      const to = statedRows.get(key)?.to ?? move.to;
+      // As it stands now, where the move goes there: the folder can have been changed since.
+      if (move.to === to)
+        statedRows.set(key, { move, to, there: { occupied: move.occupied, newEntry: move.newEntry, newContent: move.newContent } });
+    }
+    const placed: FixtureRedeployMove[] = [];
+    for (const { dto } of state.skills) {
+      const groups = new Map<string, FixtureRedeployMove[]>();
+      for (const row of dto.targets) {
+        const reachable = isFolderRow(row.tool) ? folderReachable(globalFolderOf(row.tool)) : isInstalled(row.tool);
+        if (!toolByKey(row.tool) || !reachable) continue;
+        const folderKey = servingFolder(toolByKey(row.tool)!.key);
+        const to = `${globalRoot(folderKey)}/${dto.name}`;
+        const key = rowKey(dto.id, row.tool);
+        if (statedRows.get(key)?.move.from !== row.target_path) statedRows.delete(key);
+        const facts = statedRows.get(key);
+        const stated = facts?.move;
+        if (row.target_path === to && !stated?.recordOnly) continue;
+        // A copy changed since it was deployed is asked about, never removed silently.
+        const edited = row.mode === "copy" && globalOccupant(row) === "foreign";
+        const move: FixtureRedeployMove = stated ?? {
+          rowId: `tgt-${dto.id}-${row.tool}`,
+          skillId: dto.id,
+          tool: row.tool,
+          from: row.target_path,
+          folderKey,
+          to,
+          ...(edited ? { edited } : {}),
+        };
+        if (!stated) derivedMoves.add(move);
+        const here = facts?.to === to ? facts.there : { occupied: foreignAt(to) >= 0 };
+        Object.assign(move, { occupied: undefined, newEntry: undefined, newContent: undefined, ...here });
+        Object.assign(move, { folderKey, to, joined: undefined });
+        groups.set(folderKey, [...(groups.get(folderKey) ?? []), move]);
+      }
+      for (const moves of groups.values()) {
+        // The row the run answers for: a deployed one first, and of those an edited one.
+        const rank = (move: FixtureRedeployMove) => (liveRow(move) ? 2 : 0) + (move.edited ? 1 : 0);
+        const [first, ...joined] = [...moves].sort((a, b) => rank(b) - rank(a));
+        if (joined.length > 0) first.joined = joined.map(({ rowId, tool, from }) => ({ rowId, tool, from }));
+        placed.push(first);
+      }
+    }
+    state.redeploy.moves = [...placed, ...state.redeploy.moves.filter((move) => move.projectId !== undefined)];
+  };
+  /** Every row a move carries, the one it answers for first. */
+  const rowsIn = (move: FixtureRedeployMove) => [
+    { rowId: move.rowId, tool: move.tool, from: move.from },
+    ...(move.joined ?? []),
+  ];
   /** Rust `redeploy::pending_in_project`'s harness entries: what a stale key becomes, and waits for. */
   function rekeyOf(project: FixtureProject, tool: string): ProjectViewDto["tools"][number]["rekey"] {
     const to = projectEntryKey(tool);
@@ -2389,6 +2521,7 @@ export function createFixtureBackend(
 
   /** Rust `redeploy::preview`: the moves still to make and the journal still owed, per scope. */
   const redeployPreview = (): RedeployPreview => {
+    placeMoves();
     const moves = state.redeploy.moves.filter((move) => isPlanned(move) && !folderGone(move));
     const entries = [...state.projects.flatMap(staleProjectTools).map((entry) => entry.from), ...retiredSelection()];
     const count = (scoped: FixtureRedeployMove[]) => {
@@ -2403,12 +2536,14 @@ export function createFixtureBackend(
         .map((move) => ["journal", move.entryId, move.from]),
       ...moves
         .filter((move) => !isBlocked(move))
-        .map((move) => ["move", move.projectId ?? null, move.rowId, move.tool, move.from, move.to, movesOnDisk(move)]),
+        .map((move) => ["move", move.projectId ?? null, rowsIn(move), move.to, movesOnDisk(move)]),
       ...state.projects.flatMap(staleProjectTools).map((entry) => ["entry", entry.project_id, entry.from, entry.to]),
       ...retiredSelection().map((from) => ["selected", from]),
     ].map((item) => JSON.stringify(item));
     const named = (onDisk: boolean) =>
-      moves.filter((move) => !isBlocked(move) && movesOnDisk(move) === onDisk).map((move) => move.tool);
+      moves
+        .filter((move) => !isBlocked(move) && movesOnDisk(move) === onDisk)
+        .flatMap((move) => rowsIn(move).map((row) => row.tool));
     return {
       global: count(moves.filter((move) => move.projectId === undefined)),
       projects: count(moves.filter((move) => move.projectId !== undefined)),
@@ -2418,6 +2553,18 @@ export function createFixtureBackend(
       record_harnesses: [...new Set([...named(false), ...entries])],
       fingerprint: work.sort().join("\n"),
     };
+  };
+
+  /**
+   * One row per folder: a global move's row takes the new place, and the rows that go
+   * there with it, or were there already, are the same Deployment.
+   */
+  const collapseInto = (move: FixtureRedeployMove, kept: StoredTarget) => {
+    const skill = state.skills.find((s) => s.dto.id === move.skillId);
+    if (!skill) return;
+    const gone = [move.folderKey, ...(move.joined ?? []).map((row) => row.tool)];
+    skill.dto.targets = skill.dto.targets.filter((row) => row === kept || !gone.includes(row.tool));
+    kept.target_path = move.to;
   };
 
   /** Rust `core::shown_copies`: what each edited-copy question showed, by the token issued for it. */
@@ -2438,9 +2585,10 @@ export function createFixtureBackend(
     answer.project_id === (move.projectId ?? null) &&
     answer.skill_id === move.skillId &&
     answer.folder_key === move.folderKey;
+  const rowIds = (move: FixtureRedeployMove) => rowsIn(move).map((row) => row.rowId).join();
   /** Rust `Planned::question`, and the token its occupied question carries. */
   const occupiedQuestion = (move: FixtureRedeployMove) =>
-    ["occupied", move.projectId ?? "", move.skillId, move.folderKey, move.rowId].join("\n");
+    ["occupied", move.projectId ?? "", move.skillId, move.folderKey, rowIds(move)].join("\n");
   const issueOccupied = (move: FixtureRedeployMove) => {
     const token = crypto.randomUUID();
     shownCopies.set(token, { question: occupiedQuestion(move), path: move.to, entry: move.newEntry, content: move.newContent });
@@ -2479,6 +2627,7 @@ export function createFixtureBackend(
     request: RedeployRequest,
     onProgress: ProgressSink<RedeployProgress>,
   ): Promise<RedeployResultDto> => {
+    placeMoves();
     // Rust: the work the offer showed, or nothing; a retry does what its answers name.
     if (request.request === "offered" && request.fingerprint !== redeployPreview().fingerprint)
       fail({ code: "REDEPLOY_PREVIEW_CHANGED" });
@@ -2606,7 +2755,7 @@ export function createFixtureBackend(
         folder_key: move.folderKey,
         path: move.to,
         cause: "correction" as const,
-        rows: [{ id: rowId, tool: move.tool, from: move.from, entry_id: null as string | null }],
+        rows: rowsIn(move).map((row) => ({ id: row.rowId, tool: row.tool, from: row.from, entry_id: null as string | null })),
         identity: null as string | null,
         overwritten: false,
       };
@@ -2619,6 +2768,8 @@ export function createFixtureBackend(
       }
       if (!movesOnDisk(move)) {
         if (stored) stored.tool = move.folderKey;
+        // A record that deployed nothing names the new place (Rust `pointed`).
+        if (stored && "target_path" in stored) collapseInto(move, stored);
         delete projectOf(move)?.places?.[rowId];
         report.moves.push({
           ...base,
@@ -2630,7 +2781,7 @@ export function createFixtureBackend(
       }
       // An answer names the move's rows and the place it showed (Rust
       // `execute`): another is stale, the move fails and nothing is touched.
-      if (answer && (answer.path !== move.to || answer.row_ids.join() !== rowId)) {
+      if (answer && (answer.path !== move.to || answer.row_ids.join() !== rowIds(move))) {
         remaining.push(move);
         report.moves.push({
           ...base,
@@ -2682,12 +2833,15 @@ export function createFixtureBackend(
       }
       const target = project ? undefined : skill?.dto.targets.find((t) => t.tool === move.tool);
       if (target) {
+        collapseInto(move, target);
         target.tool = move.folderKey;
-        target.target_path = move.to;
         target.synced_at = now();
       }
       const overwritten = answer?.decision === "overwrite" && move.occupied === true;
-      if (overwritten) move.occupied = false;
+      if (overwritten) {
+        move.occupied = false;
+        state.foreign = state.foreign.filter((f) => `${globalRoot(f.tool)}/${f.name}` !== move.to);
+      }
       // An answer asked ahead of this move: its row, the old copy's path and its token.
       const settled = answerNow(
         answers.find((a): a is EditedAnswer => a.question === "edited_copy" && a.entry_id === rowId && a.path === move.from && a.project_id === (move.projectId ?? null)),
@@ -2707,7 +2861,7 @@ export function createFixtureBackend(
         report.edited_copies.push(editedCopy(move));
         report.moves.push({
           ...base,
-          rows: [{ ...base.rows[0], entry_id: move.entryId }],
+          rows: [{ ...base.rows[0], entry_id: move.entryId }, ...base.rows.slice(1)],
           overwritten,
           status: { status: "left_old", edited: true },
         });
@@ -2765,34 +2919,35 @@ export function createFixtureBackend(
   // The same rule for a detected reader-only harness, its deploy dir being the
   // `.agents/skills` entry's (Rust `catalog::pairs_of`).
   const readerDuplicateReads = (reader: (typeof READER_REGISTRY)[number]): ToolInfoDto["duplicate_readers"] => {
-    if (!reader.duplicates || !reader.detected) return null;
+    if (!reader.duplicates || !isReaderDetected(reader.key)) return null;
     const keys = reader.duplicates.keys.filter((other) => isInstalled(other));
     return keys.length > 0 ? { keys, behaviour: reader.duplicates.behaviour } : null;
   };
 
-  const toolStatus = (): ToolStatusDto => {
+  const toolStatus = (recordDetected: boolean): ToolStatusDto => {
     const installed = TOOL_REGISTRY.filter((t) => isInstalled(t.key)).map((t) => t.key);
-    const newly = installed.filter((k) => !state.seenTools.includes(k));
-    state.seenTools = [...installed];
+    // Rust: a read that records nothing leaves a new harness to the one that announces it.
+    const newly = recordDetected ? installed.filter((k) => !state.seenTools.includes(k)) : [];
+    if (recordDetected) state.seenTools = [...installed];
     return {
       tools: TOOL_REGISTRY.map((t) => ({
         key: t.key,
         label: t.label,
         installed: isInstalled(t.key),
-        folder_key: globalFolderOf(t.key),
-        shared_with: globalSharers(t.key),
+        folder_key: servingFolder(t.key),
+        shared_with: TOOL_REGISTRY.filter((other) => ownFolderOf(other.key) === ownFolderOf(t.key)).map((other) => other.key),
         constituents: [],
         readers:
           t.key === VIRTUAL_GROUP_KEY
             ? READER_REGISTRY.map((r) => ({
                 key: r.key,
                 label: r.label,
-                installed: r.detected,
+                installed: isReaderDetected(r.key),
                 duplicate_readers: readerDuplicateReads(r),
               }))
             : [],
         placement: {
-          skills_dir: `~/${t.globalDir}`,
+          skills_dir: `~/${t.correctedDir ?? t.globalDir}`,
           detect_dirs: [`~/${fixtureDetectDir(t.globalDir)}`],
           supports_symlink: t.supportsSymlink ?? true,
         },
@@ -2991,8 +3146,7 @@ export function createFixtureBackend(
     },
     saveBothFolders: async (choice) => {
       await pause(60);
-      state.settings.both_folders = choice;
-      return settingsDto();
+      return saveBothFolders(choice);
     },
     saveFolderSelection: async (folders) => {
       await pause(60);
@@ -3019,9 +3173,9 @@ export function createFixtureBackend(
       return { finished: null, preview: redeployPreview() };
     },
     redeployDeployments: async (request, onProgress) => redeployDeployments(request, onProgress),
-    getToolStatus: async () => {
+    getToolStatus: async (recordDetected) => {
       await pause(80);
-      return toolStatus();
+      return toolStatus(recordDetected);
     },
     getProjectToolStatus: async () => {
       await pause(60);

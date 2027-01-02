@@ -24,7 +24,7 @@ import type {
   SyncStatus,
   UpdateSkip,
 } from "../bindings";
-import { READER_REGISTRY, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool, RETIRED_KEYS } from "./registry";
+import { DUPLICATE_READS, TOOL_REGISTRY, VIRTUAL_GROUP_KEY, type FixtureTool, RETIRED_KEYS } from "./registry";
 
 export const HOME = "/Users/alex";
 export const CENTRAL_DIR = `${HOME}/.skillshub`;
@@ -132,7 +132,7 @@ export type FixtureLocalFolder = {
   candidates: LocalSkillCandidate[];
 };
 
-export type ScenarioName = "rich" | "empty" | "first-run" | "failures" | "registry" | "redeploy";
+export type ScenarioName = "rich" | "empty" | "first-run" | "failures" | "registry" | "redeploy" | "harnesses";
 export const SCENARIOS: readonly ScenarioName[] = [
   "rich",
   "empty",
@@ -140,6 +140,7 @@ export const SCENARIOS: readonly ScenarioName[] = [
   "failures",
   "registry",
   "redeploy",
+  "harnesses",
 ];
 
 /**
@@ -156,6 +157,8 @@ export type FixtureRedeployMove = {
   from: string;
   folderKey: string;
   to: string;
+  /** The skill's other rows that end up in the same folder, and collapse into this one. */
+  joined?: { rowId: string; tool: string; from: string }[];
   /** A different folder stands at the new place: the first run asks. */
   occupied?: boolean;
   /** What that folder is and holds; another value once it was swapped or edited. */
@@ -176,7 +179,11 @@ export type FixtureRedeployMove = {
   oldContent?: string;
 };
 
-/** The redeploy's pending work: moves still to make, edited copies awaiting an answer. */
+/**
+ * The redeploy's pending work: moves still to make, edited copies awaiting an answer. A
+ * scenario states its projects' moves, and the global ones it has more to say about; the
+ * backend finds every other global one from the rows and the folder settings.
+ */
 export type FixtureRedeploy = {
   moves: FixtureRedeployMove[];
   awaiting: FixtureRedeployMove[];
@@ -187,6 +194,8 @@ export type FixtureState = {
   settings: AppSettings;
   /** Detected tools (global registry keys). */
   installedTools: string[];
+  /** Detected reader-only harnesses (`READER_REGISTRY` keys). */
+  detectedReaders: string[];
   /** Tools a previous `get_tool_status` already reported (newly-installed rule). */
   seenTools: string[];
   skills: FixtureSkill[];
@@ -274,9 +283,8 @@ export function globalSharers(key: string): string[] {
 }
 
 /**
- * The global Deployment folder a row keyed `key` describes and the folder
- * serving the harness `key` (Rust `placement::own_folder` /
- * `serving_folder`): `agents_skills` for `.agents`, `claude_code` for
+ * The global Deployment folder a row keyed `key` describes (Rust
+ * `placement::row_folder`): `agents_skills` for `.agents`, `claude_code` for
  * `.claude`, otherwise the first registry entry sharing the dir. An unknown
  * key stands for itself.
  */
@@ -295,9 +303,36 @@ export function isFolderRow(key: string): boolean {
   return toolByKey(key) !== undefined && globalFolderOf(key) === key;
 }
 
-/** Every registry key served by the global folder `folder`, in registry order. */
-export function folderHarnesses(folder: string): string[] {
-  return TOOL_REGISTRY.filter((tool) => globalFolderOf(tool.key) === folder).map((tool) => tool.key);
+/** The global folder a harness has of its own by the registry now (Rust `placement::own_folder`). */
+export function ownFolderOf(key: string): string {
+  const corrected = toolByKey(key)?.correctedDir;
+  if (corrected === undefined) return globalFolderOf(key);
+  return TOOL_REGISTRY.find((tool) => tool.globalDir === corrected)?.key ?? key;
+}
+
+/** The settings that decide which folder serves a harness (Rust `PlacementSettings`). */
+export type Placing = Pick<AppSettings, "prefer_shared_folders" | "both_folders">;
+
+/**
+ * The global Deployment folder serving the harness `key` (Rust
+ * `placement::global_serving_folder`): with the preference on, a shared folder it
+ * reads by default — the both-folders choice when it reads both — otherwise its own.
+ * A copy-only harness loads no link, so a shared folder never serves it.
+ */
+export function servingFolderOf(placing: Placing, key: string): string {
+  const own = ownFolderOf(key);
+  const tool = toolByKey(key);
+  if (!placing.prefer_shared_folders || tool?.supportsSymlink === false) return own;
+  const reads = (folder: string) => own === folder || (DUPLICATE_READS[tool?.key ?? key]?.keys.includes(folder) ?? false);
+  const agents = reads(VIRTUAL_GROUP_KEY);
+  const claude = reads("claude_code");
+  if (agents && claude) return placing.both_folders === "claude" ? "claude_code" : VIRTUAL_GROUP_KEY;
+  return agents ? VIRTUAL_GROUP_KEY : claude ? "claude_code" : own;
+}
+
+/** Every registry key the global folder `folder` serves, in registry order. */
+export function folderHarnesses(placing: Placing, folder: string): string[] {
+  return TOOL_REGISTRY.filter((tool) => servingFolderOf(placing, tool.key) === folder).map((tool) => tool.key);
 }
 
 /**
@@ -388,7 +423,7 @@ export function isProjectToolInstalled(state: FixtureState, key: string): boolea
       TOOL_REGISTRY.some(
         (tool) => tool.grouped && state.installedTools.includes(tool.key),
       ) ||
-      READER_REGISTRY.some((reader) => reader.detected)
+      state.detectedReaders.length > 0
     );
   }
   return state.installedTools.includes(key);
@@ -582,11 +617,13 @@ export function makeSkill(spec: SkillSpec, now: number, index: number): FixtureS
         : null;
   const targets: StoredTarget[] = [];
   const modeOf = (tool: string): SyncMode => (spec.copyTools?.includes(tool) ? "copy" : (spec.mode ?? "symlink"));
+  // A harness corrected into a shared folder is deployed to there: no move is left of it.
+  const folderOf = (tool: string) => (toolByKey(tool)?.correctedDir ? ownFolderOf(tool) : tool);
   const row = (tool: string, status: SyncStatus): StoredTarget => ({
-    tool,
+    tool: folderOf(tool),
     mode: modeOf(tool),
     status,
-    target_path: `${globalRoot(tool)}/${spec.name}`,
+    target_path: `${globalRoot(folderOf(tool))}/${spec.name}`,
     // Rust ownership (`owns_artifact`): a global `error` row is a deployed
     // target whose later sync failed (`SyncFailed` keeps `synced_at`; global
     // first sync records successes only), so it owns its path. A `disabled`
@@ -723,7 +760,8 @@ export function defaultSettings(
     git_cache_ttl_secs: 60,
     github_token_set: false,
     auto_sync_enabled: true,
-    // The fixture still places every Deployment in its harness's own folder.
+    // An install that turned the preference off, except where a scenario says otherwise:
+    // its rows are one per harness's own folder.
     prefer_shared_folders: false,
     both_folders: "agents",
     global_selected_tools: selected,

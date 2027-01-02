@@ -2,6 +2,7 @@ import { memo, useState, type ReactNode } from "react";
 import { Activity, ArrowUpCircle, Blocks, Palette, SlidersHorizontal } from "lucide-react";
 import type { TFunction } from "i18next";
 import type { AppUpdate } from "../../hooks/useAppUpdate";
+import type { FolderSettings } from "../../hooks/useFolderSettings";
 import type { Redeploy } from "../../hooks/useRedeploy";
 import type { SettingsState } from "../../hooks/useSettingsState";
 import type { LayerOf } from "../../hooks/useSurfaceState";
@@ -32,20 +33,17 @@ type SettingsDialogProps = {
   settings: SettingsState;
   /** The one update module. */
   update: Pick<AppUpdate, "status" | "version" | "notes" | "error" | "currentVersion" | "check" | "install" | "ignore">;
-  /** The sync world's policy and selection, as the panes show and change them. */
+  /** The sync world's auto-deploy policy. */
   deploy: {
     autoDeployEnabled: boolean;
     onAutoDeployChange: (enabled: boolean) => void;
-    /** The Effective global target set. */
-    selected: readonly string[];
-    scanSelectedOnly: boolean;
-    onSelectedChange: (toolId: string, selected: boolean) => void;
-    /** Save "scan only the selected harnesses" for Import. */
-    onScanSelectedOnlyChange: (scanSelectedOnly: boolean) => void;
   };
-  /** The Tool catalog's global list and labels. */
+  /** The folder settings (Harnesses pane). */
+  folders: FolderSettings;
+  /** The Tool catalog's global list, labels and folder reach. */
   toolStatus: ToolStatusDto | null;
   labelOf: (toolId: string) => string;
+  isFolderDetected: (folder: string) => boolean;
   /** The lifecycle's refusal in words (D19), or null. */
   blockedReason: string | null;
   /** What the redeploy has left to do, and its run (Harnesses pane). */
@@ -69,8 +67,10 @@ const SettingsDialog = ({
   settings,
   update,
   deploy,
+  folders,
   toolStatus,
   labelOf,
+  isFolderDetected,
   blockedReason,
   redeploy,
   progress,
@@ -95,13 +95,11 @@ const SettingsDialog = ({
     ),
     harnesses: (
       <HarnessesPane
+        folders={folders}
         toolStatus={toolStatus}
         labelOf={labelOf}
-        selected={deploy.selected}
-        scanSelectedOnly={deploy.scanSelectedOnly}
+        isFolderDetected={isFolderDetected}
         autoDeployEnabled={deploy.autoDeployEnabled}
-        onSelectedChange={deploy.onSelectedChange}
-        onScanSelectedOnlyChange={deploy.onScanSelectedOnlyChange}
         onOpenGeneral={() => onPaneChange("general")}
         blockedReason={blockedReason}
         redeploy={redeploy}

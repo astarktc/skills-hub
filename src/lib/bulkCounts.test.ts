@@ -9,7 +9,6 @@ import {
   disableCounts,
   enableConfirmLines,
   enableCounts,
-  harnessArrivals,
   syncCounts,
   updateCounts,
   type AssignmentsOf,
@@ -227,22 +226,6 @@ describe("syncCounts", () => {
       added: 3, // fresh:amp, fresh:claude, there:claude
     });
   });
-});
-
-describe("harnessArrivals (D48)", () => {
-  it("counts the enabled, locatable skills with no deployment on the harness yet", () => {
-    const skills = [
-      skill("fresh", [target("claude")]),
-      skill("failedThere", [target("cursor", "error", false)]),
-      skill("deployed", [target("cursor")]),
-      skill("outOfDate", [target("cursor", "stale")]),
-      skill("pairOff", [target("cursor", "disabled")]),
-      skill("skillOff", [], { disabled_at: 5 }),
-      skill("gone", [], { unlocatable: "central_missing" }),
-    ];
-    expect(harnessArrivals(skills, "cursor").map((s) => s.id)).toEqual(["fresh", "failedThere"]);
-  });
-
 });
 
 describe("updateCounts", () => {

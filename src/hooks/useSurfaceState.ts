@@ -2,8 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { RepointKind } from "../lib/skillPresentation";
 import type { OverwriteChoice, OverwriteRow } from "../lib/overwriteAsk";
 import type { DeleteSettlement } from "../lib/reportOutcome";
-import type { LibraryMovePreview, RedeployPreview } from "../components/skills/types";
-import type { DuplicatePair } from "../lib/harnessPresentation";
+import type { LibraryMovePreview, OwnFolderChoice, RedeployPreview } from "../components/skills/types";
 import {
   legacySettingsLink,
   type SettingsField,
@@ -128,11 +127,11 @@ export type AskRequest =
    */
   | { kind: "overwrite"; rows: OverwriteRow[]; afterCancel?: boolean }
   /**
-   * D48: a harness just turned on with auto-deploy on — deploy the library's
-   * `count` skills to it now? `duplicates`: the cross-read pairs turning it on
-   * completes (round 20 ticket 02), repeated as one warning line.
+   * Turning the shared-folder preference off (round 20 Q30): which harnesses get
+   * their own folder. Every one starts ticked but `unticked`, what the operator
+   * had unticked when it had to be asked again.
    */
-  | { kind: "deployHarness"; toolKey: string; toolLabel: string; count: number; duplicates: DuplicatePair[] }
+  | { kind: "ownFolders"; choices: readonly OwnFolderChoice[]; unticked: readonly string[] }
   /** Move Library folder (round 20 #03): the backend's preview of the move, to confirm. */
   | { kind: "moveLibrary"; preview: LibraryMovePreview };
 
@@ -152,10 +151,16 @@ export type AskAnswer = "confirmed" | "declined" | "dismissed";
  */
 export type RowChoices = { choices: readonly OverwriteChoice[] };
 
+/** The own-folders ask's answer: the harnesses (by key) left without a folder of their own. */
+export type OwnFolderTicks = { unticked: readonly string[] };
+
 /** What an ask of kind `K` resolves with. */
 export type AskAnswerOf<K extends AskRequest["kind"]> = K extends "overwrite"
   ? AskAnswer | RowChoices
-  : AskAnswer;
+  : K extends "ownFolders"
+    ? Exclude<AskAnswer, "confirmed"> | OwnFolderTicks
+    : AskAnswer;
+type AnyAnswer = AskAnswerOf<AskRequest["kind"]>;
 
 export type DialogLayer = DialogState | AskLayer;
 export type DialogKind = DialogLayer["kind"];
@@ -175,7 +180,7 @@ export type SurfaceValue = {
   selection: Readonly<Record<SelectionSurface, ReadonlySet<string>>>;
 };
 
-const ASK_KINDS: ReadonlySet<DialogKind> = new Set(["sharedDir", "overwrite", "deployHarness", "moveLibrary"]);
+const ASK_KINDS: ReadonlySet<DialogKind> = new Set(["sharedDir", "overwrite", "ownFolders", "moveLibrary"]);
 const isAsk = (layer: DialogLayer): layer is AskLayer => ASK_KINDS.has(layer.kind);
 
 const DEFAULT_ROUTE: Route = { area: "skills", focused: null };
@@ -325,10 +330,10 @@ export function useSurfaceState() {
   // previous call produced (several transitions can run in one handler), and
   // side effects (settling asks, writing history) stay out of updaters.
   const valueRef = useRef(value);
-  const resolvers = useRef(new Map<number, (answer: AskAnswer | RowChoices) => void>());
+  const resolvers = useRef(new Map<number, (answer: AnyAnswer) => void>());
   const nextAskId = useRef(1);
 
-  const settle = useCallback((askId: number, answer: AskAnswer | RowChoices) => {
+  const settle = useCallback((askId: number, answer: AnyAnswer) => {
     const resolve = resolvers.current.get(askId);
     if (!resolve) return;
     resolvers.current.delete(askId);
@@ -555,8 +560,8 @@ export function useSurfaceState() {
    * newer ask of the same kind dismisses the one it displaces.
    */
   const askAnyKind = useCallback(
-    (request: AskRequest): Promise<AskAnswer | RowChoices> =>
-      new Promise<AskAnswer | RowChoices>((resolve) => {
+    (request: AskRequest): Promise<AnyAnswer> =>
+      new Promise<AnyAnswer>((resolve) => {
         const askId = nextAskId.current++;
         const layer = { ...request, askId } as AskLayer;
         resolvers.current.set(askId, resolve);
@@ -572,7 +577,7 @@ export function useSurfaceState() {
     request: R,
   ) => Promise<AskAnswerOf<R["kind"]>>;
   const answer = useCallback(
-    (askId: number, answer: AskAnswer | RowChoices) => {
+    (askId: number, answer: AnyAnswer) => {
       settle(askId, answer);
       const prev = valueRef.current;
       const stack = prev.stack.filter((l) => !(isAsk(l) && l.askId === askId));

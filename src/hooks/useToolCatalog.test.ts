@@ -4,7 +4,7 @@
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ToolInfoDto, ToolStatusDto } from "../components/skills/types";
+import type { GlobalFolderCatalog, ToolInfoDto, ToolStatusDto } from "../components/skills/types";
 
 vi.mock("../lib/tauri", () => ({
   isTauri: true,
@@ -207,5 +207,94 @@ describe("useToolCatalog", () => {
     expect(result.current.tools).toEqual([]);
     expect(result.current.installedToolIds).toEqual([]);
     warn.mockRestore();
+  });
+});
+
+describe("useToolCatalog folder cards", () => {
+  const FOLDERS: GlobalFolderCatalog = { selection: "configured", folders: [], seen_twice: [], own_folder_choices: [] };
+
+  it("re-reads the cards and who serves each harness together, recording no detection", async () => {
+    let status = GLOBAL;
+    mockInvoke.mockImplementation((command) =>
+      Promise.resolve(command === "getGlobalFolders" ? FOLDERS : status),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    expect(result.current.folderCatalog).toBeNull();
+
+    status = { ...GLOBAL, tools: [{ ...toolInfo("cursor"), folder_key: "agents" }], newly_installed: [] };
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.folderCatalog).toBe(FOLDERS);
+    expect(result.current.folderOf("cursor")).toBe("agents");
+    // What the startup read announced stays announced; the re-read uses up no new harness.
+    expect(result.current.toolStatus?.newly_installed).toEqual(["cursor"]);
+    expect(mockInvoke.mock.calls.filter(([command]) => command === "getToolStatus")).toEqual([
+      ["getToolStatus", true],
+      ["getToolStatus", false],
+    ]);
+  });
+
+  // Pi regrouped by a save: the cards and the status are read apart, and either can fail.
+  it("shows who serves a harness now though the cards could not be read", async () => {
+    let pi = "pi";
+    mockInvoke.mockImplementation((command) =>
+      command === "getGlobalFolders"
+        ? Promise.reject({ code: "OTHER", message: "busy" })
+        : Promise.resolve({ ...GLOBAL, tools: [{ ...toolInfo("pi"), folder_key: pi }] }),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await waitFor(() => expect(result.current.folderOf("pi")).toBe("pi"));
+    pi = "agents_skills";
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.folderOf("pi")).toBe("agents_skills");
+    expect(result.current.folderCatalog).toBeNull();
+    expect(result.current.folderError).toEqual({ code: "OTHER", message: "busy" });
+  });
+
+  it("drops who served a harness when that could not be read again, until it is", async () => {
+    let fails = false;
+    mockInvoke.mockImplementation((command) => {
+      if (command === "getGlobalFolders") return Promise.resolve(FOLDERS);
+      return fails
+        ? Promise.reject({ code: "OTHER", message: "busy" })
+        : Promise.resolve({ ...GLOBAL, tools: [{ ...toolInfo("pi"), folder_key: fails ? "pi" : "agents_skills" }] });
+    });
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    fails = true;
+    await act(async () => {
+      expect(await result.current.refreshFolders()).toBeNull();
+    });
+    expect(result.current.toolStatus).toBeNull();
+    expect(result.current.folderCatalog).toBeNull();
+    expect(result.current.folderError).toEqual({ code: "OTHER", message: "busy" });
+    fails = false;
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.folderOf("pi")).toBe("agents_skills");
+    expect(result.current.toolStatus?.newly_installed).toEqual(["cursor"]);
+    expect(result.current.folderError).toBeNull();
+  });
+
+  it("an older answer never replaces a newer one", async () => {
+    const answers: ((folders: GlobalFolderCatalog) => void)[] = [];
+    mockInvoke.mockImplementation((command) =>
+      command === "getGlobalFolders"
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve(GLOBAL),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await act(async () => {
+      const reads = [result.current.refreshFolders(), result.current.refreshFolders()];
+      answers[1](FOLDERS);
+      answers[0]({ ...FOLDERS, selection: "corrupt" });
+      await Promise.all(reads);
+    });
+    expect(result.current.folderCatalog?.selection).toBe("configured");
   });
 });

@@ -31,7 +31,7 @@ import OverwriteModal from "./components/skills/modals/OverwriteModal";
 import UpdateDialog from "./components/shared/UpdateDialog";
 import SettingsDialog from "./components/settings/SettingsDialog";
 import ShortcutsDialog from "./components/settings/ShortcutsDialog";
-import DeployHarnessAsk from "./components/settings/DeployHarnessAsk";
+import OwnFoldersAsk from "./components/settings/OwnFoldersAsk";
 import MoveLibraryAsk from "./components/settings/MoveLibraryAsk";
 import ProjectsPage from "./components/projects/ProjectsPage";
 import { useProjectState } from "./components/projects/useProjectState";
@@ -44,7 +44,7 @@ import { useStatusReporter } from "./hooks/useStatusReporter";
 import { useHeldRefusal } from "./hooks/useHeldRefusal";
 import { useSyncOrchestration } from "./hooks/useSyncOrchestration";
 import { useToolCatalog } from "./hooks/useToolCatalog";
-import { useHarnessSelection } from "./hooks/useHarnessSelection";
+import { useFolderSettings } from "./hooks/useFolderSettings";
 import { useNewHarnessesDeploy } from "./hooks/useNewHarnessesDeploy";
 import { useRedeploy } from "./hooks/useRedeploy";
 import RedeployOfferDialog from "./components/settings/RedeployOfferDialog";
@@ -169,7 +169,7 @@ function App() {
 
   // The Synced strip's Tools: the effective target set, in registry order,
   // labelled by the Tool catalog (never a raw key).
-  const { tools: catalogTools, toolLabelById, installedToolIds, toolStatus, isFolderDetected } = catalog;
+  const { tools: catalogTools, toolLabelById, installedToolIds, isFolderDetected } = catalog;
   const { effectiveSyncTargetIds: stripTargetIds } = sync;
   const stripTools = useMemo(() => {
     const wanted = new Set(stripTargetIds);
@@ -181,7 +181,6 @@ function App() {
     return [...known.map((tool) => ({ id: tool.id, label: tool.label, folder: tool.folder })), ...unknown];
   }, [catalogTools, stripTargetIds, toolLabelById]);
   const labelOfTool = useCallback((id: string) => toolLabelById[id] ?? id, [toolLabelById]);
-  const toolInfos = useMemo(() => toolStatus?.tools ?? [], [toolStatus]);
   const isToolDetected = useCallback((id: string) => installedToolIds.includes(id), [installedToolIds]);
 
   // The skill action door: every verb on a skill (card, detail, toolbar,
@@ -200,17 +199,9 @@ function App() {
     order: visibleOrder,
   });
 
-  // Settings → Harnesses' switch (D48): save, then — auto-deploy on — ask once.
-  const harnessSelection = useHarnessSelection({
-    sync,
-    installed: installedToolIds,
-    catalog: toolInfos,
-    skills: library.managedSkills,
-    labelOf: labelOfTool,
-    surface,
-    actions,
-    reporter,
-  });
+  // Settings → Harnesses: the folders that are on and the rule that serves a harness
+  // from one. Saving is for future Deployments; nothing is deployed or moved by it.
+  const folderSettings = useFolderSettings({ t, reporter, surface, catalog, sync });
 
   const {
     loading,
@@ -584,14 +575,21 @@ function App() {
   );
   // The pane states what is left to do as it opens, not as it was at launch.
   const harnessesShown = surface.layer("settings")?.pane === "harnesses";
+  // So are the folders' cards. What has to move follows which folder serves a harness
+  // (`placement`), so a save of that rule reads the work again; it never runs any.
+  const { load: loadFolders } = folderSettings;
+  const { placement: savedPlacement } = sync;
+  useEffect(() => {
+    if (harnessesShown) void loadFolders();
+  }, [harnessesShown, loadFolders]);
   useEffect(() => {
     if (harnessesShown) void refreshRedeploy();
-  }, [harnessesShown, refreshRedeploy]);
+  }, [harnessesShown, refreshRedeploy, savedPlacement]);
 
   // The two asks render from the surface stack and answer through it.
   const sharedDirAsk = surface.pendingAsk("sharedDir");
   const overwriteAsk = surface.pendingAsk("overwrite");
-  const deployHarnessAsk = surface.pendingAsk("deployHarness");
+  const ownFoldersAsk = surface.pendingAsk("ownFolders");
   const moveLibraryAsk = surface.pendingAsk("moveLibrary");
 
   // A dialog whose own action runs shows the header progress at its foot:
@@ -842,11 +840,9 @@ function App() {
         deploy={{
           autoDeployEnabled: sync.autoSyncEnabled,
           onAutoDeployChange: sync.handleAutoSyncToggle,
-          selected: effectiveSyncTargetIds,
-          scanSelectedOnly: sync.scanSelectedToolsOnly,
-          onSelectedChange: harnessSelection.select,
-          onScanSelectedOnlyChange: (scanSelectedOnly) => void sync.saveToolConfig({ scanSelectedOnly }),
         }}
+        folders={folderSettings}
+        isFolderDetected={isFolderDetected}
         toolStatus={catalog.toolStatus}
         labelOf={labelOfTool}
         blockedReason={blockedReason}
@@ -864,7 +860,7 @@ function App() {
         t={t}
       />
 
-      <DeployHarnessAsk pending={deployHarnessAsk} labelOf={labelOfTool} t={t} />
+      <OwnFoldersAsk pending={ownFoldersAsk} labelOf={labelOfTool} t={t} />
       <MoveLibraryAsk pending={moveLibraryAsk} t={t} />
 
       <ShortcutsDialog

@@ -1,34 +1,35 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel, Label, Select } from "@/components/ui/field";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
-import type { ReaderHarnessDto, ToolInfoDto, ToolStatusDto } from "../skills/types";
-import {
-  duplicatePairs,
-  duplicateWarning,
-  harnessListGroups,
-  type UndetectedReader,
-} from "../../lib/harnessPresentation";
+import { describeCommandError } from "../../commandError";
+import { useFocusHandover } from "../../hooks/useFocusHandover";
+import type { FolderSettings } from "../../hooks/useFolderSettings";
 import type { Redeploy } from "../../hooks/useRedeploy";
-import { PaneHeader, SettingGroup } from "./PaneDialog";
+import {
+  breakingFolders,
+  folderGroups,
+  folderTitle,
+  preferredFolderOff,
+  seenTwiceLines,
+} from "../../lib/folderPresentation";
+import type { FolderCard, ToolInfoDto, ToolStatusDto } from "../skills/types";
+import { PaneHeader, SettingGroup, SettingRow } from "./PaneDialog";
 
 type HarnessesPaneProps = {
-  /** The Tool catalog's global list (`useToolCatalog`): every row comes from it, never a hand-written list. */
+  /** The folder settings: the cards, what each control shows, and its save. */
+  folders: FolderSettings;
+  /** The Tool catalog's global list: each harness's registry facts, for a card's details. */
   toolStatus: ToolStatusDto | null;
   labelOf: (toolId: string) => string;
-  /** The Effective global target set: the saved selection, else every detected harness. */
-  selected: readonly string[];
-  scanSelectedOnly: boolean;
+  /** Whether something on this computer reaches the folder (the Tool catalog). */
+  isFolderDetected: (folder: string) => boolean;
   autoDeployEnabled: boolean;
-  /** Save one harness on or off (D48's ask follows turning one on, when auto-deploy is on). */
-  onSelectedChange: (toolId: string, selected: boolean) => void;
-  /** Save "scan only the selected harnesses" for Import. */
-  onScanSelectedOnlyChange: (scanSelectedOnly: boolean) => void;
   /** Show the General pane (where Auto-deploy is switched). */
   onOpenGeneral: () => void;
   /** Why every mutation control here is held while an action runs (D19) — a save included — or null. */
@@ -36,79 +37,64 @@ type HarnessesPaneProps = {
   /**
    * The redeploy (round 20 #108): what is left to do, in words
    * (`redeployLineCopy`), and the run. A declined launch offer stays reachable
-   * here.
+   * here. It is every pending move there is, never "apply what I just changed".
    */
   redeploy: { line: Redeploy["line"]; onRun: () => void };
   t: TFunction;
 };
 
 /**
- * Settings → Harnesses (D47; replaces Configure harnesses): one expandable
- * row per detected harness of the Tool catalog, in catalog order — name,
- * detected, and the selection switch (the saved global selection, i.e. where
- * your skills are deployed; saves as it changes). Expanded: the global skills
- * folder in use (and the harnesses sharing it), how it is deployed to (the
- * registry's capability) and the folders it is detected by. A folder read by
- * reader-only harnesses (`.agents/skills`) lists its detected ones under its
- * row — "Read by", with no switch: they have no folder of their own, so
- * deploying to the folder is deploying to them.
+ * Settings → Harnesses (round 20 ticket 12, prototype C with Q31): one **folder
+ * card** per global Deployment folder, one switch per card. A harness sees every
+ * folder it reads, so a switch per harness could not do what it says; a card is titled
+ * by its folder and names who it serves, who can only read it there, and who else sees
+ * it. Undetected harnesses sit in a closed group inside their card; a folder nothing
+ * here is served by sits in the closed "Not detected" group at the end.
  *
- * Every undetected harness — a selected one included (its row explains why it
- * is listed and offers "Remove from selection"), reader-only ones too — sits
- * in one "Not detected (N)" group, closed whenever the pane mounts (Settings
- * opening) and never persisted (round 20 ticket 02).
+ * What a harness does with a skill it finds in several of the folders that are on is
+ * said once, in "Seen twice" — a card is amber only when one of them can't invoke such
+ * a skill. Above the cards, the rule that decides which folder serves a harness: the
+ * shared-folder preference (turning it off asks, `OwnFoldersAsk`) and the both-folders
+ * choice. The Import scan scope is its own section: it decides what Import reviews.
  *
- * A row whose harness takes part in a cross-read pair with both harnesses
- * selected says so on one line (`harnessPresentation.duplicateWarning`, from
- * the backend's `duplicate_readers`); nothing is deselected. The Import scan
- * scope is its own section: it decides what Import reviews, never where
- * skills go. Auto-deploy's state shows here, where it acts (D49).
+ * Every control saves for future Deployments and touches nothing deployed
+ * (`useFolderSettings`).
  */
 export function HarnessesPane({
+  folders,
   toolStatus,
   labelOf,
-  selected,
-  scanSelectedOnly,
+  isFolderDetected,
   autoDeployEnabled,
-  onSelectedChange,
-  onScanSelectedOnlyChange,
   onOpenGeneral,
   blockedReason,
   redeploy,
   t,
 }: HarnessesPaneProps) {
-  const [undetectedOpen, setUndetectedOpen] = useState(false);
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const listId = useId();
-  const all = toolStatus?.tools ?? [];
-  const installed = toolStatus?.installed ?? [];
-  const selectedSet = new Set(selected);
-  const groups = harnessListGroups(all);
-  const pairs = duplicatePairs(all, selectedSet);
-  const selectedCount = all.filter((tool) => selectedSet.has(tool.key)).length;
-  const undetectedSelected = groups.undetected.tools.filter((tool) => selectedSet.has(tool.key)).length;
+  const { cards, repair } = folders;
+  const groups = folderGroups(cards ?? [], isFolderDetected);
+  const twice = seenTwiceLines(folders.seenTwice, cards ?? [], labelOf, t);
+  const breaking = breakingFolders(folders.seenTwice);
+  const held = {
+    disabled: blockedReason !== null,
+    focusableWhenDisabled: true,
+    title: blockedReason ?? undefined,
+  };
 
-  const toggleExpanded = (key: string) =>
-    setExpanded((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+  /** Where focus goes when a part above the cards leaves with the button that held it. */
+  const headingRef = useRef<HTMLHeadingElement>(null);
 
-  const row = (tool: ToolInfoDto, readers: readonly ReaderHarnessDto[]) => (
-    <HarnessRow
-      key={tool.key}
-      tool={tool}
-      label={labelOf(tool.key)}
+  const card = (entry: FolderCard) => (
+    <FolderCardItem
+      key={entry.key}
+      card={entry}
+      breaks={breaking.has(entry.key)}
+      detected={groups.detected.includes(entry)}
+      tools={toolStatus?.tools ?? []}
       labelOf={labelOf}
-      readers={readers}
-      selected={selectedSet.has(tool.key)}
-      expanded={expanded.has(tool.key)}
-      warning={duplicateWarning(pairs, tool.key, labelOf, t)}
-      onToggleExpanded={() => toggleExpanded(tool.key)}
-      onSelectedChange={(on) => onSelectedChange(tool.key, on)}
-      blockedReason={blockedReason}
+      onChange={(on) => void folders.setFolder(entry.key, on)}
+      held={held}
       t={t}
     />
   );
@@ -118,16 +104,20 @@ export function HarnessesPane({
       <PaneHeader
         title={t("settingsDialog.panes.harnesses")}
         description={t("settingsDialog.harnesses.description")}
-        note={t("settingsDialog.autoSaves")}
+        note={repair ? undefined : t("settingsDialog.autoSaves")}
       />
       <div className="flex flex-col gap-1.5">
-        <p className="m-0 text-sm text-foreground">
-          {t("settingsDialog.harnesses.summary", {
-            selected: selectedCount,
-            total: all.length,
-            detected: installed.length,
-          })}
-        </p>
+        {cards && !repair ? (
+          <p className="m-0 text-sm text-foreground">
+            {t("settingsDialog.harnesses.summary", {
+              folders: t("settingsDialog.harnesses.foldersOn", { count: cards.filter((entry) => entry.on).length }),
+              // Each detected harness is served by exactly one folder.
+              harnesses: t("settingsDialog.harnesses.detected", {
+                count: cards.reduce((sum, entry) => sum + entry.served.length + entry.reader_only.length, 0),
+              }),
+            })}
+          </p>
+        ) : null}
         <p className="m-0 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
           <span>
             {autoDeployEnabled ? t("settingsDialog.harnesses.autoDeployOn") : t("settingsDialog.harnesses.autoDeployOff")}
@@ -136,95 +126,118 @@ export function HarnessesPane({
             {t("settingsDialog.harnesses.autoDeployLink")}
           </Button>
         </p>
-        <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.harnesses.offKeeps")}</p>
+        <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.harnesses.futureOnly")}</p>
       </div>
 
       {redeploy.line ? (
         <div className="flex items-start justify-between gap-4 rounded-lg border border-border px-3 py-2.5">
           <div className="flex min-w-0 flex-col gap-0.5">
-            <p className="m-0 text-sm font-medium text-foreground">
-              {redeploy.line.line}
-            </p>
+            <p className="m-0 text-sm font-medium text-foreground">{redeploy.line.line}</p>
             {redeploy.line.hints.map((hint) => (
               <p key={hint} className="m-0 text-xs text-muted-foreground">
                 {hint}
               </p>
             ))}
+            {redeploy.line.action ? (
+              <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.harnesses.moveScope")}</p>
+            ) : null}
           </div>
           {redeploy.line.action ? (
-            <Button
-              variant="outline"
-              tone="accent"
-              size="sm"
-              className="shrink-0"
-              onClick={redeploy.onRun}
-              disabled={blockedReason !== null}
-              focusableWhenDisabled
-              title={blockedReason ?? undefined}
-            >
+            <Button variant="outline" tone="accent" size="sm" className="shrink-0" onClick={redeploy.onRun} {...held}>
               {redeploy.line.action}
             </Button>
           ) : null}
         </div>
       ) : null}
 
+      <FolderRule folders={folders} blockedReason={blockedReason} t={t} />
+
       <section className="flex flex-col gap-2" aria-labelledby={`${listId}-heading`}>
-        <h4 id={`${listId}-heading`} className="m-0 text-xs font-medium text-faint">
-          {t("settingsDialog.harnesses.list")}
+        <h4 ref={headingRef} tabIndex={-1} id={`${listId}-heading`} className="m-0 text-xs font-medium text-faint">
+          {t("settingsDialog.folders.list")}
         </h4>
-        {groups.detected.length === 0 ? (
+        {repair ? (
+          <LeavingPart
+            focusTo={headingRef}
+            data-folder-repair=""
+            className="flex items-start justify-between gap-4 rounded-lg border border-stale px-3 py-2.5"
+          >
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <p className="m-0 flex items-start gap-1.5 text-sm font-medium text-foreground">
+                <TriangleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-stale" />
+                {t("settingsDialog.folders.repair.title")}
+              </p>
+              <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.folders.repair.body")}</p>
+            </div>
+            <Button variant="solid" tone="accent" size="sm" className="shrink-0" onClick={() => void repair.save()} {...held}>
+              {t("settingsDialog.folders.repair.save", { count: repair.count })}
+            </Button>
+          </LeavingPart>
+        ) : null}
+        {folders.error ? (
+          <LeavingPart focusTo={headingRef} className="flex items-start justify-between gap-4">
+            <p role="alert" className="m-0 text-sm text-failed">
+              {t("settingsDialog.folders.readFailed", { reason: describeCommandError(folders.error, t) })}
+            </p>
+            <Button size="sm" className="shrink-0" onClick={() => void folders.load()}>
+              {t("settingsDialog.folders.retry")}
+            </Button>
+          </LeavingPart>
+        ) : !cards ? (
+          <p role="status" className="m-0 text-sm text-muted-foreground">
+            {t("settingsDialog.folders.loading")}
+          </p>
+        ) : groups.detected.length === 0 ? (
           <p className="m-0 text-sm text-muted-foreground">{t("settingsDialog.harnesses.noMatches")}</p>
         ) : (
-          <ul className="m-0 flex list-none flex-col divide-y divide-border rounded-lg border border-border p-0">
-            {groups.detected.map((entry) => row(entry.tool, entry.readers))}
-          </ul>
+          <CardList>{groups.detected.map(card)}</CardList>
         )}
-        {groups.undetected.count > 0 ? (
-          <div className="flex flex-col gap-2">
-            <Button
-              variant="ghost"
-              className="self-start"
-              aria-expanded={undetectedOpen}
-              aria-controls={`${listId}-undetected`}
-              onClick={() => setUndetectedOpen((open) => !open)}
-            >
-              <ChevronRight aria-hidden="true" className={cn(undetectedOpen && "rotate-90")} />
-              {t("settingsDialog.harnesses.notDetectedGroup", { count: groups.undetected.count })}
-              {undetectedSelected > 0 ? (
+        {groups.undetected.length > 0 ? (
+          <Disclosure
+            label={t("settingsDialog.folders.notDetected", { count: groups.undetected.length })}
+            badge={
+              groups.undetectedOn > 0 ? (
                 <Badge variant="soft" tone="stale">
-                  {t("settingsDialog.harnesses.notDetectedSelected", { count: undetectedSelected })}
+                  {t("settingsDialog.folders.notDetectedOn", { count: groups.undetectedOn })}
                 </Badge>
-              ) : null}
-            </Button>
-            {undetectedOpen ? (
-              <ul
-                id={`${listId}-undetected`}
-                className="m-0 flex list-none flex-col divide-y divide-border rounded-lg border border-border p-0"
-              >
-                {groups.undetected.tools.map((tool) => row(tool, []))}
-                {groups.undetected.readers.map((reader) => (
-                  <UndetectedReaderRow key={reader.key} reader={reader} labelOf={labelOf} t={t} />
-                ))}
-              </ul>
-            ) : (
-              <div id={`${listId}-undetected`} hidden />
-            )}
-          </div>
+              ) : null
+            }
+          >
+            <CardList>{groups.undetected.map(card)}</CardList>
+          </Disclosure>
         ) : null}
       </section>
+
+      {twice.length > 0 ? (
+        <section data-seen-twice className="flex flex-col gap-2" aria-labelledby={`${listId}-twice`}>
+          <h4 id={`${listId}-twice`} className="m-0 text-xs font-medium text-faint">
+            {t("settingsDialog.folders.twiceTitle", { count: twice.length })}
+          </h4>
+          <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.folders.twiceHint")}</p>
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            {twice.map((line) => (
+              <li
+                key={line.harness}
+                className={cn("flex items-start gap-1.5 text-xs", line.breaks ? "text-stale" : "text-foreground")}
+              >
+                {line.breaks ? <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" /> : null}
+                {line.text}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
 
       <SettingGroup title={t("settingsDialog.harnesses.scanTitle")}>
         <Field className="flex-row items-start gap-2 py-3">
           <Checkbox
             className="mt-0.5"
-            checked={scanSelectedOnly}
-            onCheckedChange={(checked) => onScanSelectedOnlyChange(checked)}
-            disabled={blockedReason !== null}
-            focusableWhenDisabled
-            title={blockedReason ?? undefined}
+            checked={folders.scanSelectedOnly}
+            onCheckedChange={(checked) => void folders.setScanSelectedOnly(checked)}
+            {...held}
           />
           <div className="flex min-w-0 flex-col gap-1">
-            <FieldLabel>{t("globalToolConfigScanSelectedOnly")}</FieldLabel>
+            <FieldLabel>{t("settingsDialog.harnesses.scanSelectedOnly")}</FieldLabel>
             <FieldDescription>{t("settingsDialog.harnesses.scanHint")}</FieldDescription>
           </div>
         </Field>
@@ -233,171 +246,221 @@ export function HarnessesPane({
   );
 }
 
-function HarnessRow({
-  tool,
-  label,
-  labelOf,
-  readers,
-  selected,
-  expanded,
-  warning,
-  onToggleExpanded,
-  onSelectedChange,
+/** How a control waits while an action runs (D19): focusable, with the reason. */
+type Held = { disabled: boolean; focusableWhenDisabled: boolean; title: string | undefined };
+
+/** Which folder serves a harness: the shared-folder preference and, while it is on, the both-folders choice. */
+function FolderRule({
+  folders,
   blockedReason,
   t,
-}: {
-  tool: ToolInfoDto;
-  label: string;
-  labelOf: (toolId: string) => string;
-  /** The detected reader-only harnesses listed under this row ("Read by"). */
-  readers: readonly ReaderHarnessDto[];
-  selected: boolean;
-  expanded: boolean;
-  /** The cross-read warning line, when a pair with both harnesses selected involves this one. */
-  warning: string | null;
-  onToggleExpanded: () => void;
-  onSelectedChange: (selected: boolean) => void;
-  blockedReason: string | null;
-  t: TFunction;
-}) {
-  const detailsId = useId();
-  /** The row's disclosure: where focus goes when Remove (which then unmounts) is pressed. */
-  const disclosureRef = useRef<HTMLButtonElement>(null);
-  const detected = tool.installed;
-  const stray = selected && !detected;
-  const placement = tool.placement;
-  const sharers = tool.shared_with.filter((key) => key !== tool.key).map(labelOf);
+}: Pick<HarnessesPaneProps, "folders" | "blockedReason" | "t">) {
+  const preferId = useId();
+  const { preferShared, bothFolders, cards, repair } = folders;
+  // Not known while the settings could not be read: a guessed switch would be a lie.
+  if (preferShared === null || bothFolders === null) return null;
+  const off = cards && !repair ? preferredFolderOff(cards, bothFolders) : null;
   return (
-    <li data-harness-row={tool.key}>
-      <div className="flex h-row items-center gap-3 pr-3 pl-1">
-        <Button
-          variant="ghost"
-          className="min-w-0 flex-1 justify-start"
-          ref={disclosureRef}
-          aria-expanded={expanded}
-          aria-controls={detailsId}
-          onClick={onToggleExpanded}
-        >
-          <ChevronRight aria-hidden="true" className={cn(expanded && "rotate-90")} />
-          <span className="truncate">{label}</span>
-        </Button>
-        <Badge variant={stray ? "soft" : detected ? "soft" : "outline"} tone={stray ? "stale" : "neutral"}>
-          {detected ? t("settingsDialog.harnesses.detected") : t("settingsDialog.harnesses.notDetected")}
-        </Badge>
-        <span className="contents">
+    <SettingGroup title={t("settingsDialog.folders.ruleTitle")}>
+      <SettingRow
+        control={
           <Switch
-            size="sm"
-            checked={selected}
-            onCheckedChange={onSelectedChange}
-            aria-label={t("settingsDialog.harnesses.select", { harness: label })}
-            aria-describedby={warning ? `${detailsId}-warning` : undefined}
+            checked={preferShared}
+            onCheckedChange={(on) => void folders.setPreferShared(on)}
+            aria-labelledby={preferId}
+            aria-describedby={`${preferId}-hint`}
             disabled={blockedReason !== null}
             focusableWhenDisabled
             title={blockedReason ?? undefined}
           />
-        </span>
-      </div>
-      {warning ? (
-        <p
-          id={`${detailsId}-warning`}
-          data-harness-warning={tool.key}
-          className="m-0 flex items-start gap-1 pr-3 pb-2 pl-10 text-xs text-stale"
-        >
-          <TriangleAlert aria-hidden="true" className="mt-px size-3.5 shrink-0" />
-          {warning}
+        }
+      >
+        <Label id={preferId}>{t("settingsDialog.folders.prefer")}</Label>
+        <p id={`${preferId}-hint`} className="m-0 text-xs text-muted-foreground">
+          {t("settingsDialog.folders.preferHint")}
         </p>
-      ) : null}
-      {readers.length > 0 ? (
-        <div className="flex flex-col gap-1 pr-3 pb-2 pl-10">
-          <span id={`${detailsId}-readers`} className="text-xs text-muted-foreground">
-            {t("settingsDialog.harnesses.readBy")}
-          </span>
-          <ul aria-labelledby={`${detailsId}-readers`} className="m-0 flex list-none flex-col gap-1 p-0">
-            {readers.map((reader) => (
-              <li
-                key={reader.key}
-                data-harness-reader={reader.key}
-                className="flex items-center justify-between gap-3 text-sm text-foreground"
-              >
-                <span className="truncate">{t(`tools.${reader.key}`, { defaultValue: reader.label })}</span>
-                <Badge variant={reader.installed ? "soft" : "outline"} tone="neutral">
-                  {reader.installed ? t("settingsDialog.harnesses.detected") : t("settingsDialog.harnesses.notDetected")}
-                </Badge>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      {expanded ? (
-        <div id={detailsId} className="flex flex-col gap-3 border-t border-border px-10 py-3">
-          {placement ? (
-            <dl className="m-0 grid grid-cols-[8rem_1fr] gap-x-4 gap-y-1.5 text-xs">
-              <dt className="text-muted-foreground">{t("settingsDialog.harnesses.skillsFolder")}</dt>
-              <dd className="m-0 flex min-w-0 flex-col gap-0.5">
-                <span className="font-mono break-all text-foreground">{placement.skills_dir}</span>
-                {sharers.length > 0 ? (
-                  <span className="text-muted-foreground">
-                    {t("settingsDialog.harnesses.sharedWith", { harnesses: sharers.join(t("common.listSeparator")) })}
-                  </span>
-                ) : null}
-              </dd>
-              <dt className="text-muted-foreground">{t("settingsDialog.harnesses.deploysAs")}</dt>
-              <dd className="m-0 text-foreground">
-                {placement.supports_symlink ? t("settingsDialog.harnesses.link") : t("settingsDialog.harnesses.copy")}
-              </dd>
-              <dt className="text-muted-foreground">{t("settingsDialog.harnesses.detectedBy")}</dt>
-              <dd className="m-0 font-mono break-all text-foreground">
-                {placement.detect_dirs.join(t("common.listSeparator"))}
-              </dd>
-            </dl>
-          ) : null}
-          {stray ? (
-            <div className="flex flex-col items-start gap-2">
-              <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.harnesses.undetectedSelected")}</p>
-              <Button
-                size="sm"
-                onClick={() => {
-                  // Remove unmounts itself once the row is no longer selected: hand focus to the row first.
-                  disclosureRef.current?.focus();
-                  onSelectedChange(false);
-                }}
-                disabled={blockedReason !== null}
-                focusableWhenDisabled
+      </SettingRow>
+      {preferShared ? (
+        <Field className="gap-0">
+          <SettingRow
+            control={
+              // Held, a native select keeps its focus and its menu: the lifecycle refuses the
+              // change with its reason, and the saved value stays.
+              <Select
+                className="w-44"
+                value={bothFolders}
+                onChange={(event) => void folders.setBothFolders(event.target.value === "claude" ? "claude" : "agents")}
+                aria-disabled={blockedReason !== null || undefined}
                 title={blockedReason ?? undefined}
               >
-                {t("settingsDialog.harnesses.remove")}
-              </Button>
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        <div id={detailsId} hidden />
-      )}
-    </li>
+                <option value="agents">{t("settingsDialog.folders.bothOptions.agents")}</option>
+                <option value="claude">{t("settingsDialog.folders.bothOptions.claude")}</option>
+              </Select>
+            }
+          >
+            <FieldLabel>{t("settingsDialog.folders.both")}</FieldLabel>
+            <FieldDescription>
+              {t("settingsDialog.folders.bothHint")}
+              {off ? ` ${t("settingsDialog.folders.bothOff", { path: off.path })}` : null}
+            </FieldDescription>
+          </SettingRow>
+        </Field>
+      ) : null}
+    </SettingGroup>
   );
 }
 
-/** An undetected reader-only harness in the "Not detected" group: no switch — it has no folder of its own. */
-function UndetectedReaderRow({
-  reader,
+/** A part whose button takes it away once it has worked; focus held there goes to `focusTo`. */
+function LeavingPart({
+  focusTo,
+  ...props
+}: React.ComponentProps<"div"> & { focusTo: RefObject<HTMLElement | null> }) {
+  return <div ref={useFocusHandover<HTMLDivElement>(focusTo)} {...props} />;
+}
+
+const CardList = ({ children }: { children: ReactNode }) => (
+  <ul className="m-0 flex list-none flex-col gap-2 p-0">{children}</ul>
+);
+
+/** A `ghost` button that shows or hides what follows it; closed whenever it mounts, never persisted. */
+function Disclosure({
+  label,
+  name,
+  badge,
+  size,
+  children,
+}: {
+  label: string;
+  /** The accessible name, where the label alone does not say of what. */
+  name?: string;
+  badge?: ReactNode;
+  size?: "sm";
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <Button
+        variant="ghost"
+        size={size}
+        className="self-start"
+        aria-label={name}
+        aria-expanded={open}
+        aria-controls={id}
+        onClick={() => setOpen((current) => !current)}
+      >
+        <ChevronRight aria-hidden="true" className={cn(open && "rotate-90")} />
+        {label}
+        {badge}
+      </Button>
+      <div id={id} hidden={!open}>
+        {open ? children : null}
+      </div>
+    </div>
+  );
+}
+
+/** One Deployment folder: its switch, who it serves, who else sees it, and its registry facts on demand. */
+function FolderCardItem({
+  card,
+  breaks,
+  detected,
+  tools,
   labelOf,
+  onChange,
+  held,
   t,
 }: {
-  reader: UndetectedReader;
+  card: FolderCard;
+  /** A harness that finds a skill here and in another folder can't invoke it. */
+  breaks: boolean;
+  /** Something on this computer reaches the folder. */
+  detected: boolean;
+  tools: readonly ToolInfoDto[];
   labelOf: (toolId: string) => string;
+  onChange: (on: boolean) => void;
+  held: Held;
   t: TFunction;
 }) {
+  const id = useId();
+  const names = (keys: readonly string[]) => keys.map(labelOf).join(t("common.listSeparator"));
+  const name = folderTitle(card, labelOf, t);
+  const title = t("settingsDialog.folders.title", { name, path: card.path });
+  const entry = tools.find((tool) => tool.key === card.key);
+  const served = tools.filter((tool) => card.served.includes(tool.key));
   return (
-    <li data-harness-reader={reader.key} className="flex h-row items-center gap-3 pr-3 pl-10">
-      <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-        {t(`tools.${reader.key}`, { defaultValue: reader.label })}
-      </span>
-      <span className="text-xs text-muted-foreground">
-        {t("settingsDialog.harnesses.readerOf", { folder: labelOf(reader.reads) })}
-      </span>
-      <Badge variant="outline" tone="neutral">
-        {t("settingsDialog.harnesses.notDetected")}
-      </Badge>
+    <li
+      data-folder-card={card.key}
+      className={cn("flex flex-col gap-1 rounded-lg border px-3 py-2.5", breaks ? "border-stale" : "border-border")}
+    >
+      <div className="flex items-start gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <h5 className="m-0 flex flex-wrap items-center gap-x-2 text-sm font-medium text-foreground">
+            {breaks ? <TriangleAlert aria-hidden="true" className="size-3.5 shrink-0 text-stale" /> : null}
+            {name}
+            <span className="font-mono text-xs font-normal break-all text-muted-foreground">{card.path}</span>
+          </h5>
+          <div id={`${id}-who`} className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+            {card.served.length > 0 ? (
+              <p className="m-0 text-foreground">{t("settingsDialog.folders.serves", { harnesses: names(card.served) })}</p>
+            ) : card.reader_only.length === 0 ? (
+              <p className="m-0">{t("settingsDialog.folders.servesNone")}</p>
+            ) : null}
+            {card.reader_only.length > 0 ? (
+              <p className="m-0">{t("settingsDialog.folders.readerOnly", { harnesses: names(card.reader_only) })}</p>
+            ) : null}
+            {card.readers.length > 0 ? (
+              <p className="m-0">{t("settingsDialog.folders.alsoSeen", { harnesses: names(card.readers) })}</p>
+            ) : null}
+            {card.on && !detected ? (
+              <p className="m-0 text-stale">{t("settingsDialog.folders.onUndetected")}</p>
+            ) : null}
+          </div>
+        </div>
+        <Switch
+          size="sm"
+          className="mt-0.5"
+          checked={card.on}
+          onCheckedChange={onChange}
+          aria-label={t("settingsDialog.folders.select", { folder: title })}
+          aria-describedby={`${id}-who`}
+          {...held}
+        />
+      </div>
+      <div className="-ml-2 flex flex-wrap items-start gap-x-2">
+        {entry?.placement ? (
+          <Disclosure size="sm" label={t("settingsDialog.folders.details")} name={t("settingsDialog.folders.detailsOf", { folder: title })}>
+            <dl className="m-0 grid grid-cols-[10rem_1fr] gap-x-4 gap-y-1.5 pb-1 pl-2 text-xs">
+              <dt className="text-muted-foreground">{t("settingsDialog.folders.deploysAs")}</dt>
+              <dd className="m-0 text-foreground">
+                {entry.placement.supports_symlink ? t("settingsDialog.folders.link") : t("settingsDialog.folders.copy")}
+              </dd>
+              {served.map((tool) =>
+                tool.placement ? (
+                  <div key={tool.key} className="contents">
+                    <dt className="text-muted-foreground">
+                      {t("settingsDialog.folders.detectedBy", { harness: labelOf(tool.key) })}
+                    </dt>
+                    <dd className="m-0 font-mono break-all text-foreground">
+                      {tool.placement.detect_dirs.join(t("common.listSeparator"))}
+                    </dd>
+                  </div>
+                ) : null,
+              )}
+            </dl>
+          </Disclosure>
+        ) : null}
+        {card.undetected.length > 0 ? (
+          <Disclosure
+            size="sm"
+            label={t("settingsDialog.folders.notDetected", { count: card.undetected.length })}
+            name={t("settingsDialog.folders.notDetectedIn", { count: card.undetected.length, folder: title })}
+          >
+            <p className="m-0 pb-1 pl-2 text-xs text-muted-foreground">{names(card.undetected)}</p>
+          </Disclosure>
+        ) : null}
+      </div>
     </li>
   );
 }

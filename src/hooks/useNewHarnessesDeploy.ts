@@ -10,7 +10,7 @@ export type NewHarnessesDeployDeps = {
    * selection and the target pick's writer. Deliberately not the Auto-deploy
    * policy — it governs a new skill's arrival, never this button (D34).
    */
-  sync: Pick<SyncOrchestration, "relevantNewlyInstalled" | "effectiveSyncTargetIds" | "enableTargetsFor">;
+  sync: Pick<SyncOrchestration, "relevantNewlyInstalled" | "effectiveSyncTargetIds" | "noTargetsKey" | "enableTargetsFor">;
   /** The surface module: the New harnesses notice closes on its answer. */
   surface: Pick<SurfaceState, "dismissDialog">;
   /** The lifecycle: zero work is reported, never silent. */
@@ -43,10 +43,10 @@ export function newHarnessDeployTargets(
  * after enabling those targets in the pick (expanded to shared-dir groups).
  * An explicit Deploy always deploys, whatever Auto-deploy says (D34; the
  * notice was the confirmation). With no target it deploys nothing and says
- * so (`noSyncTargets`).
+ * so (the sync world's `noTargetsKey`).
  */
 export function useNewHarnessesDeploy({ sync, surface, reporter, actions, t }: NewHarnessesDeployDeps) {
-  const { relevantNewlyInstalled, effectiveSyncTargetIds, enableTargetsFor } = sync;
+  const { relevantNewlyInstalled, effectiveSyncTargetIds, noTargetsKey, enableTargetsFor } = sync;
   const { dismissDialog } = surface;
   const { notify } = reporter;
   const { run } = actions;
@@ -55,10 +55,10 @@ export function useNewHarnessesDeploy({ sync, surface, reporter, actions, t }: N
     const targets = newHarnessDeployTargets(relevantNewlyInstalled, effectiveSyncTargetIds);
     dismissDialog("newTools");
     if (targets.length === 0) {
-      notify("warning", t("noSyncTargets"));
+      notify("warning", t(noTargetsKey));
       return;
     }
     enableTargetsFor(targets);
     void run("syncToTargets", "all", { tools: targets, confirmed: true });
-  }, [dismissDialog, effectiveSyncTargetIds, enableTargetsFor, notify, relevantNewlyInstalled, run, t]);
+  }, [dismissDialog, effectiveSyncTargetIds, enableTargetsFor, noTargetsKey, notify, relevantNewlyInstalled, run, t]);
 }

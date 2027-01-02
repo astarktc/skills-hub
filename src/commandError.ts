@@ -197,6 +197,8 @@ export function describeCommandError(
     case "NOT_FOUND":
       // A stale overwrite answer (Sol N3): the Deployment changed under the ask.
       if (e.kind === "target") return t("errors.staleAnswer");
+      // A folder card's switch, for a folder that serves no harness any more.
+      if (e.kind === "folder") return t("errors.folderGone");
       // A folder no ask reported (or one reported too long ago) is never read or revealed.
       if (e.kind === "occupant") return t("errors.occupantNotReported");
       return t("projects.notFoundError") + `: ${e.kind}:${e.id}`;

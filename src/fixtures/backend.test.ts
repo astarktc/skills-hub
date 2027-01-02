@@ -2,6 +2,7 @@ import type { Channel } from "@tauri-apps/api/core";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   commands,
+  type GlobalFolderCatalog,
   type LibraryMoveProgress,
   type ManagedSkillDto,
   type ProjectDto,
@@ -158,7 +159,7 @@ function expectRecordedHashes(state: FixtureState) {
 describe("rich", () => {
   it("is the prototype roster: 60 skills, 7 detected tools, 3 projects", async () => {
     const { handlers } = backendFor("rich");
-    const status: ToolStatusDto = await handlers.getToolStatus();
+    const status: ToolStatusDto = await handlers.getToolStatus(true);
     expect(status.installed.sort()).toEqual([...DETECTED_TOOLS].sort());
     expect(status.newly_installed).toEqual([]);
     expect(await handlers.getManagedSkills()).toHaveLength(60);
@@ -169,7 +170,7 @@ describe("rich", () => {
   // fixture-driven check sees Deep Agents Code deploy as a copy (the one `supports_symlink: false` row).
   it("carries each harness's link-vs-copy capability", async () => {
     const { handlers } = backendFor("rich");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const copyOnly = status.tools.filter((tool) => tool.placement?.supports_symlink === false).map((tool) => tool.key);
     expect(copyOnly).toEqual(["deep_agents_code"]);
   });
@@ -179,7 +180,7 @@ describe("rich", () => {
   // installed keys, and are absorbed into the project group's roster.
   it("lists reader-only harnesses under the .agents/skills entry, never as targets", async () => {
     const { handlers } = backendFor("rich");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const agents = status.tools.find((tool) => tool.key === "agents_skills");
     expect(agents?.readers.map((reader) => [reader.key, reader.installed])).toEqual([
       ["warp", false],
@@ -446,7 +447,7 @@ describe("Disabled: two grains, skipped by every automatic pass (round 19 D8)", 
     const { handlers } = backendFor("failures");
     const noisy = await byName(handlers, "noisy-linter");
     expect(noisy.disabled_at).toBeNull();
-    expect([statusOf(noisy, "codex"), statusOf(noisy, "cursor")]).toEqual(["disabled", "disabled"]);
+    expect([statusOf(noisy, "agents_skills"), statusOf(noisy, "cursor")]).toEqual(["disabled", "disabled"]);
     const retired = await byName(handlers, "retired-playbook");
     expect(retired.disabled_at).not.toBeNull();
     expect(retired.targets.map((row) => row.status)).toEqual(["disabled", "disabled"]);
@@ -468,7 +469,7 @@ describe("Disabled: two grains, skipped by every automatic pass (round 19 D8)", 
     // them must come back `skipped: disabled`, never `failed`. An Update
     // only reaches existing deployments (D34), so nothing else fails either.
     const disabledTools: Record<string, string[]> = {
-      [noisy.id]: ["codex", "cursor"],
+      [noisy.id]: ["agents_skills", "cursor"],
       [retired.id]: retired.targets.map((row) => row.tool),
     };
     for (const outcome of report.skills) {
@@ -494,7 +495,7 @@ describe("Disabled: two grains, skipped by every automatic pass (round 19 D8)", 
     if (retiredTargets.status === "refreshed")
       expect(retiredTargets.targets.every((t) => t.status.status === "skipped")).toBe(true);
     const after = await byName(handlers, "noisy-linter");
-    expect([statusOf(after, "codex"), statusOf(after, "cursor")]).toEqual(["disabled", "disabled"]);
+    expect([statusOf(after, "agents_skills"), statusOf(after, "cursor")]).toEqual(["disabled", "disabled"]);
     expect((await byName(handlers, "retired-playbook")).targets.every((t) => t.status === "disabled")).toBe(true);
   });
 
@@ -538,7 +539,7 @@ describe("Disabled: two grains, skipped by every automatic pass (round 19 D8)", 
     const on = await handlers.enableSkillTargets({ kind: "skill", skill_id: retired.id }, []);
     expect(on.global.map((o) => [o.tool_key, o.status.status])).toEqual([
       ["claude_code", "synced"],
-      ["codex", "synced"],
+      ["agents_skills", "synced"],
     ]);
     expect(on.projects.items.map((i) => i.status.status)).toEqual(["synced"]);
     const after = await byName(handlers, "retired-playbook");
@@ -571,8 +572,10 @@ describe("first-run and empty", () => {
   it("first-run reports every Tool newly detected once, with a plan to import", async () => {
     const { handlers } = backendFor("first-run");
     expect((await handlers.getSettings()).global_selected_tools).toBeNull();
-    expect((await handlers.getToolStatus()).newly_installed).toHaveLength(DETECTED_TOOLS.length);
-    expect((await handlers.getToolStatus()).newly_installed).toEqual([]);
+    // A read that records nothing uses none of them up.
+    expect((await handlers.getToolStatus(false)).newly_installed).toEqual([]);
+    expect((await handlers.getToolStatus(true)).newly_installed).toHaveLength(DETECTED_TOOLS.length);
+    expect((await handlers.getToolStatus(true)).newly_installed).toEqual([]);
     const plan = await handlers.getOnboardingPlan();
     expect(plan.groups.length).toBeGreaterThanOrEqual(10);
     expect(plan.groups.some((g) => g.has_conflict)).toBe(true);
@@ -619,7 +622,7 @@ describe("first-run and empty", () => {
     ]);
     // Askable: TARGET_EXISTS rows naming (skill, Tool), never overwritten here.
     expect(byTool(divergent.targets).map((o) => o.status)).toEqual(
-      ["claude_code", "codex", "pi"].map((tool) => ({
+      ["agents_skills", "claude_code", "pi"].map((tool) => ({
         status: "failed",
         error: {
           code: "TARGET_EXISTS",
@@ -913,9 +916,9 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
   it("keeps an original whose takeover failed; replaces the one taken over", async () => {
     const { handlers } = backendFor("failures");
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "commit-message")!;
-    const codex = group.variants.find((v) => v.tool === "codex")!;
+    const shared = group.variants.find((v) => v.tool === "agents_skills")!;
     const report = await handlers.importOnboardingSelection(
-      [{ group_name: group.name, chosen_path: codex.path, name: null }],
+      [{ group_name: group.name, chosen_path: shared.path, name: null }],
       { auto_sync: true, tools: ["codex"], remove_originals: true },
       sink().channel,
     );
@@ -925,7 +928,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     // on it (#90, as Rust's plan does), so both are forced.
     expect(status.forced_tools).toEqual(["amp", "kimi_cli"]);
     const byTool = Object.fromEntries(status.targets.map((o) => [o.tool_key, o.status]));
-    expect(byTool.codex).toMatchObject({ status: "synced", outcome: { replaced: true } });
+    expect(byTool.agents_skills).toMatchObject({ status: "synced", outcome: { replaced: true } });
     expect(byTool.amp).toMatchObject({ status: "skipped", error: { code: "TOOL_NOT_WRITABLE" } });
     // The unwritable shared original survives and stays discoverable, for both.
     const after = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "commit-message");
@@ -964,7 +967,8 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
 
   it("honours a saved non-empty selection when the policy names no Tools", async () => {
     const { handlers } = backendFor("first-run");
-    await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: ["claude_code"], scan_selected_only: false } });
+    await handlers.updateSetting({ key: "scan_selected_tools_only", value: false });
+    await handlers.saveFolderSelection(["claude_code"]);
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "pdf")!;
     const report = await handlers.importOnboardingSelection(
       [{ group_name: "pdf", chosen_path: group.variants[0].path, name: null }],
@@ -979,7 +983,8 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
 
   it("honours a saved empty selection: only identical originals' Tools are synced", async () => {
     const { handlers } = backendFor("first-run");
-    await handlers.updateSetting({ key: "global_tool_config", value: { selected_tools: [], scan_selected_only: false } });
+    await handlers.updateSetting({ key: "scan_selected_tools_only", value: false });
+    await handlers.saveFolderSelection([]);
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "web-design-guidelines")!;
     const report = await handlers.importOnboardingSelection(
       [{ group_name: group.name, chosen_path: group.variants[0].path, name: null }],
@@ -989,7 +994,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     const status = report.groups[0].status;
     if (status.status !== "imported") throw new Error(`expected imported, got ${status.status}`);
     expect(status.forced_tools.sort()).toEqual(["codex", "cursor"]);
-    expect(status.targets.map((o) => o.tool_key).sort()).toEqual(["codex", "cursor"]);
+    expect(status.targets.map((o) => o.tool_key).sort()).toEqual(["agents_skills", "cursor"]);
   });
 
   it("makes one physical attempt (one report row) per shared skills dir", async () => {
@@ -1503,7 +1508,7 @@ describe("D9: Skill health and the failed / declined first sync (ticket 02)", ()
     const { handlers, state } = backendFor("failures");
     const plan = await handlers.getOnboardingPlan();
     const group = plan.groups.find((g) => g.name === "commit-message")!;
-    const chosen = group.variants.find((v) => v.tool === "codex")!;
+    const chosen = group.variants.find((v) => v.tool === "agents_skills")!;
     const report = await handlers.importOnboardingSelection(
       [{ group_name: group.name, chosen_path: chosen.path, name: null }],
       { auto_sync: false, tools: null, remove_originals: true },
@@ -1689,7 +1694,7 @@ describe("ticket 04: one install batch, one overwrite ask (D12, D20)", () => {
     // Collected, never written through: the folders are still there, no row.
     expect(state.foreign).toHaveLength(occupants);
     const lint = await byName(handlers, "lint-staged-rules");
-    expect(lint.targets.map((row) => row.tool)).toEqual(["codex"]);
+    expect(lint.targets.map((row) => row.tool)).toEqual(["agents_skills"]);
   });
 
   it("the ask's retry is an ordinary sync batch: Overwrite replaces, Keep records disabled", async () => {
@@ -1729,7 +1734,7 @@ describe("ticket 04: one install batch, one overwrite ask (D12, D20)", () => {
     if (lint.status !== "installed") throw new Error(lint.status);
     expect(lint.targets.map((o) => [o.tool_key, o.status.status])).toEqual([
       ["claude_code", "overwritten"],
-      ["codex", "synced"],
+      ["agents_skills", "synced"],
     ]);
   });
 
@@ -2047,7 +2052,7 @@ describe("ticket 18: ownership means the current occupant (ADR-0007)", () => {
       first_deploy: false,
     });
     // Its untouched siblings still follow the source.
-    expect(globalOutcome(report, "codex")).toEqual({ status: "skipped", reason: { reason: "link_follows_source" } });
+    expect(globalOutcome(report, "agents_skills")).toEqual({ status: "skipped", reason: { reason: "link_follows_source" } });
   });
 
   it("a Propagation answer applies at the asked path only; an answer for a path the row no longer records touches nothing", async () => {
@@ -2079,9 +2084,9 @@ describe("ticket 18: ownership means the current occupant (ADR-0007)", () => {
     expect(storedRow(state, zod.id, "claude_code").target_path).toBe(recorded);
 
     const kept = await handlers.resolveTargetCollisions([
-      { skill_id: zod.id, tool: "codex", path: `${globalRoot("codex")}/${zod.name}`, decision: "keep" },
+      { skill_id: zod.id, tool: "agents_skills", path: `${globalRoot("agents_skills")}/${zod.name}`, decision: "keep" },
     ]);
-    // The codex row's own link is still there: nothing to answer, it is brought into line.
+    // That row's own link is still there: nothing to answer, it is brought into line.
     expect(kept[0].status).toMatchObject({ status: "synced" });
   });
 });
@@ -2169,7 +2174,7 @@ describe("ticket 17: Projects — a missing folder, Sync this, the kept row, a s
 describe("registry", () => {
   it("shows detected and undetected harnesses, a reader-only member and a row without a project dir", async () => {
     const { handlers } = backendFor("registry");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     expect(status.tools.some((tool) => tool.installed)).toBe(true);
     expect(status.tools.some((tool) => !tool.installed)).toBe(true);
     const agents = status.tools.find((tool) => tool.key === "agents_skills")!;
@@ -2195,26 +2200,11 @@ describe("registry", () => {
     expect(report.edited_copies.map((copy) => [copy.skill_name, copy.tool])).toEqual([["handoff", "kilo_code"]]);
   });
 
-  it("answers Cursor's cross-read pairs with both sides selected", async () => {
-    const { handlers, state } = backendFor("registry");
-    const status = await handlers.getToolStatus();
-    const cursor = status.tools.find((tool) => tool.key === "cursor")!;
-    // `.agents/skills` is detected, so it is a pair too; it is not selected,
-    // so the pane warns about Claude Code and Codex only until it is turned on.
-    expect(cursor.duplicate_readers).toEqual({
-      keys: ["agents_skills", "claude_code", "codex"],
-      behaviour: "shows_all",
-    });
-    const selected = state.settings.global_selected_tools ?? [];
-    expect(selected).toEqual(expect.arrayContaining(["cursor", "claude_code", "codex"]));
-    expect(selected).not.toContain("agents_skills");
-  });
-
   // round 20 ticket 05 rows: a detected reader-only harness carries its pairs
   // on its reader entry; an undetected one carries none.
   it("answers fx's pairs on its reader entry, and none for an undetected reader", async () => {
     const { handlers } = backendFor("registry");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const readers = status.tools.find((tool) => tool.key === "agents_skills")!.readers;
     expect(readers.find((reader) => reader.key === "fx")?.duplicate_readers).toEqual({
       keys: ["claude_code", "codex", "opencode"],
@@ -2228,50 +2218,230 @@ describe("registry", () => {
   });
 });
 
-// Rust `settings::folders`, with the preference off: the fixture deploys to own folders.
+// Rust `settings::folders`. The `harnesses` expectations are what Rust answers for the
+// same machine (`global_folder_catalog` over its registry, 2027-01-02).
 describe("folder settings", () => {
-  it("answers a card per own folder, and saves exactly the ones that are on", async () => {
-    const { handlers, state } = backendFor("registry");
-    state.installedTools.push("gemini_cli", "deep_agents_code");
-    const before = structuredClone({ skills: state.skills, projects: state.projects });
-    await handlers.saveFolderSelection(["agents_skills", "claude_code", "amp", "gemini_cli", "deep_agents_code"]);
+  const onFolders = (catalog: GlobalFolderCatalog) => catalog.folders.filter((card) => card.on).map((card) => card.key);
+  const cardOf = (catalog: GlobalFolderCatalog, key: string) => catalog.folders.find((card) => card.key === key)!;
+
+  it("harnesses: two shared folders serve the operator's machine, and three readers find a skill twice", async () => {
+    const { handlers } = backendFor("harnesses");
     const catalog = await handlers.getGlobalFolders();
     expect(catalog.selection).toBe("configured");
-    expect(catalog.folders.filter((card) => card.on).map((card) => card.key)).toEqual([
-      "agents_skills",
-      "claude_code",
-      "amp",
-      "gemini_cli",
-      "deep_agents_code",
+    expect(onFolders(catalog)).toEqual(["agents_skills", "claude_code"]);
+    const agents = cardOf(catalog, "agents_skills");
+    expect(agents).toMatchObject({
+      path: "~/.agents/skills",
+      served: ["cursor", "codex", "pi", "gemini_cli"],
+      readers: [],
+      reader_only: ["warp", "zed", "fx"],
+    });
+    expect(agents.undetected).toHaveLength(43);
+    expect(cardOf(catalog, "claude_code")).toMatchObject({
+      served: ["claude_code", "cortex_code"],
+      readers: ["cursor", "warp", "fx"],
+      reader_only: [],
+      undetected: ["neovate"],
+    });
+    for (const own of ["antigravity", "deep_agents_code"])
+      expect(cardOf(catalog, own)).toMatchObject({ on: false, served: [own], readers: [], undetected: [] });
+    const both = ["agents_skills", "claude_code"];
+    expect(catalog.seen_twice).toEqual([
+      { harness: "cursor", folders: both, behaviour: "shows_all", own_copy_wins: false },
+      { harness: "warp", folders: both, behaviour: "shows_all", own_copy_wins: false },
+      { harness: "fx", folders: both, behaviour: "loads_none", own_copy_wins: false },
     ]);
-    expect(catalog.own_folder_choices).toEqual([]);
+    expect(catalog.own_folder_choices.map((choice) => [choice.harness, choice.path])).toEqual([
+      ["cursor", "~/.cursor/skills"],
+      ["codex", "~/.agents/skills"],
+      ["pi", "~/.pi/agent/skills"],
+      ["gemini_cli", "~/.gemini/skills"],
+      ["warp", "~/.agents/skills"],
+      ["zed", "~/.agents/skills"],
+      ["fx", "~/.agents/skills"],
+      ["claude_code", "~/.claude/skills"],
+      ["cortex_code", "~/.snowflake/cortex/skills"],
+    ]);
+  });
 
-    const agents = catalog.folders.find((card) => card.key === "agents_skills")!;
-    expect(agents).toMatchObject({ path: "~/.agents/skills", served: [], reader_only: ["zed", "fx"] });
-    expect(agents.readers).toContain("cursor");
-    expect(catalog.folders.find((card) => card.key === "claude_code")!.readers).toEqual(expect.arrayContaining(["cursor", "fx"]));
-    // Selected or not; Codex's folder is off, so Cursor does not find a skill there.
-    const twice = (key: string) => catalog.seen_twice.find((line) => line.harness === key);
-    expect(twice("cursor")).toEqual({ harness: "cursor", folders: ["agents_skills", "claude_code"], behaviour: "shows_all", own_copy_wins: false });
-    expect(twice("fx")).toEqual({ harness: "fx", folders: ["agents_skills", "claude_code"], behaviour: "loads_none", own_copy_wins: false });
-    expect(twice("amp")).toMatchObject({ behaviour: "shadows", own_copy_wins: true });
-    expect(twice("gemini_cli")).toMatchObject({ behaviour: "shadows", own_copy_wins: false });
-    // It loads no link, so it sees none of what is deployed to the shared folders.
-    expect(twice("deep_agents_code")).toBeUndefined();
-    expect(catalog.folders.filter((card) => card.readers.includes("deep_agents_code"))).toEqual([]);
-    expect(twice("claude_code")).toBeUndefined();
+  it("turning the preference off turns on the ticked harnesses' own folders, and back on the shared ones", async () => {
+    const { handlers, state } = backendFor("harnesses");
+    const before = structuredClone({ skills: state.skills, projects: state.projects });
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await expect(handlers.saveSharedFolderPreference({ preference: "off", answers: [] })).rejects.toEqual({ code: "FOLDER_CHOICES_CHANGED" });
+    // Zed alone keeps `~/.agents/skills` on: it has no other.
+    const ticked = ["pi", "zed", "claude_code"];
+    const saved = await handlers.saveSharedFolderPreference({
+      preference: "off",
+      answers: asked.map(({ harness }) => ({ harness, on: ticked.includes(harness) })),
+    });
+    expect(saved.prefer_shared_folders).toBe(false);
+    const own = await handlers.getGlobalFolders();
+    expect(onFolders(own)).toEqual(["agents_skills", "claude_code", "pi"]);
+    expect(own.own_folder_choices).toEqual([]);
+    expect(own.seen_twice.map((line) => line.harness)).toContain("pi");
+    expect((await handlers.getToolStatus(true)).tools.find((tool) => tool.key === "pi")?.folder_key).toBe("pi");
 
-    await expect(handlers.saveFolderSelection(["kimi_cli"])).rejects.toEqual({ code: "NOT_FOUND", kind: "folder", id: "kimi_cli" });
-    await handlers.saveFolderSelection([]);
-    expect((await handlers.getSettings()).global_selected_tools).toEqual([]);
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    expect(onFolders(await handlers.getGlobalFolders())).toEqual(["agents_skills", "claude_code"]);
+    // Saving is not applying.
     expect({ skills: state.skills, projects: state.projects }).toEqual(before);
   });
 
-  it("saves the both-folders choice, and refuses the preference it does not deploy by", async () => {
-    const { handlers } = backendFor("rich");
+  it("the both-folders choice moves who serves Cursor and turns no folder on or off", async () => {
+    const { handlers } = backendFor("harnesses");
+    await handlers.saveFolderSelection(["agents_skills"]);
     expect((await handlers.saveBothFolders("claude")).both_folders).toBe("claude");
-    await expect(handlers.saveSharedFolderPreference({ preference: "on" })).rejects.toMatchObject({ code: "OTHER" });
-    expect((await handlers.saveSharedFolderPreference({ preference: "off", answers: [] })).prefer_shared_folders).toBe(false);
+    const catalog = await handlers.getGlobalFolders();
+    expect(onFolders(catalog)).toEqual(["agents_skills"]);
+    expect(cardOf(catalog, "claude_code").served).toEqual(["cursor", "claude_code", "cortex_code"]);
+    expect(cardOf(catalog, "agents_skills").readers).toEqual(["cursor"]);
+  });
+
+  // Rust `turning_the_preference_on_carries_each_folder_to_the_one_that_serves_it`: Goose
+  // has `~/.agents/skills` of its own and reads both, and is not detected here.
+  it("turning sharing back on turns on no folder a harness of a kept one could also read", async () => {
+    const { handlers } = backendFor("harnesses");
+    await handlers.saveFolderSelection(["agents_skills"]);
+    await handlers.saveBothFolders("claude");
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await handlers.saveSharedFolderPreference({ preference: "off", answers: asked.map(({ harness }) => ({ harness, on: true })) });
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    expect(onFolders(await handlers.getGlobalFolders())).toEqual(["agents_skills"]);
+  });
+
+  it("what has to move follows the saved placement, and moves only when asked", async () => {
+    const { handlers, state } = backendFor("rich");
+    const preview = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const places = () => state.skills.map((skill) => skill.dto.targets.map((target) => target.target_path));
+    const before = places();
+    const none = await preview();
+    expect(none.global.moves).toBe(0);
+
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    const pending = await preview();
+    // One per skill, however many of its harnesses `~/.agents/skills` serves now.
+    const apart = before.filter((paths) => paths.some((path) => !/\/\.(agents|claude)\/skills\//.test(path)));
+    expect(apart.length).toBeGreaterThan(50);
+    expect(pending.global).toEqual({ moves: apart.length, records: 0, blocked: 0 });
+    expect([...pending.harnesses].sort()).toEqual(["amp", "cursor", "gemini_cli", "kimi_cli", "pi"]);
+    expect(pending.fingerprint).not.toBe(none.fingerprint);
+    expect(places()).toEqual(before);
+
+    const { report, preview: left } = await handlers.redeployDeployments(
+      { request: "offered", fingerprint: pending.fingerprint },
+      sink<RedeployProgress>().channel,
+    );
+    expect(report.moves).toHaveLength(apart.length);
+    expect(new Set(report.moves.map((move) => move.status.status))).toEqual(new Set(["moved"]));
+    expect(left.global.moves).toBe(0);
+    const tools = new Set(state.skills.flatMap((skill) => skill.dto.targets.map((target) => target.tool)));
+    expect([...tools].sort()).toEqual(["agents_skills", "claude_code"]);
+
+    // And back: what is in a shared folder is in Codex's own, so nothing has to leave it.
+    await handlers.saveSharedFolderPreference({
+      preference: "off",
+      answers: (await handlers.getGlobalFolders()).own_folder_choices.map(({ harness }) => ({ harness, on: true })),
+    });
+    expect((await preview()).global.moves).toBe(0);
+  });
+
+  it("redeploy: a folder in Kilo's way is still asked about after sharing was on and off again", async () => {
+    const { handlers, state } = backendFor("redeploy");
+    state.projects = [];
+    state.redeploy.moves = state.redeploy.moves.filter((move) => move.projectId === undefined);
+    const offer = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const before = await offer();
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    expect((await offer()).fingerprint).not.toBe(before.fingerprint);
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await handlers.saveSharedFolderPreference({ preference: "off", answers: asked.map(({ harness }) => ({ harness, on: true })) });
+    expect(await offer()).toEqual(before);
+
+    const { report } = await handlers.redeployDeployments(
+      { request: "offered", fingerprint: before.fingerprint },
+      sink<RedeployProgress>().channel,
+    );
+    const inTheWay = report.moves.filter((move) => move.status.status === "failed");
+    expect(inTheWay.map((move) => [move.path, move.status])).toEqual([
+      [
+        `${globalRoot("kilo_code")}/zod-schema-first`,
+        { status: "failed", error: expect.objectContaining({ code: "TARGET_EXISTS" }) },
+      ],
+    ]);
+    const [{ identity, folder_key, skill_id, path, rows }] = inTheWay;
+    const answered = await handlers.redeployDeployments(
+      {
+        request: "answered",
+        answers: [
+          { question: "occupied", project_id: null, skill_id, folder_key, path, row_ids: rows.map((row) => row.id), identity, decision: "overwrite" },
+        ],
+      },
+      sink<RedeployProgress>().channel,
+    );
+    expect(answered.report.moves.map((move) => [move.status.status, move.overwritten])).toEqual([["moved", true]]);
+    expect(answered.preview.global.moves).toBe(0);
+  });
+
+  it("registry: Kilo's Deployment goes where the placement in force says, its edited copy still asked about", async () => {
+    const { handlers } = backendFor("registry");
+    const offer = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const shared = await offer();
+    await handlers.saveSharedFolderPreference({
+      preference: "off",
+      answers: (await handlers.getGlobalFolders()).own_folder_choices.map(({ harness }) => ({ harness, on: true })),
+    });
+    const own = await offer();
+    expect(own.global.moves).toBe(1);
+    // The offer made before the save is not this one.
+    const run = (fingerprint: string) => handlers.redeployDeployments({ request: "offered", fingerprint }, sink<RedeployProgress>().channel);
+    await expect(run(shared.fingerprint)).rejects.toMatchObject({ code: "REDEPLOY_PREVIEW_CHANGED" });
+    const { report } = await run(own.fingerprint);
+    expect(report.moves.map((move) => [move.folder_key, move.path])).toEqual([["kilo_code", `${globalRoot("kilo_code")}/handoff`]]);
+    expect(report.edited_copies.map((copy) => copy.path)).toEqual([expect.stringContaining("/.kilocode/skills/handoff")]);
+  });
+
+  it("a deploy goes to the folder that serves the harness now", async () => {
+    const { handlers, state } = backendFor("harnesses");
+    const skill = state.skills.find((s) => s.dto.name === "prisma-review")!;
+    const deploy = async () => {
+      const batch = [{ skill_id: skill.dto.id, name: skill.dto.name, source_path: skill.dto.central_path }];
+      await handlers.syncSkillsToTools(batch, ["pi"], {}, sink().channel);
+      return skill.dto.targets.map((target) => target.target_path);
+    };
+    expect(await deploy()).toEqual([`${globalRoot("agents_skills")}/prisma-review`]);
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await handlers.saveSharedFolderPreference({ preference: "off", answers: asked.map(({ harness }) => ({ harness, on: true })) });
+    expect(await deploy()).toEqual([`${globalRoot("agents_skills")}/prisma-review`, `${globalRoot("pi")}/prisma-review`]);
+  });
+
+  it("a selection is made by a save of the folders alone, and repaired by one", async () => {
+    const { handlers, state } = backendFor("harnesses");
+    state.settings.global_selected_tools = null;
+    await handlers.updateSetting({ key: "scan_selected_tools_only", value: false });
+    let catalog = await handlers.getGlobalFolders();
+    expect(catalog.selection).toBe("unconfigured");
+    expect(onFolders(catalog)).toEqual(["agents_skills", "claude_code", "antigravity", "deep_agents_code"]);
+
+    state.settings.global_selected_tools_corrupt = true;
+    catalog = await handlers.getGlobalFolders();
+    expect([catalog.selection, onFolders(catalog)]).toEqual(["corrupt", []]);
+
+    await expect(handlers.saveFolderSelection(["pi"])).rejects.toEqual({ code: "NOT_FOUND", kind: "folder", id: "pi" });
+    await handlers.saveFolderSelection(["claude_code"]);
+    catalog = await handlers.getGlobalFolders();
+    expect([catalog.selection, onFolders(catalog)]).toEqual(["configured", ["claude_code"]]);
+    expect((await handlers.getSettings()).global_selected_tools).toEqual(["claude_code", "neovate", "cortex_code"]);
+  });
+
+  it("registry: a harness that loads no links is no reader of them, and Kilo's move goes to the folder serving it", async () => {
+    const { handlers, state } = backendFor("registry");
+    state.installedTools.push("deep_agents_code");
+    await handlers.saveFolderSelection(["agents_skills", "claude_code", "deep_agents_code"]);
+    const catalog = await handlers.getGlobalFolders();
+    expect(catalog.seen_twice.map((line) => line.harness)).toEqual(["cursor", "opencode", "amp", "codewhale", "fx"]);
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(report.moves.map((move) => move.path)).toEqual([`${globalRoot("agents_skills")}/handoff`]);
   });
 });
 
@@ -2280,7 +2450,7 @@ describe("fixture parity with Rust (#90)", () => {
   // never a shared skills dir sibling.
   it("cross-read pairs name installed harnesses only, never a shared-dir sibling", async () => {
     const { handlers, state } = backendFor("rich");
-    let status = await handlers.getToolStatus();
+    let status = await handlers.getToolStatus(true);
     const of = (key: string) => status.tools.find((tool) => tool.key === key)!.duplicate_readers;
     expect(of("cursor")).toEqual({ keys: ["claude_code", "codex"], behaviour: "shows_all" });
     expect(of("amp")).toEqual({ keys: ["claude_code"], behaviour: "shadows" });
@@ -2290,7 +2460,7 @@ describe("fixture parity with Rust (#90)", () => {
 
     state.installedTools = state.installedTools.filter((key) => key !== "claude_code");
     state.installedTools.push("crush", "agents_skills");
-    status = await handlers.getToolStatus();
+    status = await handlers.getToolStatus(true);
     expect(of("cursor")).toEqual({ keys: ["agents_skills", "codex"], behaviour: "shows_all" });
     expect(of("crush")).toEqual({ keys: ["agents_skills", "amp", "kimi_cli"], behaviour: "unknown" });
     expect(status.tools.every((tool) => tool.duplicate_readers?.keys.every((key) => key !== tool.key) ?? true)).toBe(true);
@@ -2354,12 +2524,9 @@ describe("fixture parity with Rust (#90)", () => {
 });
 
 describe("one Deployment row per folder (round 20 ticket 09)", () => {
-  it("saves a harness selection as folders: Kimi Code turns on Amp's folder, and both read on", async () => {
+  it("answers every harness a folder that is on serves: Amp's folder is Kimi Code's too", async () => {
     const { handlers } = backendFor("rich");
-    const saved = await handlers.updateSetting({
-      key: "global_tool_config",
-      value: { selected_tools: ["kimi_cli", "claude_code"], scan_selected_only: false },
-    });
+    const saved = await handlers.saveFolderSelection(["amp", "claude_code"]);
     expect(saved.global_selected_tools).toEqual(["amp", "kimi_cli", "claude_code"]);
   });
 
@@ -2629,7 +2796,8 @@ describe("fixture redeploy", () => {
 
   it("moves a project's assignments in the same run, skips a missing project once and re-keys what is left", async () => {
     const { handlers, state } = backendFor("redeploy");
-    state.redeploy.moves = state.redeploy.moves.filter((m) => m.projectId !== undefined);
+    // The global rows gone, and with them their moves.
+    for (const { dto } of state.skills) dto.targets = dto.targets.filter((target) => target.tool !== "kilo_code");
     const hub = () => state.projects.find((p) => p.id === "prj-skills-hub")!;
     const goose = hub().assignments.find((a) => a.tool === "goose")!;
 
@@ -2845,7 +3013,7 @@ describe("fixture redeploy", () => {
   it("a Deployment its Disable still holds is no work, and stays as recorded", async () => {
     const { handlers, state } = globalOnly();
     const [move] = state.redeploy.moves;
-    state.redeploy.moves = [move];
+    state.skills = state.skills.filter((skill) => skill.dto.id === move.skillId);
     state.skills.find((s) => s.dto.id === move.skillId)!.dto.disabled_at = 1;
     const blocked = { moves: 0, records: 0, blocked: 1 };
     expect((await handlers.getRedeployLaunchCheck()).preview).toMatchObject({ global: blocked, harnesses: [], record_harnesses: [], fingerprint: "" });
@@ -2859,8 +3027,7 @@ describe("fixture redeploy", () => {
     state.settings.global_selected_tools = ["claude_code", "clawdbot"];
     const read = (await handlers.getSettings()).global_selected_tools!;
     expect(read).toEqual(["claude_code", "openclaw"]);
-    const save = (selected_tools: string[]) =>
-      handlers.updateSetting({ key: "global_tool_config", value: { selected_tools, scan_selected_only: true } });
+    const save = handlers.saveFolderSelection;
     expect((await save(read)).global_selected_tools).toEqual(read);
     expect(state.settings.global_selected_tools).toEqual(["claude_code", "clawdbot"]);
     // The scan is scoped to what Settings answers: OpenClaw's folder included.

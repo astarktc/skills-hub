@@ -513,3 +513,29 @@ fn subpath_missing_serializes_the_requested_subpath_only() {
         serde_json::json!({ "code": "SUBPATH_MISSING", "subpath": "skills/nope" })
     );
 }
+
+/// A harness is announced once, by the read that records it. Settings reads the catalog
+/// again and again; none of those reads may take a new harness's one announcement, which
+/// is then the next launch's.
+#[test]
+fn only_a_recording_read_uses_up_a_new_harness() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = HostRoots::under_home(&dir.path().join("home"));
+    let store = SkillStore::new(dir.path().join("test.db"));
+    store.ensure_schema().unwrap();
+    let install = |key: &str| {
+        let adapter = crate::core::tool_adapters::adapter_by_key(key).unwrap();
+        crate::core::tool_adapters::mark_installed_in(&roots, adapter);
+    };
+    let new_in = |record: bool| tool_status(&store, &roots, record).unwrap().newly_installed;
+    install("pi");
+    assert_eq!(new_in(true), ["pi"]);
+
+    install("cursor");
+    let read = tool_status(&store, &roots, false).unwrap();
+    assert!(read.installed.contains(&"cursor".to_string()));
+    assert!(read.newly_installed.is_empty());
+
+    assert_eq!(new_in(true), ["cursor"]);
+    assert!(new_in(true).is_empty());
+}

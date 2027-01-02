@@ -174,6 +174,7 @@ export type SkillActionsDeps = {
   sync: Pick<
     SyncOrchestration,
     | "effectiveSyncTargetIds"
+    | "noTargetsKey"
     | "requestSharedDirConfirmation"
     | "syncSkillsToTools"
     | "enableSkillTargets"
@@ -245,6 +246,7 @@ export function useSkillActions({
   const { runAction, applyOutcome, notify, notifyError, reportProgress } = reporter;
   const {
     effectiveSyncTargetIds,
+    noTargetsKey,
     requestSharedDirConfirmation,
     syncSkillsToTools,
     enableSkillTargets,
@@ -448,7 +450,7 @@ export function useSkillActions({
         // tools clicked a deploy button and must learn why nothing happened.
         const targets = tools ?? effectiveSyncTargetIds;
         if (targets.length === 0) {
-          notify("warning", t("noSyncTargets"));
+          notify("warning", t(noTargetsKey));
           return;
         }
         await settle({ subject, label: t("lifecycle.verbs.sync"), activity: t("activity.syncing") }, async () => {
@@ -796,7 +798,7 @@ export function useSkillActions({
         const syncRunnable = toSync.length > 0 && targets.length > 0;
         if (toEnable.length === 0 && toSync.length === 0) return;
         if (toEnable.length === 0 && !syncRunnable) {
-          notify("warning", t("noSyncTargets"));
+          notify("warning", t(noTargetsKey));
           return;
         }
         await settle({ subject: { kind: "batch", ids: [...toEnable, ...toSync].map((skill) => skill.id) }, label: t("lifecycle.verbs.deploy"), activity: t("activity.deploying") }, async (action) => {
@@ -823,7 +825,7 @@ export function useSkillActions({
           // The undeployed part with no target to go to is reported, never silent.
           if (toSync.length > 0 && !syncRunnable)
             outcome.warnings.push({
-              title: t("noSyncTargets"),
+              title: t(noTargetsKey),
               message: t("lifecycle.deployNoTargets", { count: toSync.length }),
             });
           // Enable rewrote rows: one reload after every mutating phase.
