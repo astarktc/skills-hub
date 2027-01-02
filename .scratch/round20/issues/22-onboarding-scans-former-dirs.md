@@ -5,11 +5,12 @@ Status: ready-for-agent
 **Blocked by:** 11, 12.
 
 **Spec:** `.scratch/round20/spec.md` § Wave B: grill Q10; user story 17; § "Redeploy (#108, absorbing #87)" →
-Onboarding. Moved out of ticket 11 (operator, 2027-01-01). Absorbs BACKLOG **#134**.
+Onboarding. Moved out of ticket 11 (operator, 2027-01-01). Absorbs BACKLOG **#134** and **#113** (1.3.3 L5, divergent original removed before deployment).
 
 **What to build:** Import finds skills the operator put in a harness's former folder (for example `~/.codex/skills`
-once ticket 12 moves Codex). What Import then removes or replaces is exactly what its review showed, decided against
-a snapshot of that review the backend holds, never against a plan re-derived at import time.
+once ticket 12 moves Codex). **Import adds the chosen skill to the Library. Deployment and cleanup are separate
+choices** (Stream A, operator 2027-01-02). The review limits what may be removed or replaced; a fresh observation
+can withdraw permission but never extend it.
 
 **Why it is its own ticket:** ticket 11 built the scan and three review rounds each found a new way for Import to
 remove or replace a copy its review said would stay
@@ -20,6 +21,14 @@ whatever the group holds at that moment (BACKLOG #134).
 
 ## Acceptance criteria
 
+- [ ] **Import without takeover.** Import alone leaves originals in place. Auto-deploy uses only selected
+      destinations. No extra writes to deselected folders just because they contain identical copies. At a selected
+      destination use the normal same-content / overwrite policy under the review protections below. Neither a
+      managed name nor a scan result authorises replacing every copy. A later explicit Deploy is a fresh action.
+- [ ] **Test the separation:** import with an identical original outside the selected destinations, then scan its
+      folder in scope again: the unmanaged copy survives, is reported by path and remains discoverable. A divergent
+      original at a selected destination needs its own answer. Test Keep, declined cleanup and failed deployment
+      without losing the original. Report Library, deployment and cleanup outcomes separately.
 - [ ] **A review snapshot the backend holds.** The plan command issues a token for what it showed: each group's
       entries with their paths **and physical identities**, and each entry's fate as shown (taken over, removed,
       stays). The import command takes the token and the operator's choices. Under the guard it re-reads the disk and
@@ -39,10 +48,11 @@ whatever the group holds at that moment (BACKLOG #134).
   - a folder that **contains** the copy is removed or replaced (a former folder linked into a nested bundle);
   - the answered-overwrite retry of the same import, after the two folders were merged while the ask was open;
   - the copy is a link whose target is a current original that the ordinary rule would remove.
-- [ ] **What happens to an original in a former folder is decided and shown.** Decide, with the operator, whether
-      Import may remove an identical one once its harness has the skill at its new place, or always leaves it and
-      says which harness shows the skill twice. The review says it before Import; the result says what happened,
-      with the path.
+- [ ] **Cleanup is opt-in, for current and former folders.** Default to leaving other originals unmanaged. Show
+      the reviewed paths and consequences before any separate cleanup choice. No pre-deletion to make room for
+      deployment (#113, `onboarding_import::remove_divergent_copies`). Prove the existing copy survives failed
+      replacement, including an answered retry. Refuse if unsafe. Report what remains and where, even
+      after partial success. Leaving duplicates is a supported outcome.
 - [ ] **Import's reader roster for a shared dir comes from placement**, resolved physically (two folder spellings for
       one physical folder are one folder).
 - [ ] **Tests:** an onboarding scan of `~/.codex/skills` finding a foreign skill and ignoring our link (ticket 11's
@@ -58,8 +68,7 @@ whatever the group holds at that moment (BACKLOG #134).
 - Prior art to read before designing: `core/shown_copies.rs` (a backend token for what an ask showed, with the
   entry's identity and contents); ticket 11's removed implementation, for what not to repeat: PR #34 up to
   `cce7c08d` (`onboarding.rs`, `onboarding_import.rs` `Kept`, `ImportSelection.staying`, `DESTINATION_KEPT`).
-- Not parallel with ticket 12 (both change `core/onboarding_import.rs`; 12 carries the Import near-misses under the
-  shared-folder preference). Run it after 12.
+- Run after ticket 12. This ticket owns the Import near-misses under the shared-folder preference.
 
 ## Comments
 

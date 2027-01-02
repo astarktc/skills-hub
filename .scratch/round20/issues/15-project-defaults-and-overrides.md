@@ -11,7 +11,8 @@ half) and **#84** (project level).
 **What to build:** every project inherits the global shared-folder preference, both-folders choice and deploy mode.
 Any project can override any of them, and every row shows its effective value and where it comes from. The project
 matrix's columns are the folders serving that project's harnesses, and the project tools modal uses folder cards.
-Every edit, reset or bulk reset previews and runs as one redeploy action with a report.
+Edit, reset and bulk reset save without touching existing deployments. Applying changes to existing deployments
+is optional (spec § Save and Apply, operator 2027-01-02).
 
 ## Acceptance criteria
 
@@ -27,16 +28,17 @@ Every edit, reset or bulk reset previews and runs as one redeploy action with a 
   - An override is marked and has Reset.
   - A default row lists the projects that override it, with links, "Reset it" and "Reset all" (T3 Code pattern; not
     its multi-machine "all environments").
-- [ ] **Consequential edits** (an edit, a reset, a bulk reset) each run through a confirmation with "would move N" and
-      one redeploy action with a report under `runAction`. Projects whose folder is gone are reported `folder_missing`.
+- [ ] **Apply to existing deployments now** is available after saving or later. Confirm a scoped preview and run
+      through `runAction` with a report. Include only affected projects and folders, respecting overrides. Absent
+      projects are `folder_missing` on Apply, not a reason to reject Save. No implicit redistribution on reset.
 - [ ] **Project matrix.** The columns are that project's folders (the AGENTS group generalised). Cells, legend and chips
       come from `projectPresentation`.
 - [ ] **Project tools modal:** folder cards, detected harnesses only.
 - [ ] **Tests:**
   - sparse storage (absent = inherit, an equal value stays an override);
   - resolution and origin;
-  - reset and bulk reset;
-  - a project override of the preference moving that project only;
+  - save, reset and bulk reset without file changes; Apply of one override moving that project only; Apply of a default
+    leaving unaffected overrides alone; cancellation or partial failure retaining the saved values;
   - frontend folds and hook flows.
 - BACKLOG #109 and #84 left the queue when tickets 12, 14 and 15 opened.
 - [ ] `npm run version:check && npm run check` is green.

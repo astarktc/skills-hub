@@ -6,6 +6,33 @@ The human-facing words below were set on 2026-11-02 (round 19, D45). Code identi
 their former names (`Tool`, `sync`, `refresh`, `assignment`); an entry whose code differs carries a **Code name** line,
 and its _Avoid_ line keeps the former word so a reader coming from the code finds it.
 
+## Deployment decisions (Stream A, operator 2027-01-02)
+
+**Target behaviour, not a release claim.** The glossary below describes the existing implementation, including the
+legacy Disable/Enable rules. Use these decisions when changing it. The UI redesign and migration of old choices
+are separate from agreeing the behaviour. Preserve existing exclusions until explicitly changed or converted;
+never infer from a legacy `disabled` row alone whether it was paused or individually excluded.
+
+- **Library membership** answers “Do I have it?” Import adds the chosen skill. Deploy distributes it to selected
+  destinations. Cleaning up other originals requires a separate, explicit choice. These can share one screen.
+  Finding identical bytes does not select a destination or authorise cleanup. Leaving a copy unmanaged is valid;
+  the existing scan can surface it within scope. It does not become an upstream source (ADR-0003).
+- **Deployment selection** answers “Where do I want it?” Deploy adds a folder, Undeploy removes it and withdraws
+  our deployment there, not the Library skill. A later explicit Deploy can select that folder again without a
+  separate Enable. Update, Resume and saving defaults do not undo an Undeploy. One shared folder is one choice:
+  name its readers, don't promise to exclude just one. This applies to global and project destinations.
+- **Pause** withdraws managed deployments everywhere but keeps the selection editable. **Resume** uses the latest
+  selection, not a snapshot from the day of Pause. Deploy and Undeploy while paused change the selection only:
+  no target writes or removals, no implicit Resume. Report “selected for resume” separately from “deployed”.
+  For example, deploy 50 skills to Antigravity with one paused: 49 eligible now, one remembered. Remove that
+  destination before Resume and it never receives the paused skill. The same rule applies to a project edit.
+- **Actual state** answers “What worked?” Keep the recorded location and evidence for any outstanding removal,
+  even after deselection. Report a failed withdrawal as unfinished, never as gone or as permission to redeploy
+  (ADR-0002, ADR-0007). A remembered destination grants no permission to replace an occupant on Resume.
+- **Placement preferences** guide future deployments. Save changes preferences; **Apply to existing deployments
+  now** is optional and can be run later. A working copy is a valid fallback for **Prefer links**. **Always copy**
+  requires a copy for new deployments. Neither setting silently converts existing files.
+
 ## Language
 
 **Harness**:

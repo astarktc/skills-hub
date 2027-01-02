@@ -1,11 +1,11 @@
-# 13: Folder cards on every other surface, and Disable per folder
+# 13: Folder cards on every other surface and deployment choices per folder
 
 Status: ready-for-agent
 
-**Blocked by:** 12.
+**Blocked by:** 12 and the workflow/legacy transition decision in BACKLOG #126.
 
 **Spec:** `.scratch/round20/spec.md` § Wave B spec → § Settings and the Harnesses pane ("the same cards on every
-surface"), § Deployment rows are per folder (Disable per folder); grill Q18, Q19, Q25; user stories 33–37.
+surface"), § Deployment rows are per folder (deployment selection); grill Q18, Q19, Q25; user stories 33–37.
 
 **What to build:** everywhere the app asks "which harnesses?", it shows the same folder model as the Harnesses pane:
 
@@ -14,7 +14,9 @@ surface"), § Deployment rows are per folder (Disable per folder); grill Q18, Q1
 - the "Deploy your N skills to … now?" ask;
 - My Skills' row dots.
 
-Disable on a shared folder applies to the folder, and its confirmation names everyone who loses the skill.
+**Before implementing these controls**, align the workflow with `CONTEXT.md` § Deployment decisions and
+BACKLOG #126 (operator 2027-01-02). Do not replicate the legacy Disable/Enable distinction across new
+surfaces. Agree the interaction and transition for old records first; the full UI redesign isn't implied here.
 
 ## Acceptance criteria
 
@@ -22,21 +24,27 @@ Disable on a shared folder applies to the folder, and its confirmation names eve
       checkboxes, and `useAddSkillFlow` installs to folder keys.
 - [ ] **Inspector Targets.** One entry per folder, its detected harnesses grouped under it. Deploy and Retry act per
       folder through the door (`actions.run`).
-- [ ] **`DeployHarnessAsk`** names the folder and the detected harnesses it serves.
+- [ ] **`DeployHarnessAsk`** names the folder and its detected readers. Both the newly detected notice and the
+      Settings offer default to matching existing global deployments (#125), not the entire Library. Show exactly
+      which skills are proposed before acceptance. Choosing a default alone deploys nothing.
+  - Absorbs BACKLOG #125. Test both `useNewHarnessesDeploy` and `useHarnessSelection` against the operator's
+    Antigravity example (work Mac, 2026-12-09, QM-485): 46 global, 17 project-only, 51 unassigned. With an empty
+    new destination, propose 46, not 114. Exclude already served skills, respect exclusions and never silently
+    widen an empty proposal to the whole Library.
 - [ ] **My Skills rows.** One dot per folder (`SyncedStrip`). `skillHealth`'s target-level rows are per folder.
       `isLiveTarget` is unchanged in meaning.
-- [ ] **Disable per folder (Q19).**
-  - `DisableScope`'s pair grain is (skill, folder).
-  - The confirmation names every detected harness the folder serves and every other installed reader, and says one
-    reader can't be excluded while another needs the folder.
-  - `bulkCounts` counts what the settlement touches.
+- [ ] **Deployment choice per folder (Q19).** The action addresses the folder; name every detected reader and
+      explain that one reader cannot be excluded while another needs the folder. Distinguish removing a destination
+      from pausing the skill everywhere. Keep incomplete removals visible and retryable.
+  - `bulkCounts` distinguishes changes to the remembered selection from files deployed or removed. A paused skill
+    can gain or lose a destination without any target write or implicit Resume (BACKLOG #126).
 - [ ] **Duplicate consequences (Q18).** Mark a skill on both shared folders on its row and in the inspector where
       it hurts (fx `LoadsNone`, Cortex Code `FlagsConflict`), including while a move is pending. Show the recorded
       place separately from the intended one when they differ. A pending move alone does not disable Deploy or Retry
       (spec § While a move is pending); a real `REDEPLOY_PENDING` skip points to the move, not another Retry.
 - [ ] **No surface derives a folder** from a path or rebuilds a card. Everything comes from `useToolCatalog`.
 - [ ] **Tests:** hook and pure-fold tests (`skillHealth`, `bulkCounts`, the add flow, the presentation fold), the door's
-      Disable confirmation, i18n coverage.
+      folder confirmation and paused selection counts, i18n coverage.
 - [ ] **Fixture:** every surface is shown in the new scenario.
 - [ ] `npm run version:check && npm run check` is green.
 
@@ -59,8 +67,7 @@ Disable on a shared folder applies to the folder, and its confirmation names eve
   - **Send the folder, not the harness:** `TargetsSection.tsx` ~:87–108 passes `mark.tool`; `mark.folder` exists.
   - **Copy:** `useSkillActions.ts` ~:518 with `bulkCounts.disableConfirmLines` (the door owns the confirmation), not
     `useSharedDirConfirmation`, which knows only `shared_with` siblings and not other readers (Q19).
-  - This ticket makes BACKLOG #126 and #64 (4) cheaper; it rewrites the "Deploy your N skills" ask without fixing
-    #125's scope.
+  - This ticket makes BACKLOG #126 and #64 (4) cheaper. The scope of the new-harness offer is now covered above.
   - **Order:** core parts not beside 14's (`skill_disable.rs`, the catalog, the bindings).
 - 2027-01-02 (PR #39 review, `9e8659f7`): exercise the inspector with an unmoved Pi or Codex row **and** its
   new shared-folder mark. Both can carry the same `mark.tool`. `TargetsSection.tsx` uses that key for the first
