@@ -24,10 +24,10 @@ surfaces. Agree the interaction and transition for old records first; the full U
       checkboxes, and `useAddSkillFlow` installs to folder keys.
 - [ ] **Inspector Targets.** One entry per folder, its detected harnesses grouped under it. Deploy and Retry act per
       folder through the door (`actions.run`).
-- [ ] **`DeployHarnessAsk`** names the folder and its detected readers. Both the newly detected notice and the
+- [ ] **The deploy offer** names the folder and its detected readers. Both the newly detected notice and the
       Settings offer default to matching existing global deployments (#125), not the entire Library. Show exactly
       which skills are proposed before acceptance. Choosing a default alone deploys nothing.
-  - Absorbs BACKLOG #125. Test both `useNewHarnessesDeploy` and `useHarnessSelection` against the operator's
+  - Absorbs BACKLOG #125. Test both `useNewHarnessesDeploy` and the Settings offer against the operator's
     Antigravity example (work Mac, 2026-12-09, QM-485): 46 global, 17 project-only, 51 unassigned. With an empty
     new destination, propose 46, not 114. Exclude already served skills, respect exclusions and never silently
     widen an empty proposal to the whole Library.
@@ -73,3 +73,6 @@ surfaces. Agree the interaction and transition for old records first; the full U
   new shared-folder mark. Both can carry the same `mark.tool`. `TargetsSection.tsx` uses that key for the first
   matching mark, list identity, actions and Undo. Check that each action and its report address the folder shown,
   including when both locations have Deployments. Required before release.
+- 2027-01-02: PR #41 (open at `7910ad83`) removes `DeployHarnessAsk` and `useHarnessSelection`. The new
+  Settings offer must remain separate from Save and scoped Apply. The duplicate-key case above also occurs in
+  `rich` after turning sharing on; check `SyncedStrip` as well as the inspector.

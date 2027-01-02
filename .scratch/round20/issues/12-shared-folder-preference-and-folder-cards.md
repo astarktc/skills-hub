@@ -265,4 +265,8 @@ existing ones.
   - After saving, refresh tool status, folder catalog, the sync world's saved selection and its scan revision.
     Offer full selection repair for a corrupt selection, not an implicit replacement with one switch. Update
     the fixture registry and shared placement before exercising the controls.
+- 2027-01-02: **PR #41 held for Alex** (`7910ad83`). Folder cards and Save UI implemented on the PR branch,
+  not merged. One review and two re-reviews spent. Add's unresolved confirmation can restore old deployment
+  defaults after the selection becomes unreadable. Evidence, fixes tried and proposed verification:
+  `../../reviews/round20-t12-cards-review.md`. No further round authorised. Scoped Apply has not started.
 
