@@ -315,7 +315,7 @@ export const resources = {
         localSourceInsideToolDir:
           "This folder is inside {{tool}}'s skills folder, so it cannot be a skill's source. Choose a folder outside every harness's skills folder, or use Import to take over a skill that lives in a harness:",
         settingCorrupt:
-          "Your saved harness selection could not be read, so nothing was deployed. Open Configure harnesses, turn on the folders you want and save them.",
+          "Your saved folders could not be read, so nothing was deployed. Open Configure harnesses, turn on the folders you want and save them.",
         credentialStoreUnavailable:
           "Could not access the system keychain, so the GitHub token was not read or saved. Unlock the keychain and allow Skills Hub access, then try again. On Linux, start your desktop's secret service (GNOME Keyring, KWallet, …) and restart Skills Hub — retrying without a restart cannot reach it.",
         identityUnknown:
@@ -323,7 +323,7 @@ export const resources = {
         editConflict:
           "The skill's upstream changed its invocation setting to {{upstream}}; your override ({{override}}) was kept and needs review.",
         settingCorruptStartup:
-          "Your saved harness selection could not be read. Deploying is paused until you open Configure harnesses, turn on the folders you want and save them.",
+          "Your saved folders could not be read, so new skills go to none of them by default. Open Configure harnesses, turn on the folders you want and save them.",
         syncSkippedNotInstalledTitle: "Skipped {{tool}}: not detected",
         syncSkippedNotInstalledMessage_one:
           "{{count}} skill was not deployed there. Install the harness, or untick it under Configure harnesses.",
@@ -511,6 +511,8 @@ export const resources = {
       },
       unsyncNothingPlanned:
         "Nothing was removed — no deployment could be located for this request",
+      foldersUnreadable:
+        "Your saved folders could not be read, so there was nowhere to deploy to by default. Open Configure harnesses to check them.",
       noSyncTargets:
         "No harnesses are selected, so this skill was not deployed anywhere. Choose them under Configure harnesses.",
       projects: {
@@ -665,9 +667,9 @@ export const resources = {
           harnessSettings: "Harness settings change",
         },
         deployNoTargets_one:
-          "{{count}} skill was not deployed: no harnesses are selected. Choose them under Configure harnesses.",
+          "{{count}} skill was not deployed. Choose its harnesses under Configure harnesses.",
         deployNoTargets_other:
-          "{{count}} skills were not deployed: no harnesses are selected. Choose them under Configure harnesses.",
+          "{{count}} skills were not deployed. Choose their harnesses under Configure harnesses.",
       },
       // The health fold's rows and repairs (skillPresentation.skillHealth).
       health: {
@@ -1824,14 +1826,17 @@ export const resources = {
           browse: "Browse\u2026",
         },
         harnesses: {
-          description: "Where new skills are deployed: one switch per folder. Every harness that reads a folder sees what is in it.",
-          summary_one: "{{count}} folder on \u00b7 {{detected}} harnesses detected on this computer",
-          summary_other: "{{count}} folders on \u00b7 {{detected}} harnesses detected on this computer",
-          autoDeployOn: "Auto-deploy is on: a skill you add or import is deployed to the folders that are on.",
-          autoDeployOff: "Auto-deploy is off: a skill you add or import is deployed nowhere until you deploy it.",
+          description: "One switch per folder that new skills go to. Every harness that reads a folder sees what is in it.",
+          summary: "{{folders}} \u00b7 {{harnesses}}",
+          foldersOn_one: "{{count}} folder on",
+          foldersOn_other: "{{count}} folders on",
+          detected_one: "{{count}} harness detected on this computer",
+          detected_other: "{{count}} harnesses detected on this computer",
+          autoDeployOn: "Auto-deploy is on: new skills go to every folder that is on.",
+          autoDeployOff: "Auto-deploy is off: new skills go nowhere until you deploy them.",
           autoDeployLink: "Change in General",
-          futureOnly: "These settings are for future deployments. Changing one deploys nothing, removes nothing and moves nothing: skills already deployed stay where they are, and Update keeps them current there.",
-          moveScope: "This is about every Deployment waiting to move, not only the ones your last change affects.",
+          futureOnly: "These settings affect future deployments. Update keeps existing skills current where they are.",
+          moveScope: "This covers every waiting Deployment, not only your last change.",
           noMatches: "No harness is detected on this computer. Open \u201cNot detected\u201d below to choose a folder anyway.",
           scanTitle: "Import scan",
           scanSelectedOnly: "Only scan harnesses served by a folder that is on",
@@ -1840,14 +1845,14 @@ export const resources = {
         folders: {
           ruleTitle: "Shared folders",
           prefer: "Use shared folders when a harness can read them",
-          preferHint: "One folder then serves every harness that reads it. Off, each harness is served by its own folder.",
+          preferHint: "Serves a harness from a shared folder it reads, instead of its own. Some folders are shared either way.",
           both: "When a harness reads both shared folders, use",
-          bothHint: "Which of the two serves it. This turns neither folder on or off.",
+          bothHint: "Your folder switches stay as they are.",
           bothOptions: {
             agents: "~/.agents/skills",
             claude: "~/.claude/skills",
           },
-          bothOff: "{{path}} is off, so nothing new is deployed there for these harnesses. They still see what is in the other one. Turn it on below to deploy to it.",
+          bothOff: "{{path}} is off. Turn it on below to deploy new skills there.",
           list: "Folders",
           loading: "Reading your folders\u2026",
           readFailed: "Your folders couldn\u2019t be read: {{reason}}",
@@ -1857,7 +1862,7 @@ export const resources = {
           select: "Deploy to {{folder}}",
           serves: "Serves {{harnesses}}",
           servesNone: "Serves no harness detected on this computer",
-          readerOnly: "Also serves {{harnesses}}, which can\u2019t be deployed to anywhere else",
+          readerOnly: "Also serves {{harnesses}}. Skills Hub deploys to them only here.",
           alsoSeen: "Also seen by {{harnesses}}",
           deploysAs: "Deploys as",
           link: "A link to the Library copy (a copy where the system refuses links)",
@@ -1868,9 +1873,9 @@ export const resources = {
           notDetected: "Not detected ({{count}})",
           notDetectedIn: "Not detected ({{count}}), served by {{folder}}",
           notDetectedOn: "{{count}} on",
-          onUndetected: "On, but no harness it serves is detected on this computer, so every deploy skips it.",
+          onUndetected: "On, but no harness it serves is detected, so deploys skip it.",
           twiceTitle: "Seen twice ({{count}})",
-          twiceHint: "Harnesses that read more than one folder that is on, whether you deploy to them or not. This is about skills deployed to each of those folders.",
+          twiceHint: "What each harness does with a skill that is in all the folders named.",
           twice: {
             loadsNone: "{{harness}} reads {{folders}}, and can\u2019t invoke a skill by name when it finds more than one copy.",
             flagsConflict: "{{harness}} reads {{folders}}, and flags a skill it finds more than once as a conflict.",
@@ -1881,16 +1886,16 @@ export const resources = {
           },
           repair: {
             title: "Your saved choice of folders couldn\u2019t be read",
-            body: "Deploying is paused until you save it again. Turn on every folder you want, then save. Until then the switches below save nothing.",
+            body: "No folder gets new skills by default until you save your folders again. Turn on every one you want, then save.",
             save_zero: "Save with every folder off",
             save_one: "Save {{count}} folder",
             save_other: "Save {{count}} folders",
           },
           ownAsk: {
             title: "Which harnesses get their own folder?",
-            body: "With shared folders off, each of these harnesses is served by its own folder. Untick one to leave its folder off. A harness still sees every folder it reads that stays on.",
+            body: "Tick the harnesses whose own folder should be on. A folder stays on while any harness in its group is ticked.",
             future: "Nothing already deployed is moved or removed.",
-            sharedOn: "On while any of these is ticked. An unticked one still sees what is in this folder.",
+            sharedOn: "While this folder is on, every harness here sees what is in it.",
             on: "On",
             off: "Off",
             confirm: "Turn off shared folders",

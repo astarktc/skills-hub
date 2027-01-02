@@ -26,6 +26,7 @@ function setup({
   const sync = {
     relevantNewlyInstalled: newlyInstalled,
     effectiveSyncTargetIds: selected,
+    noTargetsKey: "noSyncTargets",
     enableTargetsFor,
     autoSyncEnabled,
   };

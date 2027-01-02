@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { toCommandError } from "../commandError";
 import type { AppSettings, FolderCard, SharedFolder } from "../components/skills/types";
 import { invokeTauri } from "../lib/tauri";
@@ -10,12 +10,12 @@ import type { ToolCatalog } from "./useToolCatalog";
 export type FolderSettingsDeps = {
   t: TranslateFn;
   reporter: Pick<StatusReporter, "runAction" | "notify" | "notifyError" | "whenIdle">;
-  /** The own-folders ask (Q30). */
-  surface: Pick<SurfaceState, "ask">;
+  /** The own-folders ask (Q30), and whether the pane that raises it is showing. */
+  surface: Pick<SurfaceState, "ask" | "layer">;
   /** The folder cards, and the re-read every save ends with. */
   catalog: Pick<ToolCatalog, "folderCatalog" | "folderError" | "refreshFolders">;
   /** The folder settings as last saved, and where a save's answer goes. */
-  sync: Pick<SyncOrchestration, "placement" | "scanSelectedToolsOnly" | "adoptSettings">;
+  sync: Pick<SyncOrchestration, "placement" | "scanSelectedToolsOnly" | "selectionKnown" | "readSettings" | "adoptSettings">;
 };
 
 /** What a running save is changing: shown at once, dropped when it settles. */
@@ -47,28 +47,28 @@ const NO_PICKS: ReadonlySet<string> = new Set();
  *   the switches pick, and `repair.save` replaces it with exactly the picks. The
  *   other settings save beside it and leave it unread.
  * - **Turning the preference off asks** (Q30) which harnesses get a folder of their
- *   own, over the harnesses detected at that moment. Answers about others save nothing
+ *   own, over the harnesses detected at that moment, and only while the pane it was
+ *   started in shows. Answers about others save nothing
  *   (`FOLDER_CHOICES_CHANGED`): it says so and asks again, keeping what was unticked.
  */
 export function useFolderSettings({ t, reporter, surface, catalog, sync }: FolderSettingsDeps) {
   const { runAction, notify, notifyError, whenIdle } = reporter;
-  const { ask } = surface;
+  const { ask, layer } = surface;
   const { folderCatalog, folderError, refreshFolders } = catalog;
-  const { placement, scanSelectedToolsOnly, adoptSettings } = sync;
+  const { placement, scanSelectedToolsOnly, selectionKnown, readSettings, adoptSettings } = sync;
   const [draft, setDraft] = useState<Draft>({});
   const [picks, setPicks] = useState<ReadonlySet<string>>(NO_PICKS);
 
-  /** Run one save; `write` answers the settings it left, or null when it found nothing to save. */
+  /** Run one save; `write` answers the settings it left. */
   const save = useCallback(
-    async (change: Draft, write: () => Promise<AppSettings | null>): Promise<boolean> => {
+    async (change: Draft, write: () => Promise<AppSettings>): Promise<boolean> => {
       const saved = await runAction(
         { label: t("lifecycle.verbs.harnessSettings"), activity: t("activity.savingHarnesses") },
-        async (action) => {
+        async () => {
           setDraft(change);
           try {
             const settings = await write();
             await refreshFolders();
-            if (!settings) return action.fail(null);
             adoptSettings(settings);
             return true;
           } catch (err) {
@@ -84,22 +84,39 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
     [adoptSettings, refreshFolders, runAction, t],
   );
 
+  // What the sync world knows, as `load` finds it once its own read is back.
+  const known = useRef({ settings: false, selection: false });
+  useLayoutEffect(() => {
+    known.current = { settings: placement !== null, selection: selectionKnown };
+  });
   /**
    * Read the cards as the pane opens, or again after a read failed; the settings too
-   * when the app's startup could not.
+   * when the app's startup could not, or when the cards say otherwise about whether the
+   * selection can be read.
    */
-  const settingsKnown = placement !== null;
   const load = useCallback(async (): Promise<void> => {
-    await refreshFolders();
-    if (settingsKnown) return;
+    const current = await refreshFolders();
+    const readable = current ? current.selection !== "corrupt" : known.current.selection;
+    if (known.current.settings && known.current.selection === readable) return;
     try {
-      adoptSettings(await invokeTauri("getSettings"));
+      await readSettings();
     } catch (err) {
       notifyError(err);
     }
-  }, [adoptSettings, notifyError, refreshFolders, settingsKnown]);
+  }, [notifyError, readSettings, refreshFolders]);
 
   const corrupt = folderCatalog?.selection === "corrupt";
+
+  /**
+   * The one turning-off in progress, if the pane it was started in still shows: a later
+   * one, the pane closing or another pane taking its place each end it. What it then
+   * waited for asks nothing and saves nothing.
+   */
+  const turningOff = useRef(0);
+  const shown = layer("settings")?.pane === "harnesses";
+  useLayoutEffect(() => {
+    turningOff.current += 1;
+  }, [shown]);
 
   const setFolder = useCallback(
     async (key: string, on: boolean): Promise<void> => {
@@ -116,7 +133,7 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
         const { selection, folders } = await invokeTauri("getGlobalFolders");
         if (selection === "corrupt") {
           notify("warning", t("errors.settingCorruptStartup"));
-          return null;
+          return invokeTauri("getSettings");
         }
         const others = folders.filter((card) => card.on && card.key !== key).map((card) => card.key);
         return invokeTauri("saveFolderSelection", on ? [...others, key] : others);
@@ -131,15 +148,17 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
         await save({ preferShared: true }, () => invokeTauri("saveSharedFolderPreference", { preference: "on" }));
         return;
       }
+      const turn = ++turningOff.current;
+      const ended = () => turningOff.current !== turn;
       let unticked: readonly string[] = [];
       for (;;) {
         const current = await refreshFolders();
         // The pane says why they could not be read.
-        if (!current) return;
+        if (!current || ended()) return;
         const choices = current.own_folder_choices;
         if (choices.length > 0) {
           const answer = await ask({ kind: "ownFolders", choices, unticked });
-          if (typeof answer === "string" || !(await whenIdle())) return;
+          if (typeof answer === "string" || !(await whenIdle()) || ended()) return;
           unticked = answer.unticked;
         }
         const answers = choices.map(({ harness }) => ({ harness, on: !unticked.includes(harness) }));
@@ -152,7 +171,7 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
             throw err;
           }
         });
-        if (!changed) return;
+        if (!changed || ended()) return;
       }
     },
     [ask, refreshFolders, save, whenIdle],

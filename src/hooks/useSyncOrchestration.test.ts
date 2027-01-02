@@ -239,9 +239,9 @@ describe("useSyncOrchestration target defaulting", () => {
     );
   });
 
-  it("warns once at startup when the saved selection is corrupt, and defaults like unconfigured", async () => {
-    // The backend reads a corrupt row as `null` for display and flags it;
-    // syncs will refuse with SETTING_CORRUPT until the operator re-saves.
+  it("warns once at startup when the saved selection is corrupt, and deploys nowhere by default", async () => {
+    // The backend answers a corrupt row as `null` and flags it: not "never chosen",
+    // which deploys to every detected harness.
     stubBackend({
       config: { global_selected_tools: null, global_selected_tools_corrupt: true },
     });
@@ -250,12 +250,14 @@ describe("useSyncOrchestration target defaulting", () => {
 
     await waitFor(() =>
       expect(result.current.syncTargets).toEqual({
-        claude: true,
-        pi: true,
-        cursor: true,
+        claude: false,
+        pi: false,
+        cursor: false,
         goose: false,
       }),
     );
+    await waitFor(() => expect(reporter.notify).toHaveBeenCalled());
+    expect(result.current.effectiveSyncTargetIds).toEqual([]);
     expect(reporter.notify).toHaveBeenCalledTimes(1);
     expect(reporter.notify).toHaveBeenCalledWith("warning", "errors.settingCorruptStartup");
   });

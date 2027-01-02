@@ -330,6 +330,11 @@ export function useSyncOrchestration({
   const [scanSelectedToolsOnly, setScanSelectedToolsOnly] = useState(true);
   const [placement, setPlacement] = useState<PlacementChoice | null>(null);
   /**
+   * Whether `globalSelectedTools` says what is saved: null then means "never chosen". It
+   * does not until the settings are read, nor while the saved selection is unreadable.
+   */
+  const [selectionKnown, setSelectionKnown] = useState(false);
+  /**
    * Bumped on every saved folder setting. The onboarding scan's scope is
    * resolved by the backend from that configuration, so a plan fetched
    * before a save no longer describes what an import would act on; the
@@ -349,9 +354,9 @@ export function useSyncOrchestration({
   const defaultTargets = useMemo(
     () =>
       settingsSettled
-        ? defaultSyncTargets(toolStatus, globalSelectedTools)
+        ? defaultSyncTargets(toolStatus, selectionKnown ? globalSelectedTools : [])
         : {},
-    [globalSelectedTools, settingsSettled, toolStatus],
+    [globalSelectedTools, selectionKnown, settingsSettled, toolStatus],
   );
   const syncTargets = chosenSyncTargets ?? defaultTargets;
 
@@ -394,10 +399,14 @@ export function useSyncOrchestration({
    * a fallback for a never-configured install, never an override of intent,
    * and the set is not intersected with detection: a selected-but-uninstalled
    * tool stays in it so the backend reports it as a skip.
+   *
+   * A selection that is not known — unreadable, or its settings not read — is none:
+   * the backend refuses to guess one (`SETTING_CORRUPT`), and a deploy that names its
+   * harnesses would get past that refusal. What the operator names is theirs to deploy.
    */
   const effectiveSyncTargetIds = useMemo(
-    () => globalSelectedTools ?? installedToolIds,
-    [globalSelectedTools, installedToolIds],
+    () => globalSelectedTools ?? (selectionKnown ? installedToolIds : []),
+    [globalSelectedTools, installedToolIds, selectionKnown],
   );
 
   const relevantNewlyInstalled = useMemo(() => {
@@ -416,11 +425,20 @@ export function useSyncOrchestration({
       .join(t("common.listSeparator"));
   }, [relevantNewlyInstalled, t, tools]);
 
-  const shownSelection = useRef<string[] | null>(null);
-  /** Show the folder settings `settings` answers as the saved ones. */
+  // What `settings` says is selected, to tell a changed selection from another setting.
+  const selectionOf = (settings: AppSettings) =>
+    settings.global_selected_tools_corrupt ? "unreadable" : JSON.stringify(settings.global_selected_tools);
+  const shownSelection = useRef<string | null>(null);
+  /**
+   * Show the folder settings `settings` answers as the saved ones. The Add modal's own
+   * picks started from the selection shown until now, so they go when it changes.
+   */
   const showFolderSettings = useCallback((settings: AppSettings) => {
-    shownSelection.current = settings.global_selected_tools;
+    const selection = selectionOf(settings);
+    if (shownSelection.current !== null && shownSelection.current !== selection) setChosenSyncTargets(null);
+    shownSelection.current = selection;
     setGlobalSelectedTools(settings.global_selected_tools);
+    setSelectionKnown(!settings.global_selected_tools_corrupt);
     setScanSelectedToolsOnly(settings.scan_selected_tools_only);
     setPlacement((current) =>
       current?.preferShared === settings.prefer_shared_folders && current.bothFolders === settings.both_folders
@@ -428,19 +446,34 @@ export function useSyncOrchestration({
         : { preferShared: settings.prefer_shared_folders, bothFolders: settings.both_folders },
     );
   }, []);
-  // A save that settled before the startup read answered is the newer one.
-  const savedSince = useRef(false);
+  /**
+   * Read the settings and show what they say, unless a save, or a read begun later, was
+   * shown first: those are newer than this one's answer. The startup read, and the pane's
+   * when that one failed or the folder cards say otherwise.
+   */
+  const lastRead = useRef(0);
+  const shownRead = useRef(0);
+  /** Counts the Auto-deploy switch's saves as each starts and ends: a read beside one may have missed it. */
+  const autoSyncWrites = useRef(0);
+  const readSettings = useCallback(async (): Promise<AppSettings> => {
+    const read = ++lastRead.current;
+    const writes = autoSyncWrites.current;
+    const settings = await invokeTauri("getSettings");
+    if (writes === autoSyncWrites.current) setAutoSyncEnabled(settings.auto_sync_enabled);
+    if (read > shownRead.current) {
+      shownRead.current = read;
+      showFolderSettings(settings);
+    }
+    return settings;
+  }, [showFolderSettings]);
 
   useEffect(() => {
     if (!isTauri) return;
     void (async () => {
       try {
-        const settings = await invokeTauri("getSettings");
-        setAutoSyncEnabled(settings.auto_sync_enabled);
-        if (!savedSince.current) showFolderSettings(settings);
-        // A corrupt saved selection reads as "unconfigured" for display only:
-        // every global sync refuses (SETTING_CORRUPT) until the operator
-        // saves the selection again, so say so once, up front.
+        const settings = await readSettings();
+        // With a saved selection that cannot be read, no harness is deployed to by
+        // default until the operator saves one again, so say so once, up front.
         if (settings.global_selected_tools_corrupt)
           notify("warning", t("errors.settingCorruptStartup"));
       } catch (err) {
@@ -724,10 +757,12 @@ export function useSyncOrchestration({
   const handleAutoSyncToggle = useCallback(
     async (enabled: boolean) => {
       try {
+        autoSyncWrites.current += 1;
         await invokeTauri("updateSetting", {
           key: "auto_sync_enabled",
           value: enabled,
         });
+        autoSyncWrites.current += 1;
         setAutoSyncEnabled(enabled);
       } catch (err) {
         notifyError(err);
@@ -749,10 +784,8 @@ export function useSyncOrchestration({
    */
   const adoptSettings = useCallback(
     (settings: AppSettings) => {
-      const before = shownSelection.current;
-      savedSince.current = true;
+      shownRead.current = ++lastRead.current;
       showFolderSettings(settings);
-      if (settings.global_selected_tools?.join("\n") !== before?.join("\n")) setChosenSyncTargets(null);
       setScanScopeRevision((revision) => revision + 1);
     },
     [showFolderSettings],
@@ -808,6 +841,10 @@ export function useSyncOrchestration({
     handleAutoSyncToggle,
     handleCloseNewTools,
     placement,
+    /** Why a deploy to the default harnesses has none to go to, as an i18n key. */
+    noTargetsKey: selectionKnown ? "noSyncTargets" : "foldersUnreadable",
+    selectionKnown,
+    readSettings,
     adoptSettings,
     handleSyncTargetChange,
     enableTargetsFor,

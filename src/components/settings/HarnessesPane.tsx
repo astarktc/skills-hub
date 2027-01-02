@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ChevronRight, TriangleAlert } from "lucide-react";
 import type { TFunction } from "i18next";
 import { Badge } from "@/components/ui/badge";
@@ -8,9 +8,9 @@ import { Field, FieldDescription, FieldLabel, Label, Select } from "@/components
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { describeCommandError } from "../../commandError";
+import { useFocusHandover } from "../../hooks/useFocusHandover";
 import type { FolderSettings } from "../../hooks/useFolderSettings";
 import type { Redeploy } from "../../hooks/useRedeploy";
-import { isFocusLost } from "../../lib/actionLifecycle";
 import {
   breakingFolders,
   folderGroups,
@@ -82,14 +82,8 @@ export function HarnessesPane({
     title: blockedReason ?? undefined,
   };
 
-  /** Run a button that goes away once it worked, its focus then going to the folders' heading. */
+  /** Where focus goes when a part above the cards leaves with the button that held it. */
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const runAndKeepFocus = async (run: () => Promise<void>) => {
-    await run();
-    window.requestAnimationFrame(() => {
-      if (isFocusLost(document.activeElement)) headingRef.current?.focus();
-    });
-  };
 
   const card = (entry: FolderCard) => (
     <FolderCardItem
@@ -116,9 +110,11 @@ export function HarnessesPane({
         {cards && !repair ? (
           <p className="m-0 text-sm text-foreground">
             {t("settingsDialog.harnesses.summary", {
-              count: cards.filter((entry) => entry.on).length,
+              folders: t("settingsDialog.harnesses.foldersOn", { count: cards.filter((entry) => entry.on).length }),
               // Each detected harness is served by exactly one folder.
-              detected: cards.reduce((sum, entry) => sum + entry.served.length + entry.reader_only.length, 0),
+              harnesses: t("settingsDialog.harnesses.detected", {
+                count: cards.reduce((sum, entry) => sum + entry.served.length + entry.reader_only.length, 0),
+              }),
             })}
           </p>
         ) : null}
@@ -161,8 +157,9 @@ export function HarnessesPane({
           {t("settingsDialog.folders.list")}
         </h4>
         {repair ? (
-          <div
-            data-folder-repair
+          <LeavingPart
+            focusTo={headingRef}
+            data-folder-repair=""
             className="flex items-start justify-between gap-4 rounded-lg border border-stale px-3 py-2.5"
           >
             <div className="flex min-w-0 flex-col gap-0.5">
@@ -172,20 +169,20 @@ export function HarnessesPane({
               </p>
               <p className="m-0 text-xs text-muted-foreground">{t("settingsDialog.folders.repair.body")}</p>
             </div>
-            <Button variant="solid" tone="accent" size="sm" className="shrink-0" onClick={() => void runAndKeepFocus(repair.save)} {...held}>
+            <Button variant="solid" tone="accent" size="sm" className="shrink-0" onClick={() => void repair.save()} {...held}>
               {t("settingsDialog.folders.repair.save", { count: repair.count })}
             </Button>
-          </div>
+          </LeavingPart>
         ) : null}
         {folders.error ? (
-          <div className="flex items-start justify-between gap-4">
+          <LeavingPart focusTo={headingRef} className="flex items-start justify-between gap-4">
             <p role="alert" className="m-0 text-sm text-failed">
               {t("settingsDialog.folders.readFailed", { reason: describeCommandError(folders.error, t) })}
             </p>
-            <Button size="sm" className="shrink-0" onClick={() => void runAndKeepFocus(folders.load)}>
+            <Button size="sm" className="shrink-0" onClick={() => void folders.load()}>
               {t("settingsDialog.folders.retry")}
             </Button>
-          </div>
+          </LeavingPart>
         ) : !cards ? (
           <p role="status" className="m-0 text-sm text-muted-foreground">
             {t("settingsDialog.folders.loading")}
@@ -311,6 +308,14 @@ function FolderRule({
       ) : null}
     </SettingGroup>
   );
+}
+
+/** A part whose button takes it away once it has worked; focus held there goes to `focusTo`. */
+function LeavingPart({
+  focusTo,
+  ...props
+}: React.ComponentProps<"div"> & { focusTo: RefObject<HTMLElement | null> }) {
+  return <div ref={useFocusHandover<HTMLDivElement>(focusTo)} {...props} />;
 }
 
 const CardList = ({ children }: { children: ReactNode }) => (

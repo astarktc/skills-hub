@@ -122,6 +122,7 @@ describe("ownFolderGroups", () => {
       ["~/.cursor/skills", ["cursor"], false],
       ["~/.agents/skills", ["codex", "zed"], true],
     ]);
+    expect(groups(["zed"]).map(([, , on]) => on)).toEqual([true, true]);
     expect(groups(["codex", "zed"]).map(([, , on]) => on)).toEqual([true, false]);
   });
 });
