@@ -832,8 +832,9 @@ who sees it.
 
 - A new **redeploy** module in core replaces `target_relocation` (deleted, with its tests ported where they still apply).
 - Compare recorded places (path, actual mode, folder key) with placement in the confirmed scope. Plan moves for
-  registry corrections, retired keys and explicit Apply, including a shared folder splitting into several. A valid
-  fallback copy alone is not outstanding work. Selection translation alone never moves a Deployment.
+  registry corrections, retired keys, the accepted 1.4.0 launch offer (including the default-on preference) and
+  explicit Apply, including a shared folder splitting into several. A valid fallback copy alone is not outstanding
+  work. Selection translation alone never moves a Deployment.
 - **Two entry points:**
   - a read-only **preview** (counts per cause and scope; feeds the launch offer and every confirmation's "would move N");
   - the **mutation**, under `mutation_guard::serialized`, streaming progress over a Channel.
