@@ -42,7 +42,8 @@ use crate::core::refresh::{
 use crate::core::repoint::RepointTarget;
 use crate::core::settings::{
     apply_setting, load_settings, onboarding_scan_selection, placement_settings,
-    record_installed_tools, AppSettings, SettingUpdate,
+    record_installed_tools, AppSettings, GlobalFolderCatalog, SettingUpdate, SharedFolder,
+    SharedFolderPreferenceSave,
 };
 use crate::core::skill_catalog::{managed_skill_catalog, ManagedSkillEntry};
 use crate::core::skill_disable::{DisableScope, EnableReport};
@@ -468,6 +469,86 @@ pub async fn update_setting(
             &settings_fallback_root(&app)?,
             update,
         )
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from_anyhow)
+}
+
+/// The global Deployment folders as Settings shows them: a card per folder, who
+/// sees a skill twice, and what turning the shared-folder preference off asks.
+/// Read-only. Detection is sampled on every call.
+#[tauri::command]
+#[specta::specta]
+pub async fn get_global_folders(
+    store: State<'_, SkillStore>,
+) -> Result<GlobalFolderCatalog, CommandError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::core::settings::global_folder_catalog(&store, &HostRoots::resolve()?)
+    })
+    .await
+    .map_err(CommandError::internal)?
+    .map_err(CommandError::from_anyhow)
+}
+
+/// Save the shared-folder preference for future Deployments, with the folders
+/// that are on under it. Nothing deployed is touched. What serves a harness
+/// (`folder_key`) can change, as with the both-folders choice: read the folder
+/// catalog and the tool status again after either.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_shared_folder_preference(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    save: SharedFolderPreferenceSave,
+) -> Result<AppSettings, CommandError> {
+    save_folder_settings(app, store, move |store| {
+        crate::core::settings::save_shared_folder_preference(store, &HostRoots::resolve()?, save)
+    })
+    .await
+}
+
+/// Save which shared folder serves a harness that reads both, for future
+/// Deployments. No folder is turned on or off; nothing deployed is touched.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_both_folders(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    choice: SharedFolder,
+) -> Result<AppSettings, CommandError> {
+    save_folder_settings(app, store, move |store| {
+        crate::core::settings::save_both_folders(store, choice)
+    })
+    .await
+}
+
+/// Save the global Deployment folders that are on, all of them, by folder key.
+/// Nothing is deployed to one turned on or removed from one turned off.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_folder_selection(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    folders: Vec<String>,
+) -> Result<AppSettings, CommandError> {
+    save_folder_settings(app, store, move |store| {
+        crate::core::settings::save_folder_selection(store, &folders)
+    })
+    .await
+}
+
+/// Run one folder settings save and answer the settings in force after it.
+async fn save_folder_settings(
+    app: tauri::AppHandle,
+    store: State<'_, SkillStore>,
+    save: impl FnOnce(&SkillStore) -> Result<(), anyhow::Error> + Send + 'static,
+) -> Result<AppSettings, CommandError> {
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        save(&store)?;
+        load_settings(&store, &credential_store(), &settings_fallback_root(&app)?)
     })
     .await
     .map_err(CommandError::internal)?

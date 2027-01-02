@@ -29,11 +29,18 @@ use specta::Type;
 use super::credentials::{self, CredentialStore};
 use super::environment::HostRoots;
 use super::errors::SignalError;
+use super::mutation_guard;
 use super::placement::{self, InstalledSet, Placement, PlacementScope, ScopeKind};
 use super::skill_store::SkillStore;
 use super::tool_adapters::{
     adapter_by_key, catalog_rows, current_key, installed_set_in, is_installed_in, is_retired_key,
     ToolAdapter,
+};
+
+mod folders;
+pub use folders::{
+    global_folder_catalog, save_both_folders, save_folder_selection, save_shared_folder_preference,
+    GlobalFolderCatalog, SharedFolderPreferenceSave,
 };
 
 /// Storage keys — spelled here and nowhere else.
@@ -151,11 +158,11 @@ pub struct AppSettings {
     pub github_token_set: Option<bool>,
     pub auto_sync_enabled: bool,
     /// The shared-folder preference: each harness is served by a shared skills
-    /// folder it reads by default, where there is one (spec Q15). Read-only here: no
-    /// [`SettingUpdate`] writes it.
+    /// folder it reads by default, where there is one (spec Q15). No [`SettingUpdate`]
+    /// writes it: [`save_shared_folder_preference`] does.
     pub prefer_shared_folders: bool,
     /// The both-folders choice: which shared folder serves a harness that reads
-    /// both (spec Q16). Read-only here too.
+    /// both (spec Q16). Saved by [`save_both_folders`] alone.
     pub both_folders: SharedFolder,
     /// `None` = never configured (distinct from an empty selection). The
     /// selection is stored as Deployment folder keys; this is every harness a
@@ -179,7 +186,7 @@ pub struct AppSettings {
 
 /// Which of the two shared skills folders serves a harness that reads both by
 /// default (spec Q16: one global choice, never per harness).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Type)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum SharedFolder {
     /// `~/.agents/skills`.
@@ -594,11 +601,16 @@ pub fn migrate_selection_to_serving_folders(store: &SkillStore) -> Result<bool> 
 }
 
 fn write_selection(store: &SkillStore, folders: &[String]) -> Result<()> {
-    write_str(
-        store,
+    let (key, value) = selection_row(folders)?;
+    write_str(store, key, &value)
+}
+
+/// The row a selection of `folders` is saved as.
+fn selection_row(folders: &[String]) -> Result<(&'static str, String)> {
+    Ok((
         SelectionRow::ServingFolders.key(),
-        &serde_json::to_string(folders)?,
-    )
+        serde_json::to_string(folders)?,
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -646,14 +658,22 @@ pub fn apply_setting(
                 bail!(SignalError::UnknownTool { tool: tool.clone() });
             }
             // Stored as the folders serving the named harnesses, a retired key one
-            // stays under kept.
-            let placing = placement_settings(store)?;
-            let selected = selected_tools
-                .iter()
-                .flat_map(|harness| SelectionRow::Harnesses.folders(harness, &placing))
-                .fold(Vec::new(), add_once);
-            write_selection(store, &keep_retired_keys(store, selected, &placing)?)?;
-            write_bool(store, keys::SCAN_SELECTED_TOOLS_ONLY, scan_selected_only)?;
+            // stays under kept. Under the guard and at once, like every save of the
+            // selection (`folders`).
+            mutation_guard::serialized(|| {
+                let placing = placement_settings(store)?;
+                let selected = selected_tools
+                    .iter()
+                    .flat_map(|harness| SelectionRow::Harnesses.folders(harness, &placing))
+                    .fold(Vec::new(), add_once);
+                let (key, selection) =
+                    selection_row(&keep_retired_keys(store, selected, &placing)?)?;
+                let scan = if scan_selected_only { "true" } else { "false" };
+                store.write_settings(
+                    &[],
+                    &[(key, &selection), (keys::SCAN_SELECTED_TOOLS_ONLY, scan)],
+                )
+            })?;
         }
         SettingUpdate::UiZoomLevel(level) => {
             let effective = if level.is_finite() {

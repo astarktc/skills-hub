@@ -24,6 +24,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             commands::get_settings,
             commands::update_setting,
+            commands::get_global_folders,
+            commands::save_shared_folder_preference,
+            commands::save_both_folders,
+            commands::save_folder_selection,
             commands::preview_library_move,
             commands::move_library,
             commands::take_resumed_library_move,

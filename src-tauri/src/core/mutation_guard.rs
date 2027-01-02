@@ -6,7 +6,9 @@
 //! step of a managed-skill update — runs one at a time, by construction:
 //! each of those *entry points* wraps its own body in [`serialized`]. No
 //! command carries lock state and no caller decides per call site whether to
-//! lock; the rule lives here.
+//! lock; the rule lives here. A save of the folder settings those operations read
+//! (`settings::folders`) mutates no target and takes it too, so that none of them
+//! sees the preference and the selection change in between.
 //!
 //! The mutex is **private to this module** — that is the point of the
 //! boundary, and the same shape `git_cache.rs` uses for the git clone cache.

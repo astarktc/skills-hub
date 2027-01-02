@@ -82,7 +82,15 @@ _Avoid_: routing rule, default folder
 
 **Shared-folder preference** / **Both-folders choice**:
 The two global settings the Serving rule reads. The preference: serve a harness from a shared skills folder when it reads one by default. On unless it was stored off, so an install that predates it has it on. The choice: which of `.agents/skills` (the default) and `.claude/skills` serves a harness that reads both; one choice for all of them, never per harness. They say where a Deployment belongs. Neither moves one: what an earlier version deployed elsewhere is a **Pending move**, offered at the **Launch check**.
-**Code name**: `AppSettings.prefer_shared_folders` / `both_folders` (`SharedFolder`), loaded by `settings::placement_settings`.
+
+Saving either, or which folders are on, is for future Deployments: it writes settings alone, never a row, a file, a Project or the redeploy's journal, and a preference is saved together with the selection that goes with it or not at all. Recorded Deployments that belong elsewhere under the new settings are pending moves too.
+
+- **Turned on**: a folder is on when it serves a harness whose folder was on, which can bring in a detected harness that was not selected. A folder that still serves harnesses stays as it is.
+- **Turned off**: each detected harness that a folder that is on serves is asked about, ticked to begin with (Q30), and the own folders of the ticked ones are on. An own folder can be a shared one: `~/.agents/skills` is Codex's, and the only one a reader-only harness has, so it stays on while any harness that needs it is ticked. A folder that is on and serves nobody detected was not asked about and stays on. Answers about other harnesses than would be asked about now save nothing (`FOLDER_CHOICES_CHANGED`).
+- **The choice changed**: no folder is turned on or off. A harness that reads both goes on reading the one that is on, as its **reader** when the other now serves it. Only a selection never made follows the choice, as it is whatever serves the detected harnesses.
+- An unconfigured selection becomes an explicit one only through an answer or a save of the folders, an empty one stays empty, and an unreadable one stays a refusal until the folders are saved.
+
+**Code name**: `AppSettings.prefer_shared_folders` / `both_folders` (`SharedFolder`), loaded by `settings::placement_settings`; saved, with the folders that are on, by `core/settings/folders.rs` (`save_shared_folder_preference`, `save_both_folders`, `save_folder_selection`), which also answers the folder cards (`global_folder_catalog`).
 _Avoid_: shared mode, AGENTS mode
 
 **Served harness** / **Reader**:

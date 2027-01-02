@@ -129,6 +129,9 @@ pub enum SignalError {
     /// the guard with nothing touched (spec: "the preview changed under the
     /// confirmation"). Owned by `core::redeploy`.
     RedeployPreviewChanged,
+    /// Turning the shared-folder preference off was answered for other harnesses than
+    /// it asks about now. Nothing was saved. Owned by `core::settings`.
+    FolderChoicesChanged,
     /// A removal (Delete, Disable, unassign, an overwrite's replacement,
     /// Import's original removal, the git cache's clean retry and age-out)
     /// was refused at physical admission: the entry `path` physically names —
@@ -292,6 +295,12 @@ impl fmt::Display for SignalError {
             }
             SignalError::RedeployPreviewChanged => {
                 write!(f, "what the redeploy would do changed since it was shown")
+            }
+            SignalError::FolderChoicesChanged => {
+                write!(
+                    f,
+                    "the harnesses to choose a folder for changed since they were shown"
+                )
             }
             SignalError::IdentityUnknown { path, detail } => {
                 write!(f, "content could not be compared: {path}: {detail}")
@@ -541,6 +550,9 @@ pub enum CommandError {
     /// A redeploy did nothing: what it would do is not what its offer showed any
     /// more. The operator is shown what there is now, and decides again.
     RedeployPreviewChanged,
+    /// The shared-folder preference was not turned off, and nothing else was saved: the
+    /// answers are not about the harnesses it asks about now. They are asked again.
+    FolderChoicesChanged,
     /// A sync target is occupied by a folder the app does not own. Every
     /// producer's row carries what the one overwrite ask shows (D12): the
     /// path, the folder's modification time and whether its content is
@@ -929,6 +941,7 @@ impl From<SignalError> for CommandError {
                 CommandError::CredentialStoreUnavailable { detail }
             }
             SignalError::RedeployPreviewChanged => CommandError::RedeployPreviewChanged,
+            SignalError::FolderChoicesChanged => CommandError::FolderChoicesChanged,
             SignalError::IdentityUnknown { path, detail } => {
                 CommandError::IdentityUnknown { path, detail }
             }
