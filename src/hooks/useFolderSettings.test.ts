@@ -295,6 +295,128 @@ describe("deploying while the saved selection cannot be read", () => {
     }
   });
 
+  // The folders say so first; the settings are read after them, and may hang or fail.
+  it.each([
+    ["never chosen", null],
+    ["chosen", ["claude_code", "codex", "pi"]],
+  ])("has none from the moment the folders say so, the selection having been %s", async (_was, selected) => {
+    for (const secondary of ["hangs", "fails"]) {
+      const app = await startApp((state) => {
+        state.settings.global_selected_tools = selected;
+        state.skills = state.skills.filter((skill) => skill.dto.name === "prisma-review");
+      });
+      expect(app.now().sync.effectiveSyncTargetIds).toContain("pi");
+      act(() => app.now().sync.enableTargetsFor(["antigravity"]));
+      corrupt(app.state);
+      const settings = deferred();
+      app.seam.intercept = async (command, pass) => {
+        if (command !== "getSettings") return pass();
+        if (secondary === "fails") throw { code: "OTHER", message: "busy" };
+        await settings.promise;
+        return pass();
+      };
+      act(() => app.now().surface.openDialog({ kind: "settings", pane: "harnesses" }));
+      let load: Promise<void> = Promise.resolve();
+      await act(async () => {
+        load = app.now().folders.load();
+      });
+      await waitFor(() => expect(app.now().folders.repair).not.toBeNull());
+      await deployByDefault(app);
+      expect([secondary, placesOf(app, "prisma-review"), placesOf(app, "changelog-writer")]).toEqual([secondary, [], []]);
+
+      // What the operator picks from here on is theirs, whenever the settings answer.
+      act(() => app.now().sync.enableTargetsFor(["antigravity"]));
+      await act(async () => {
+        settings.resolve();
+        await load;
+      });
+      const picked = Object.entries(app.now().sync.syncTargets).flatMap(([key, on]) => (on ? [key] : []));
+      expect(picked).toEqual(["antigravity"]);
+
+      app.seam.intercept = (_command, pass) => pass();
+      await act(() => app.now().folders.setFolder("claude_code", true));
+      await act(() => app.now().folders.repair!.save());
+      await deployByDefault(app);
+      expect(placesOf(app, "prisma-review")).toEqual(["claude_code"]);
+      cleanup();
+    }
+  });
+
+  it("has none though the harnesses could not be read with the folders, or are still being read", async () => {
+    for (const status of ["hangs", "fails"]) {
+      const app = await startApp();
+      corrupt(app.state);
+      app.seam.intercept = (command, pass) => {
+        if (command !== "getToolStatus") return pass();
+        return status === "fails" ? Promise.reject({ code: "OTHER", message: "busy" }) : new Promise(() => {});
+      };
+      await act(async () => {
+        void app.now().folders.load();
+      });
+      await waitFor(() => expect([status, app.now().sync.effectiveSyncTargetIds]).toEqual([status, []]));
+      expect(Object.values(app.now().sync.syncTargets)).not.toContain(true);
+      cleanup();
+    }
+  });
+
+  it("has none once a switch finds out, though the settings cannot be read", async () => {
+    const app = await startApp();
+    await app.open();
+    corrupt(app.state);
+    let fail: (reason: unknown) => void = () => {};
+    app.seam.intercept = (command, pass) =>
+      command === "getSettings" ? new Promise((_resolve, reject) => (fail = reject)) : pass();
+    let turned: Promise<void> = Promise.resolve();
+    await act(async () => {
+      turned = app.now().folders.setFolder("antigravity", true);
+    });
+    // While they are still on their way, too.
+    await waitFor(() => expect(app.now().sync.effectiveSyncTargetIds).toEqual([]));
+    await act(async () => {
+      fail({ code: "OTHER", message: "busy" });
+      await turned;
+    });
+    expect(app.now().folders.repair).not.toBeNull();
+    await deployByDefault(app);
+    expect([placesOf(app, "prisma-review"), placesOf(app, "changelog-writer")]).toEqual([[], []]);
+  });
+
+  it("an older answer neither brings the defaults back nor takes repaired ones away", async () => {
+    const startupSettings = deferred();
+    const app = await startApp(undefined, async (command, pass) => {
+      const answer = await pass();
+      if (command === "getSettings") await startupSettings.promise;
+      return answer;
+    });
+    corrupt(app.state);
+    app.seam.intercept = (command, pass) =>
+      command === "getSettings" ? Promise.reject({ code: "OTHER", message: "busy" }) : pass();
+    await app.open();
+    await act(async () => startupSettings.resolve());
+    expect(app.now().sync.effectiveSyncTargetIds).toEqual([]);
+
+    // A read of the unreadable selection, overtaken by the repair, whose own re-read fails.
+    const folders = deferred();
+    app.seam.intercept = async (command, pass) => {
+      const answer = await pass();
+      if (command === "getGlobalFolders") await folders.promise;
+      return answer;
+    };
+    let late: Promise<unknown> = Promise.resolve();
+    await act(async () => {
+      late = app.now().catalog.refreshFolders();
+    });
+    app.seam.intercept = (command, pass) =>
+      command === "getGlobalFolders" ? Promise.reject({ code: "OTHER", message: "busy" }) : pass();
+    await act(() => app.now().folders.setFolder("claude_code", true));
+    await act(() => app.now().folders.repair!.save());
+    await act(async () => {
+      folders.resolve();
+      await late;
+    });
+    expect(app.now().sync.effectiveSyncTargetIds).toContain("claude_code");
+  });
+
   it("still deploys where the operator says, and by default again once it is repaired", async () => {
     const app = await startApp(corrupt);
     const [skill] = app.now().library.managedSkills;

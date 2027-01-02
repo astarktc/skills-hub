@@ -41,6 +41,13 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
   const shownRefresh = useRef(0);
   /** What the startup read announced: no later read names them again. */
   const newlyInstalled = useRef<string[]>([]);
+  /** Whether that read has answered: until it has, `newly_installed` being empty says nothing. */
+  const [detectionRead, setDetectionRead] = useState(false);
+  /**
+   * Whether the saved folder selection can be read, by the latest answer about it: of a
+   * read of the folders, or of a save. It holds while later reads fail.
+   */
+  const [selectionUnreadable, setSelectionUnreadable] = useState(false);
 
   // The startup read happens once per catalog: the call records detection,
   // so a second read (StrictMode runs a mount effect twice in development)
@@ -55,6 +62,7 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
       try {
         const first = await read;
         newlyInstalled.current = first.newly_installed;
+        setDetectionRead(true);
         // A re-read that settled first is the newer one.
         if (shownRefresh.current === 0) setToolStatus(first);
         else setToolStatus((current) => current && { ...current, newly_installed: first.newly_installed });
@@ -143,6 +151,28 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
     return out;
   }, [toolInfos]);
 
+  const lastAnswer = useRef(0);
+  const shownAnswer = useRef(0);
+  /**
+   * Read the folders. Whether the selection can be read is shown as soon as they answer,
+   * whatever else the caller waits for: no harness may be deployed to by default from
+   * then on. An answer a later one, or a save, overtook shows nothing.
+   */
+  const readFolders = useCallback(async (): Promise<GlobalFolderCatalog> => {
+    const read = ++lastAnswer.current;
+    const folders = await invokeTauri("getGlobalFolders");
+    if (read > shownAnswer.current) {
+      shownAnswer.current = read;
+      setSelectionUnreadable(folders.selection === "corrupt");
+    }
+    return folders;
+  }, []);
+  /** A save answered whether the selection can be read now: any read still on its way is older. */
+  const settleSelection = useCallback((unreadable: boolean) => {
+    shownAnswer.current = ++lastAnswer.current;
+    setSelectionUnreadable(unreadable);
+  }, []);
+
   /**
    * Re-read the folder cards and the global tool status, together. Answers the
    * cards, or null when either could not be read (`folderError` says why); never
@@ -155,7 +185,7 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
   const refreshFolders = useCallback(async (): Promise<GlobalFolderCatalog | null> => {
     const refresh = ++lastRefresh.current;
     const [folders, status] = await Promise.allSettled([
-      invokeTauri("getGlobalFolders"),
+      readFolders(),
       invokeTauri("getToolStatus", false),
     ]);
     const failed = [folders, status].find((read) => read.status === "rejected");
@@ -169,7 +199,7 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
       setFolderError(failed ? toCommandError(failed.reason) : null);
     }
     return cards;
-  }, []);
+  }, [readFolders]);
 
   /** Re-read the project tool entries; rejects when the read fails. */
   const loadProjectToolStatus = useCallback(async () => {
@@ -191,10 +221,18 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
       folderCatalog,
       folderError,
       refreshFolders,
+      readFolders,
+      settleSelection,
+      selectionUnreadable,
+      detectionRead,
       projectToolStatus,
       loadProjectToolStatus,
     }),
     [
+      detectionRead,
+      readFolders,
+      selectionUnreadable,
+      settleSelection,
       folderCatalog,
       folderError,
       refreshFolders,

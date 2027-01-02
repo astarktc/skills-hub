@@ -184,6 +184,7 @@ function renderSync(reporter = makeReporter()) {
     return {
       ...sync,
       toolStatus: catalog.toolStatus,
+      refreshFolders: catalog.refreshFolders,
       surface,
       showNewToolsModal: surface.isOpen("newTools"),
       sharedDirPending,
@@ -297,6 +298,37 @@ describe("useSyncOrchestration target defaulting", () => {
 
     await waitFor(() => expect(result.current.showNewToolsModal).toBe(true));
     expect(result.current.relevantNewlyInstalled).toEqual(["goose"]);
+  });
+
+  // Settings opened straight away: its re-read, which announces nothing, can beat the
+  // startup read that does.
+  it("waits for the startup read to say what is new, and announces it once", async () => {
+    stubBackend();
+    const base = mockInvoke.getMockImplementation()!;
+    let answer: (status: ToolStatusDto) => void = () => {};
+    mockInvoke.mockImplementation((command, ...args) => {
+      if (command === "getGlobalFolders")
+        return Promise.resolve({ selection: "unconfigured", folders: [], seen_twice: [], own_folder_choices: [] });
+      if (command === "getToolStatus" && args[0] === true) return new Promise((resolve) => (answer = resolve));
+      return base(command, ...args);
+    });
+    const { result } = renderSync();
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.toolStatus).not.toBeNull();
+    expect(result.current.showNewToolsModal).toBe(false);
+
+    await act(async () => answer({ ...TOOL_STATUS, newly_installed: ["goose"] }));
+    expect(result.current.showNewToolsModal).toBe(true);
+    expect(result.current.relevantNewlyInstalled).toEqual(["goose"]);
+
+    act(() => result.current.surface.closeDialog("newTools"));
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.showNewToolsModal).toBe(false);
+    expect(mockInvoke.mock.calls.filter(([command, record]) => command === "getToolStatus" && record === true)).toHaveLength(1);
   });
 
   it("offers the announcement: it waits behind a dialog already open", async () => {

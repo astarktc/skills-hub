@@ -13,7 +13,7 @@ export type FolderSettingsDeps = {
   /** The own-folders ask (Q30), and whether the pane that raises it is showing. */
   surface: Pick<SurfaceState, "ask" | "layer">;
   /** The folder cards, and the re-read every save ends with. */
-  catalog: Pick<ToolCatalog, "folderCatalog" | "folderError" | "refreshFolders">;
+  catalog: Pick<ToolCatalog, "folderCatalog" | "folderError" | "refreshFolders" | "readFolders" | "settleSelection">;
   /** The folder settings as last saved, and where a save's answer goes. */
   sync: Pick<SyncOrchestration, "placement" | "scanSelectedToolsOnly" | "selectionKnown" | "readSettings" | "adoptSettings">;
 };
@@ -38,8 +38,8 @@ const NO_PICKS: ReadonlySet<string> = new Set();
  * deployed elsewhere than the settings now say is a pending move, the redeploy's.
  *
  * - **One save at a time** (D19): each runs under `runAction`, shows where it is
- *   going (`Draft`), and ends by reading the cards and the tool status again,
- *   failed or not; the answer is then adopted by the sync world. What is shown is
+ *   going (`Draft`), has its answer adopted by the sync world, and ends by reading
+ *   the cards and the tool status again, failed or not. What is shown is
  *   always what the backend holds, and a card's `on` is never written back from the
  *   screen: a switch changes its own folder in the selection read under the same
  *   action, so a folder that came on since stays on.
@@ -54,7 +54,7 @@ const NO_PICKS: ReadonlySet<string> = new Set();
 export function useFolderSettings({ t, reporter, surface, catalog, sync }: FolderSettingsDeps) {
   const { runAction, notify, notifyError, whenIdle } = reporter;
   const { ask, layer } = surface;
-  const { folderCatalog, folderError, refreshFolders } = catalog;
+  const { folderCatalog, folderError, refreshFolders, readFolders, settleSelection } = catalog;
   const { placement, scanSelectedToolsOnly, selectionKnown, readSettings, adoptSettings } = sync;
   const [draft, setDraft] = useState<Draft>({});
   const [picks, setPicks] = useState<ReadonlySet<string>>(NO_PICKS);
@@ -68,8 +68,11 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
           setDraft(change);
           try {
             const settings = await write();
-            await refreshFolders();
+            // Together, and before anything else is read: what the selection was until now
+            // is never the one in force again.
+            settleSelection(settings.global_selected_tools_corrupt);
             adoptSettings(settings);
+            await refreshFolders();
             return true;
           } catch (err) {
             await refreshFolders();
@@ -81,7 +84,7 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
       );
       return saved === true;
     },
-    [adoptSettings, refreshFolders, runAction, t],
+    [adoptSettings, refreshFolders, runAction, settleSelection, t],
   );
 
   // What the sync world knows, as `load` finds it once its own read is back.
@@ -130,7 +133,7 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
         return;
       }
       await save({ folder: { key, on } }, async () => {
-        const { selection, folders } = await invokeTauri("getGlobalFolders");
+        const { selection, folders } = await readFolders();
         if (selection === "corrupt") {
           notify("warning", t("errors.settingCorruptStartup"));
           return invokeTauri("getSettings");
@@ -139,7 +142,7 @@ export function useFolderSettings({ t, reporter, surface, catalog, sync }: Folde
         return invokeTauri("saveFolderSelection", on ? [...others, key] : others);
       });
     },
-    [corrupt, notify, save, t],
+    [corrupt, notify, readFolders, save, t],
   );
 
   const setPreferShared = useCallback(

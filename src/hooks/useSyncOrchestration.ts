@@ -266,6 +266,8 @@ export type SyncOrchestrationDeps = {
     | "toolLabelById"
     | "installedToolIds"
     | "sharedToolIdsByToolId"
+    | "selectionUnreadable"
+    | "detectionRead"
   >;
 };
 
@@ -319,21 +321,25 @@ export function useSyncOrchestration({
     toolLabelById,
     installedToolIds,
     sharedToolIdsByToolId,
+    selectionUnreadable,
+    detectionRead,
   } = catalog;
   // The settings snapshot has been read (or failed to): the target defaults
   // and the new-tools announcement wait for it, so they respect the saved
   // selection.
   const [settingsSettled, setSettingsSettled] = useState(false);
-  const [globalSelectedTools, setGlobalSelectedTools] = useState<
-    string[] | null
-  >(null);
+  const [settingsSelection, setSettingsSelection] = useState<string[] | null>(null);
   const [scanSelectedToolsOnly, setScanSelectedToolsOnly] = useState(true);
   const [placement, setPlacement] = useState<PlacementChoice | null>(null);
   /**
-   * Whether `globalSelectedTools` says what is saved: null then means "never chosen". It
-   * does not until the settings are read, nor while the saved selection is unreadable.
+   * Whether `settingsSelection` says what is saved: null then means "never chosen". It
+   * does not until the settings are read, nor while they say the selection is unreadable.
    */
   const [selectionKnown, setSelectionKnown] = useState(false);
+  // The folders can say so first, and while the settings cannot be read: nothing those
+  // said before, or say late, is then a selection.
+  const selectionInForce = selectionKnown && !selectionUnreadable;
+  const globalSelectedTools = selectionUnreadable ? null : settingsSelection;
   /**
    * Bumped on every saved folder setting. The onboarding scan's scope is
    * resolved by the backend from that configuration, so a plan fetched
@@ -347,6 +353,18 @@ export function useSyncOrchestration({
     string,
     boolean
   > | null>(null);
+  // The operator's own picks there start from the selection in force, and go when it
+  // changes; those made before any was known stand.
+  const selection = selectionInForce
+    ? JSON.stringify(globalSelectedTools)
+    : selectionUnreadable || placement
+      ? "unreadable"
+      : null;
+  const [pickedOver, setPickedOver] = useState<string | null>(null);
+  if (selection !== null && selection !== pickedOver) {
+    setPickedOver(selection);
+    if (pickedOver !== null) setChosenSyncTargets(null);
+  }
   const [autoSyncEnabled, setAutoSyncEnabled] = useState(true);
 
   const toolInfos = useMemo(() => toolStatus?.tools ?? [], [toolStatus]);
@@ -354,9 +372,9 @@ export function useSyncOrchestration({
   const defaultTargets = useMemo(
     () =>
       settingsSettled
-        ? defaultSyncTargets(toolStatus, selectionKnown ? globalSelectedTools : [])
+        ? defaultSyncTargets(toolStatus, selectionInForce ? globalSelectedTools : [])
         : {},
-    [globalSelectedTools, selectionKnown, settingsSettled, toolStatus],
+    [globalSelectedTools, selectionInForce, settingsSettled, toolStatus],
   );
   const syncTargets = chosenSyncTargets ?? defaultTargets;
 
@@ -405,8 +423,8 @@ export function useSyncOrchestration({
    * harnesses would get past that refusal. What the operator names is theirs to deploy.
    */
   const effectiveSyncTargetIds = useMemo(
-    () => globalSelectedTools ?? (selectionKnown ? installedToolIds : []),
-    [globalSelectedTools, installedToolIds, selectionKnown],
+    () => globalSelectedTools ?? (selectionInForce ? installedToolIds : []),
+    [globalSelectedTools, installedToolIds, selectionInForce],
   );
 
   const relevantNewlyInstalled = useMemo(() => {
@@ -425,19 +443,9 @@ export function useSyncOrchestration({
       .join(t("common.listSeparator"));
   }, [relevantNewlyInstalled, t, tools]);
 
-  // What `settings` says is selected, to tell a changed selection from another setting.
-  const selectionOf = (settings: AppSettings) =>
-    settings.global_selected_tools_corrupt ? "unreadable" : JSON.stringify(settings.global_selected_tools);
-  const shownSelection = useRef<string | null>(null);
-  /**
-   * Show the folder settings `settings` answers as the saved ones. The Add modal's own
-   * picks started from the selection shown until now, so they go when it changes.
-   */
+  /** Show the folder settings `settings` answers as the saved ones. */
   const showFolderSettings = useCallback((settings: AppSettings) => {
-    const selection = selectionOf(settings);
-    if (shownSelection.current !== null && shownSelection.current !== selection) setChosenSyncTargets(null);
-    shownSelection.current = selection;
-    setGlobalSelectedTools(settings.global_selected_tools);
+    setSettingsSelection(settings.global_selected_tools);
     setSelectionKnown(!settings.global_selected_tools_corrupt);
     setScanSelectedToolsOnly(settings.scan_selected_tools_only);
     setPlacement((current) =>
@@ -487,15 +495,15 @@ export function useSyncOrchestration({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Newly detected tools are announced once, when both the tool status and
-  // the saved selection are known, and only when no other dialog is up (it
+  // Newly detected tools are announced once, when both the startup read that
+  // names them and the saved selection are known, and only when no other dialog is up (it
   // may be the update's turn).
   const newToolsChecked = useRef(false);
   useEffect(() => {
-    if (newToolsChecked.current || !settingsSettled || !toolStatus) return;
+    if (newToolsChecked.current || !settingsSettled || !detectionRead || !toolStatus) return;
     newToolsChecked.current = true;
     if (relevantNewlyInstalled.length > 0) offerDialog({ kind: "newTools" });
-  }, [offerDialog, relevantNewlyInstalled, settingsSettled, toolStatus]);
+  }, [detectionRead, offerDialog, relevantNewlyInstalled, settingsSettled, toolStatus]);
 
   const invokeBatchSync = useCallback(
     async (
@@ -842,7 +850,8 @@ export function useSyncOrchestration({
     handleCloseNewTools,
     placement,
     /** Why a deploy to the default harnesses has none to go to, as an i18n key. */
-    noTargetsKey: selectionKnown ? "noSyncTargets" : "foldersUnreadable",
+    noTargetsKey: selectionInForce ? "noSyncTargets" : "foldersUnreadable",
+    /** Whether the settings, as last read, say what is selected. */
     selectionKnown,
     readSettings,
     adoptSettings,

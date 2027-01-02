@@ -1832,7 +1832,7 @@ export const resources = {
           foldersOn_other: "{{count}} folders on",
           detected_one: "{{count}} harness detected on this computer",
           detected_other: "{{count}} harnesses detected on this computer",
-          autoDeployOn: "Auto-deploy is on: new skills go to every folder that is on.",
+          autoDeployOn: "Auto-deploy is on for Add and Import. The switches below set the destinations.",
           autoDeployOff: "Auto-deploy is off: new skills go nowhere until you deploy them.",
           autoDeployLink: "Change in General",
           futureOnly: "These settings affect future deployments. Update keeps existing skills current where they are.",
