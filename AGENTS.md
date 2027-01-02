@@ -181,6 +181,15 @@ secrets, renewal and costs: `docs/macos-code-signing.md`.
 
 ## Ambiguity resolution
 
+- **When planning behaviour**, distinguish a safety guarantee (holds at every step) from a desired end state
+  (report unfinished work and allow recovery) and a preference (permit a supported fallback). Before making a
+  temporary mismatch block unrelated work, name the harm that reporting it would not prevent. For placement,
+  Import, Deploy/Undeploy or Pause/Resume, read `CONTEXT.md` § Deployment decisions first: it separates the
+  accepted direction from the Disable/Enable implementation below.
+- **Fixture scope:** keep `src/fixtures/` stateful and wire-compatible for UI flows, progress, conflicts and
+  recovery. Model observable results; prove filesystem, locking and interruption semantics in Rust with disposable
+  roots rather than duplicating those algorithms in TypeScript. A second desktop build is not an isolated fixture.
+
 - **No state-management library** (no Zustand/Redux/Context). State lives in plain `useState` inside
   per-world hooks (`src/hooks/`, `src/components/projects/useProjectState.ts`), each returning that world's
   data + actions; `src/App.tsx` is the binder that composes the hooks and passes props down. Cross-world
@@ -353,7 +362,8 @@ secrets, renewal and costs: `docs/macos-code-signing.md`.
 - **Content identity** lives in `core/content_identity.rs`: finalize/Edit record it; Propagation,
   reconcile and same-content checks read the stored identity, backfilled by the module when absent.
   Unmanaged onboarding candidates use its directory read; hashing stays private to the module.
-- **Target fan-out is backend-owned — one batch command per operator action, never a frontend loop.**
+- **Target fan-out is backend-owned.** Batch targets in core, not a frontend loop per target. A single operator
+  action may compose several commands; retain settled results and report partial failures.
   Each answers with a report whose per-target failures/skips are **report data**, not command errors; sync,
   Refresh/Update and import also stream progress over a Tauri `Channel` (removal does not). **Core report types
   cross the wire as themselves**: they derive `Serialize + specta::Type` with their serde tags, there is no
@@ -393,12 +403,13 @@ secrets, renewal and costs: `docs/macos-code-signing.md`.
     `failed { error }` / `cancelled` (the `CancelToken`, honoured between candidates, after an acquisition and once the
     guard is held — never mid-finalize). Collisions are **collected** as `TARGET_EXISTS` target rows, never asked in core.
     It is the only install command (the per-candidate `install_git_selection` / `install_local_selection` are gone).
-  - **The one overwrite ask (D12)**: every `TARGET_EXISTS` producer — the global batch, the install batch,
+  - **Consolidate known overwrite questions (D12)**: every `TARGET_EXISTS` producer — the global batch, the install batch,
     import (a divergent sibling in a target's way is reported once, as that row), Enable, project
     assign / resync / Propagation — answers a row carrying pair identity plus `path`, `modifiedAt`, `sameContent`
     and `owner` (a recorded Deployment's artifact by its own evidence, or foreign — all observed where `sync_engine`
     raises the collision). An answered Overwrite that replaced a folder reports `overwritten`, an outcome kind beside
-    `declined`, recorded in the run. The frontend raises **one** ask per operator action
+    `declined`, recorded in the run. Group known conflicts; a newly discovered or changed conflict may be asked
+    afresh or left for review, never answered by extending earlier consent. The current frontend uses one ask
     (`src/lib/overwriteAsk.ts` shapes the rows; `useSyncOrchestration` owns the ask) answered per row, and retries:
     global pairs through `sync_skills_to_tools` with per-pair overrides (the install batch's skills exist by then),
     Enable's global pairs through `enable_skill_targets(scope, overrides)`, Propagation's global rows through

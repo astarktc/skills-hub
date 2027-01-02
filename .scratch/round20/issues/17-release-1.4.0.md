@@ -18,7 +18,8 @@ the operator can follow on his own machine.
   - the folder model in plain words;
   - the default-on preference and the launch offer;
   - every corrected folder (Q12) and the OpenClaw retirements;
-  - link vs copy;
+  - Save versus optional Apply, Prefer links versus Always copy and the actual fallback mode;
+  - Import, selected destinations and optional cleanup of originals;
   - project overrides;
   - the overwrite ask;
   - QwenPaw deferred (#118).
@@ -26,8 +27,10 @@ the operator can follow on his own machine.
   - first launch on a real machine: accept the offer, then `ls -la ~/.codex/skills ~/.agents/skills ~/.pi/agent/skills
     ~/.claude/skills` before and after (Codex's and Pi's skills in `.agents`, the old links gone, Claude Code
     untouched);
-  - Pi no longer lists duplicates;
-  - turn the preference off and back on.
+  - after a completed move, verify our old Pi deployment is gone; report unmanaged leftovers, not a promise
+    about every copy Pi can see;
+  - save the preference off and back on without applying: existing deployments stay put. Check the redistribution
+    preview and cancel it; the saved choice survives.
 - [ ] `npm run version:set 1.4.0`, `npm run version:check && npm run check`, `git fetch && git rebase origin/main`,
       push `main` (the push is the release).
 - [ ] After publishing: the BACKLOG order line, the effort's Status and closure per `docs/agents/issue-tracker.md` §

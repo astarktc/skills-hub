@@ -2,15 +2,16 @@
 
 Status: ready-for-agent
 
-**Blocked by:** 12.
+**Blocked by:** 12 and BACKLOG #50 (safe copy replacement).
 
 **Spec:** `.scratch/round20/spec.md` § Wave B spec → § Link vs copy; grill Q21; user stories 42–46. Absorbs BACKLOG
 **#84** (global half; the per-project level is 15's).
 
-**What to build:** link stays the default. The operator can choose copy for global scope as a whole, and per folder
+**What to build:** Prefer links stays the default. The operator can choose Always copy for global scope and per folder
 card (a harness's own folder, or a shared folder for all its readers). Each card shows its effective mode and where
-that comes from. A copy-only harness shows link disabled with its reason. Changing a level moves the Deployments it
-governs through the redeploy.
+that comes from. A copy-only harness shows linking unavailable with its reason. Save and Apply are separate
+(spec § Save and Apply, operator 2027-01-02). Where replacement is unsupported (including Windows today),
+retain the working deployment and report the refusal rather than removing it first.
 
 ## Acceptance criteria
 
@@ -22,14 +23,17 @@ governs through the redeploy.
 - [ ] **Settings:**
   - global-scope mode and per-folder overrides are typed settings;
   - the all-projects mode exists here, applied in 15;
-  - each is written through its own previewing command that redeploys in one guarded section.
-- [ ] **UI:** a Link / Copy control on each card, plus the global-scope control, each with its origin. Confirmations
-      state "would move N".
+  - save each through a dedicated typed command. Saving alone changes no existing deployments.
+- [ ] **UI:** Prefer links / Always copy on each card and at global scope, with origin. Show actual deployed mode
+      separately. Offer explicit Apply now or later; preview affected folders and counts. A link preference permits
+      junction or copy fallback. Always copy never creates a link on a new deployment.
 - [ ] **Sync stays name-blind.** `sync_engine` receives the resolved mode as a capability.
 - [ ] **Tests:**
   - placement mode resolution, every level and the floor;
   - demotion and re-promotion of Deep Agents Code;
-  - a mode change moves links ↔ copies through the redeploy (identical-or-ask);
+  - save leaves working files alone; explicit Apply can attempt either conversion through Redeploy. A working
+    fallback copy does not cause repeated offers or automatic retries. A refused replacement preserves the original
+    and is reported, not counted as converted. Verify the platform-specific outcomes;
   - frontend folds for origin and disabled reasons.
 - [ ] **CONTEXT.md:** "Deploy mode" gains its levels and origin. "Harness capability" is updated.
 - [ ] `npm run version:check && npm run check` is green.

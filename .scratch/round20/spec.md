@@ -393,8 +393,10 @@ The operator keeps one skill Library and deploys it to many harnesses. Three thi
 
 # Wave B — redeploy, shared folders, link vs copy (grilled 2026-11-06)
 
-Status: in progress. See `../BACKLOG.md` for order and § While a move is pending for the 2027-01-02
-clarification of the original grill log.
+Status: in progress. See `../BACKLOG.md` for order. **Operator decisions, 2027-01-02 (Stream A):**
+[Deployment decisions](../../CONTEXT.md#deployment-decisions-stream-a-operator-2027-01-02), § Save and Apply
+and § While a move is pending govern new work. They supersede conflicting instructions in the dated grill log
+and ticket comments. Legacy Disable/Enable paths still need protection until explicitly migrated.
 
 Ships as **1.4.0** (operator 2026-11-06, Q1 + Q29). Absorbs BACKLOG **#108** (with **#87** as its project leg), **#109**,
 **#84**, **#116** and **#70**. #85/#86 and #93 go to the release after (Q23). Grilled against the registry facts as built
@@ -416,13 +418,13 @@ Facts found first (code and a read-only copy of the operator's DB):
 - **Q1 — One release.** The operator rejected splitting #108 from #109/#84. Everything ships together, which also
   removes the hazard above: Codex moves into `.agents` together with the rule that serves Pi from it alone.
 - **Q2 — One mechanism.** It compares each Deployment's place as it should be (path and link/copy, worked out from the
-  registry and settings) with its place as recorded. It acts on every difference. Corrections, retired keys, the
-  shared-folder preference and the link/copy choice are its inputs; no pass is written for one cause.
+  registry and settings) with its place as recorded. It acts on confirmed differences in scope. Corrections, retired
+  keys, the shared-folder preference and the link/copy choice are its inputs; no pass is written for one cause.
   - `core/redeploy.rs` replaces `target_relocation.rs`, borrowing `library_move`'s physical identity and verification.
   - `former_skills_dirs` keeps only the deletion rule and the onboarding scan.
   - An old artifact is removed only when no remaining live row records it, which handles the Kimi/Amp
     `.config/agents/skills` hazard.
-- **Q3 — Always an operator action.** A setting change redeploys inside the action that changes it.
+- **Q3 — Always an operator action (amended).** Saving never moves files. Apply is optional (§ Save and Apply).
   - Registry corrections: a read-only check at launch finds the work and offers one dialog ("N Deployments are in
     folders {harnesses} no longer read: move them now?"). It then runs under `runAction` with progress, the one
     overwrite ask and a report.
@@ -501,7 +503,7 @@ Facts found first (code and a read-only copy of the operator's DB):
   - My Skills rows show one dot per folder.
   - The inspector groups detected harnesses under the folder serving them.
   - Unavoidable duplicates are marked where they hurt (fx `LoadsNone`, Cortex Code `FlagsConflict`).
-- **Q19 — Disable on a shared folder is per folder.** Its copy names every reader. One reader cannot be excluded while
+- **Q19 — Undeploy from a shared folder is per folder.** Its copy names every reader. One reader cannot be excluded while
   another selected harness needs the folder, and the UI says so.
 - **Q24 — Existing per-harness disables on a newly shared folder.** The folder keeps the skill when any harness it
   serves had it live, and the report names each disable that no longer holds. If every harness it serves had it
@@ -517,7 +519,7 @@ Facts found first (code and a read-only copy of the operator's DB):
   - A harness's own folder is the per-harness level. A shared folder has one mode, set on its card.
   - A copy-only harness (registry `supports_symlink: false`: Deep Agents Code) that reads `.agents` is served by its own
     folder (copy) unless `.agents` is set to copy. A group's capability is still never the AND of its readers.
-  - Changing a level redeploys through Q2–Q5.
+  - Applying a saved level to existing deployments uses Q2–Q5; saving alone does not.
 - **Q22 — Projects inherit and override.** Each project inherits the preference, the dropdown and the link/copy mode,
   and may override any of them. The project matrix's columns become the folders serving that project's harnesses. The
   defaults/overrides UI is designed after the T3 Code study.
@@ -600,9 +602,9 @@ who sees it.
 
 ### Solution
 
-- **Redeploy.** One mechanism moves a Deployment whenever where or how it should live changes:
+- **Redeploy.** One mechanism applies confirmed changes to where or how Deployments live:
   - It deploys to the new place first, then removes the old copy only when it is provably ours.
-  - It is journaled, so a crash is always finished by the next run.
+  - It is journaled, so the next run can resume after a crash and report unfinished work.
   - It is always an operator action with a confirmation and a report.
   - Registry corrections are found at launch and offered.
 - **Deployment folders.** A Deployment is a folder; harnesses are its readers.
@@ -611,8 +613,8 @@ who sees it.
   - The Harnesses pane, the Add dialog, the inspector, the deploy ask and the project tools modal all show
     **folder cards**: one switch per folder written, harness names first, and every installed harness that sees the
     folder listed before anything is flipped.
-- **Link or copy** is the operator's choice at four levels: folder › project › scope › default. Projects inherit the
-  global settings and can override them, in the T3 Code pattern.
+- **Prefer links or Always copy** is the operator's choice at four levels: folder › project › scope › default.
+  Projects inherit the global settings and can override them, in the T3 Code pattern.
 - **The overwrite ask** names who put the folder there, shows its contents or a diff, states each button's
   consequence, and records overwritten rows in the run.
 
@@ -646,12 +648,12 @@ who sees it.
     projects don't lag behind global.
 14. As the operator with a project whose folder is gone, I want it reported `folder_missing` and left as recorded, so
     that it moves once the folder is back.
-15. As the operator with a Disabled skill or pair, I want its record pointed at the new folder without anything
-    written, so that Enable later deploys to the right place.
+15. As the operator with an existing Disabled skill or pair, I want its record moved without anything written,
+    so that the migration respects my choice.
 16. As the operator who once used Clawdbot or MoltBot, I want those Deployments, my selection and project assignments
     carried into OpenClaw, so that the rename costs nothing.
 17. As the operator, I want onboarding's Import to scan former folders (e.g. `~/.codex/skills`) as their harness's, so
-    that skills I put there myself can still be imported.
+    that I can add those skills to my Library without having to deploy them or remove their originals.
 18. As the operator, I want Antigravity, Kimi Code, Kilo, Xum, Devin, Codex, Goose, OpenHands and Zencoder deployed
     where their current releases read, so that every Deployed dot is true.
 19. As a Windows user of Devin, I want its folder under `%APPDATA%\devin\skills`, so that Devin finds my skills.
@@ -684,18 +686,17 @@ who sees it.
     selected, so that Cursor's duplicates show even though I never selected Cursor.
 31. As the operator turning the preference off, I want to be asked which harnesses get their own folder, with every
     harness currently getting skills ticked, so that no harness silently loses or gains folders.
-32. As the operator changing the preference, the dropdown or a card switch, I want the confirmation to say how many
-    Deployments move ("would move N"), and the change to run as one action with a report, so that a settings click
-    never moves files unannounced.
+32. As the operator changing the preference, dropdown or a card switch, I want to save without moving files and
+    optionally apply the change to existing Deployments now or later, with a preview and report.
 33. As the operator, I want the Add dialog's "Deploy after adding" picker to show the same folder cards, so that
     choosing where a new skill goes means the same thing everywhere.
 34. As the operator, I want the inspector's Targets section to group detected harnesses under the folder serving them,
     so that a skill's Deployments read as folders.
 35. As the operator, I want My Skills rows to show one dot per folder, so that the row matches what is on disk.
-36. As the operator, I want the "Deploy your N skills to … now?" ask to name the folder and the harnesses it serves,
-    so that I commit knowingly.
-37. As the operator disabling a skill on a shared folder, I want the confirmation to name every harness that loses it,
-    and to say that one reader can't be excluded while another needs the folder, so that Disable never pretends.
+36. As the operator adding a harness, I want a proposal matching existing global deployments, not my entire
+    Library, with the count, destination folder and its readers visible before I choose.
+37. As the operator removing a deployment from a shared folder, I want to see its readers and understand that
+    removing it from this folder cannot exclude a single reader or prevent discovery in other folders.
 38. As the operator upgrading with per-harness disables on a folder that becomes shared, I want the folder to keep the
     skill when any harness it serves had it on, and the report to name each disable that no longer holds, so that no
     harness loses a skill it relied on.
@@ -708,15 +709,15 @@ who sees it.
 
 #### Link vs copy
 
-42. As the operator, I want link to remain the default everywhere, so that updates stay instant.
+42. As the operator, I want Prefer links by default, with a working copy when links are unavailable.
 43. As the operator, I want to set link or copy for global scope and for all projects, so that I can change the
     default once.
 44. As the operator, I want to set link or copy per folder card (a harness's own folder, or a shared folder for all
     its readers), so that I can fix one misbehaving harness.
 45. As the operator, I want a copy-only harness (Deep Agents Code) shown with its link choice disabled and its reason,
     and served from its own folder unless `.agents` is set to copy, so that it always loads skills.
-46. As the operator changing a level, I want the existing Deployments it governs redeployed through the same move
-    (identical-or-ask), so that the choice takes effect.
+46. As the operator changing a level, I want to be able to request conversion of existing Deployments and see
+    the mode actually achieved, without a recurring conversion attempt for a working fallback.
 
 #### Projects
 
@@ -739,8 +740,8 @@ who sees it.
     so that I know what I'd replace.
 54. As the operator, I want a content view or a diff against the skill, and Reveal in Finder, per row, so that I can
     judge.
-55. As the operator, I want each button to state its consequence ("Keep theirs — {skill} stays off {harness}; Enable
-    later to replace it"), so that I can predict the result.
+55. As the operator, I want each button to state its consequence (for example, “Keep the existing folder — don’t
+    deploy here”), so that I can predict the result.
 56. As the operator, I want overwritten rows recorded in the run report, so that I can find what I replaced.
 57. As the operator, I want an ask that arrives after Cancel to say the skill was already being added, so that it isn't
     confusing.
@@ -781,6 +782,22 @@ who sees it.
 - Placement is backend-only. The catalog commands expose its results; every write path asks placement and never
   re-derives a folder.
 
+#### Save and Apply
+
+- **Save** persists the preference, selection or override (including Reset and Reset all) for future deployments.
+  No deployment changes, cleanup or journal processing as a side effect of saving. Existing deployments remain
+  recorded where they are; Update continues to maintain them there. A save does not require projects to be mounted.
+- **Apply to existing deployments now** is optional, available again later and distinct from deploying additional
+  skills to a newly selected folder. Preview the affected skills, folders, modes and counts under the current
+  settings. Confirm only that work; refuse a stale preview and refresh it. Keep the saved preference on cancel,
+  refusal or partial failure. Report completed, skipped and outstanding work separately. An unrelated pending move
+  is not consent to include it. Preserve the launch offer and recovery of work already authorised.
+- **Both directions use Apply.** Consolidate to shared folders or distribute today's shared set to the confirmed
+  destinations, not a guessed historical split. Show which skills each folder would receive, including newly
+  exposed readers. Use the registry's real destinations (some still shared with the preference off). Keep what
+  remaining readers need. Never drop the last working deployment because the selection is empty, a required
+  destination failed or a project is absent. Deselecting a default is not Undeploy.
+
 #### While a move is pending (operator clarification, 2027-01-02)
 
 - **One Deployment per intended folder is the end state.** A pending move is not a lock. For example, after
@@ -807,21 +824,21 @@ who sees it.
 - **The saved selection** becomes a set of folder keys (Q26). On first read under 1.4.0, a stored harness selection
   maps to the folder keys serving those harnesses: a shared card is on if any harness it serves was selected. Its
   stored spelling gets a new versioned key; the old key is read once for the migration.
-- **Disable per folder (Q19).** `DisableScope`'s pair grain becomes (skill, folder). Its confirmation names every
-  harness the folder serves and every other installed reader.
+- **Deployment selection per folder (Q19).** Undeploy changes a destination; Pause suspends the skill everywhere
+  while keeping destinations editable. See `CONTEXT.md` § Deployment decisions. Name the folder's readers.
+  Q24 handles legacy rows during explicit conversion, not a permanent veto on a later explicit Deploy.
 
 #### Redeploy (#108, absorbing #87)
 
 - A new **redeploy** module in core replaces `target_relocation` (deleted, with its tests ported where they still apply).
-- Each recorded Deployment's place (path, mode, folder key) is compared with placement's answer. Every difference is a
-  **move**, at both scopes. The causes are the registry corrections, the retired keys, the preference, the dropdown,
-  link/copy and the selection migration; the module names none of them.
+- Compare recorded places (path, actual mode, folder key) with placement in the confirmed scope. Plan moves for
+  registry corrections, retired keys and explicit Apply, including a shared folder splitting into several. A valid
+  fallback copy alone is not outstanding work. Selection translation alone never moves a Deployment.
 - **Two entry points:**
   - a read-only **preview** (counts per cause and scope; feeds the launch offer and every confirmation's "would move N");
   - the **mutation**, under `mutation_guard::serialized`, streaming progress over a Channel.
 
-  Composites (a setting change that redeploys) call the unlocked seam inside their own guarded section. The layout is
-  read once per operation (#88 residue).
+  Apply revalidates its preview under the guard. Read the layout once per operation (#88 residue).
 - **Per move, in order (Q4):**
   1. Deploy into the new place through `sync_engine`'s capability-aware overwrite path. Ours or identical content at
      the destination is adopted. Different content there is a `TARGET_EXISTS` row for the one overwrite ask; a Keep
@@ -860,14 +877,17 @@ who sees it.
   pinned absent in Wave A (`.gemini/antigravity-cli`, `.config/devin`) land with their corrections, and that pin is
   removed deliberately. Devin's Windows dir is a roaming-root `OsOverride`. Goose, OpenHands and Zencoder join the
   AGENTS group at project scope (`group` literal); the group/fact consistency test still holds.
-- **Onboarding (Q10).** The scan includes each harness's former dirs as that harness's, excluding our own links by
-  physical identity. Import's reader roster for shared dirs comes from placement.
+- **Onboarding (Q10, ticket 22).** Scan current and former dirs, excluding our own deployments by physical
+  identity. Import adds the chosen skill. Auto-deploy targets only the selected destinations, not every folder
+  containing identical bytes. Leave unmanaged originals elsewhere discoverable within scan scope. Cleanup is a
+  separate explicit choice, bound to the reviewed originals; never delete first to clear a deploy's destination.
+  Import's reader roster for shared dirs comes from placement.
 - **Acceptance tests carried:** audit 3's F14 (aliased roots), F15 (a destination aliased onto the central repo) and
   F16 (Keep over a copy with local-only edits).
 
 #### Settings and the Harnesses pane
 
-- New settings, as typed `AppSettings` fields, each written only through a command that previews and redeploys (no
+- New settings, as typed `AppSettings` fields, each saved through a dedicated command (§ Save and Apply; no
   generic `update_setting` key for them, the precedent being `CentralRepoPath` since 1.3.4):
   - the shared-folder preference (bool, default on);
   - the both-folders choice (`agents | claude`, default `agents`);
@@ -882,7 +902,7 @@ who sees it.
 
   The pane-level "Seen twice" list is resolved per installed harness (Q20, #116).
 - **Only detected harnesses are shown as a folder's harnesses** (operator 2026-11-06). Every surface (Add picker,
-  inspector, My Skills dots, deploy ask, Disable copy, "Seen twice") names detected harnesses only. The one exception
+  inspector, My Skills dots, deploy ask, Undeploy copy, "Seen twice") names detected harnesses only. The one exception
   is the Harnesses pane: a closed "Not detected (N)" group inside each card keeps undetected members reachable, so
   you can switch one on before installing it (Wave A story 19). A folder whose harnesses are all undetected is an
   own card in the pane's "Not detected" group. `ToolInfoDto` remains for the
@@ -892,8 +912,8 @@ who sees it.
   - Every consequence sits in "Seen twice (N)".
   - A card is amber only for `LoadsNone`. Cortex Code's `FlagsConflict` and the shadowed-own-copy flag are notes.
 - **Turning the preference off (Q30).** The confirmation lists every installed harness currently served by an on
-  folder, all ticked. Unticking leaves that harness's own-folder card off. The answer becomes the card selection, and
-  the redeploy runs in the same action.
+  folder, all ticked. Unticking leaves that harness's own-folder card off. The answer becomes the selection for
+  future deployments. Only explicit Apply redistributes existing skills.
 - **The same cards on every surface (Q25):** the Add dialog's picker, the inspector's Targets section (harnesses
   grouped under folders), `DeployHarnessAsk`, the project tools modal, and My Skills' per-folder dots. A new or
   changed primitive variant is documented in DESIGN.md in the same change, per ADR-0006.
@@ -906,7 +926,10 @@ who sees it.
 - Sync code stays name-blind: `sync_engine` receives the resolved mode as a capability, never a harness name. The
   "Do not" rule (a group's capability is its own fact, never the AND of its members) holds, because placement moves
   a copy-only reader out of a link-mode shared folder instead of degrading the folder.
-- Changing any level previews and redeploys the Deployments it governs.
+- **Prefer links** permits symlink → junction (Windows) → copy. **Always copy** requires a copy for new deployments.
+  Show the actual mode separately from the preference. Apply can request conversion in either direction; a fallback
+  is not a failure or a reason to retry on every launch. If replacement cannot be made safely, leave the working
+  deployment in place and report the refusal. Never use remove-then-copy as a conversion fallback.
 
 #### Project defaults and overrides (Q22; T3 Code pattern, `docs/design-inputs/2026-11-06-t3code-project-defaults-and-overrides.md`)
 
@@ -916,8 +939,8 @@ who sees it.
 - **One settings surface with a scope selector** ("All projects / {project}"). Each row shows its effective value, an
   origin icon opening the chain (folder › project › all projects › built-in), and Reset on an override. A
   default row lists the projects overriding it, with links, "Reset it" and "Reset all".
-- **Consequential edits** go through Skills Hub's confirmation and one redeploy action with a report: an edit, a reset
-  and a bulk reset alike. T3's plain save is not copied, and neither is its multi-machine "all environments".
+- **Edit, reset and bulk reset** use § Save and Apply. Applying a default excludes unaffected overrides. A single
+  project's Apply touches only that project. No multi-machine “all environments”.
 - Resolution and the overrides' storage are backend-owned (a project-settings table or columns, migrated through
   `migrate_legacy_db_if_needed` if needed). The frontend renders the chain the backend answers.
 
@@ -930,14 +953,14 @@ who sees it.
   `admit_reveal_path` (extended to admit a reported occupant path).
 - **Button copy** states each consequence. Overwritten pairs are recorded in the run (`recordRun`) as an outcome kind
   beside `declined`. An ask arriving after Cancel says the skill was already being added.
-- **The edited-copy question** is a second row kind in the same ask (delete / leave), not a second dialog, so one
-  operator action still raises one ask.
+- **Group known questions**, including edited copies (delete / leave). A retry that discovers a new conflict can
+  ask again or leave it for review. Never broaden consent or lose earlier results to achieve one dialog.
 
 #### Errors and wire
 
 - New typed `CommandError` variants follow ADR-0001, each with a binding, a `describeCommandError` branch and i18n keys:
   - a redeploy refused while a journal entry can't be finished;
-  - a setting write refused because the preview changed under the confirmation.
+  - Apply refused because its preview changed under the confirmation (saved settings unchanged).
 - Everything crossing the wire derives `specta::Type`; bindings are regenerated by `cargo test`.
 
 #### Glossary (CONTEXT.md, in the tickets that introduce them)
@@ -994,9 +1017,9 @@ who sees it.
   - the folder-card presentation fold;
   - the "Seen twice" fold;
   - `reportOutcome` for `RedeployReport` and overwritten rows;
-  - the settings world's confirm → preview → run flow;
+  - save alone, then optional preview → confirm → Apply now or later; cancel and partial failure preserve the save;
   - Q30's confirmation default (all ticked);
-  - the door's Disable-per-folder confirmation counts (`bulkCounts`);
+  - the door's folder confirmation counts (`bulkCounts`), distinguishing remembered choices from actual writes;
   - i18n coverage.
 - **Primitives:** any new variant keeps its `ui/*.test.tsx` role/ARIA/focus contract.
 - **Fixture:** the `registry` scenario gains folder cards (C), a pending launch offer, an edited-copy ask row and a
