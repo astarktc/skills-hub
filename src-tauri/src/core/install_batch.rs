@@ -306,6 +306,7 @@ fn settle_unlocked(
                 .collect(),
         };
         sync_skills_to_tools_unlocked(
+            &paths.roots,
             &settings::global_layout(&placing, &paths.roots),
             store,
             &paths.central_dir,

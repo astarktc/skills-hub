@@ -410,7 +410,7 @@ fn a_disabled_row_still_at_its_old_place_keeps_the_pair_off() {
 
     for asked in ["pi", "agents_skills"] {
         let outcomes = f.sync(&[asked]);
-        assert_eq!(told(&outcomes), [("pi", "disabled".to_string())]);
+        assert_eq!(told(&outcomes), [("agents_skills", "disabled".to_string())]);
     }
     assert!(!f.present(AGENTS) && !f.present(PI));
     assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Disabled)]));
@@ -430,12 +430,17 @@ fn a_disabled_row_still_at_its_old_place_keeps_the_pair_off() {
 
 /// Q24: a folder is off only when every harness that would be served from it has the
 /// skill off. Codex's live Deployment keeps it on, and so does Pi's Disable once Pi is
-/// gone: the redeploy leaves that row as recorded. Pi's row stays disabled.
+/// gone: the redeploy leaves that row as recorded. So does the folder's own row, whose
+/// Deployment is refreshed. Pi's row stays disabled.
 #[test]
 fn a_disabled_row_does_not_hold_a_folder_another_row_keeps_live() {
     let synced = [("agents_skills", "synced".to_string())];
-    for (deployed, pi_gone) in [(&["codex", "pi"][..], false), (&["pi"], true)] {
-        let f = unmoved(&["codex", "pi"], deployed);
+    for (deployed, pi_gone) in [
+        (&["codex", "pi"][..], false),
+        (&["pi"], true),
+        (&["agents_skills", "pi"], false),
+    ] {
+        let f = unmoved(&["agents_skills", "codex", "pi"], deployed);
         f.disable(pair("pi"));
         if pi_gone {
             fs::remove_file(f.at(".pi/installed.marker")).unwrap();
@@ -444,6 +449,38 @@ fn a_disabled_row_does_not_hold_a_folder_another_row_keeps_live() {
         assert!(f.present(AGENTS) && !f.present(PI));
         assert_eq!(f.row("pi").status, SyncStatus::Disabled);
     }
+}
+
+/// A folder that is off says so under the key it was asked about, which is how the
+/// operator's answer is matched to what became of it. Here it goes off while the ask is
+/// open: Pi, whose Deployment kept it on, is no longer detected, and Cursor's row, all
+/// that is left, is disabled.
+#[test]
+fn a_folder_turned_off_while_it_is_asked_about_answers_under_the_asked_key() {
+    let f = unmoved(&["cursor", "pi"], &["cursor", "pi"]);
+    f.disable(pair("cursor"));
+    foreign_folder(&f.at(AGENTS));
+    let asked = f.sync(&["agents_skills"]);
+    assert_eq!(asked_at(&asked, "agents_skills"), Some(f.at(AGENTS)));
+    let before = f.rows();
+    fs::remove_file(f.at(".pi/installed.marker")).unwrap();
+
+    let answered = f.sync_answering(
+        &["agents_skills"],
+        vec![BatchOverride {
+            skill_id: "alpha".into(),
+            tool_key: "agents_skills".into(),
+            decision: OverrideDecision::Overwrite,
+            path: Some(f.at(AGENTS)),
+        }],
+    );
+
+    assert_eq!(told(&answered), [("agents_skills", "disabled".to_string())]);
+    assert_eq!(f.rows(), before);
+    assert_eq!(
+        fs::read_to_string(f.at(AGENTS).join("SKILL.md")).unwrap(),
+        "someone else's"
+    );
 }
 
 /// An answer taken before any ask (the Add flow's) names a harness; it reaches
@@ -572,11 +609,12 @@ fn an_unmoved_row_that_could_not_be_enabled_is_kept() {
 fn enable_reaches_what_it_names_and_no_other_row() {
     use SyncStatus::{Disabled, Synced};
     let (agents, codex, pi) = ("agents_skills", "codex", "pi");
-    // (deployed, then disabled, the scope enabled, every row's status after)
+    // (deployed, then disabled, the scope enabled, the rows reported, every row after)
     type Case<'a> = (
         &'a [&'a str],
         &'a [&'a str],
         DisableScope,
+        &'a [&'a str],
         &'a [(&'a str, &'a str, SyncStatus)],
     );
     let cases: [Case; 6] = [
@@ -584,40 +622,46 @@ fn enable_reaches_what_it_names_and_no_other_row() {
             &[pi],
             &[pi],
             pair(agents),
+            &[agents],
             &[(agents, AGENTS, Synced), (pi, PI, Disabled)],
         ),
         (
             &[codex],
             &[codex],
             pair(pi),
+            &[agents],
             &[(agents, AGENTS, Synced), (codex, CODEX, Disabled)],
         ),
         (
             &[agents, pi],
             &[agents],
             pair(agents),
+            &[agents],
             &[(agents, AGENTS, Synced), (pi, PI, Synced)],
         ),
         (
             &[agents, pi],
             &[agents, pi],
             pair(agents),
+            &[agents],
             &[(agents, AGENTS, Synced), (pi, PI, Disabled)],
         ),
         (
             &[agents, pi],
             &[agents, pi],
             pair(pi),
+            &[pi],
             &[(agents, AGENTS, Disabled), (pi, PI, Synced)],
         ),
         (
             &[agents, pi],
             &[agents, pi],
             whole_skill(),
+            &[agents, pi],
             &[(agents, AGENTS, Synced), (pi, PI, Synced)],
         ),
     ];
-    for (deployed, disabled, scope, after) in cases {
+    for (deployed, disabled, scope, reported, after) in cases {
         let case = format!("{deployed:?} deployed, {disabled:?} off, {scope:?}");
         let f = unmoved(&["agents_skills", "codex", "pi"], deployed);
         for key in disabled {
@@ -627,12 +671,11 @@ fn enable_reaches_what_it_names_and_no_other_row() {
 
         let report = f.enable(scope);
 
-        assert!(
-            told(&report.global)
-                .iter()
-                .all(|(_, said)| said == "synced"),
-            "{case}: {report:?}"
-        );
+        let synced: Vec<_> = reported
+            .iter()
+            .map(|k| (*k, "synced".to_string()))
+            .collect();
+        assert_eq!(told(&report.global), synced, "{case}");
         assert_eq!(f.rows(), f.at_rows(after), "{case}");
         for (_, place, status) in after {
             assert_eq!(f.present(place), *status == Synced, "{case}: {place}");
@@ -841,35 +884,198 @@ fn the_redeploy_moves_an_unmoved_row_to_the_folder_serving_it() {
     }
 }
 
-/// The local-source rule at the serving folder: a folder a skill was added from
-/// is never adopted, and the row stays where it is.
+/// The local-source rule at the serving folder: a folder a skill was added from is
+/// never taken for a Deployment, though it holds the very bytes the skill does. Not by
+/// a deploy while the move there waits, an answered one or an Enable, which are
+/// refused as the move itself is; and each leaves every row as it was.
 #[test]
-fn the_move_to_the_serving_folder_never_takes_a_local_source() {
-    let f = unmoved(&["pi"], &["pi"]);
-    let source = f.at(AGENTS);
-    fs::create_dir_all(&source).unwrap();
-    fs::copy(f.central().join("SKILL.md"), source.join("SKILL.md")).unwrap();
+fn the_serving_folder_never_loses_a_local_source_to_a_deploy_or_the_move() {
+    let places = [false, true]
+        .into_iter()
+        .filter(|aliased| !aliased || cfg!(unix));
+    for aliased in places {
+        for operation in ["deploy", "answer", "enable folder", "enable skill"] {
+            let case = format!("{operation}, aliased {aliased}");
+            let deployed: &[&str] = match operation {
+                "enable skill" => &["agents_skills", "pi"],
+                _ => &["pi"],
+            };
+            let f = unmoved(&["agents_skills", "pi"], deployed);
+            let enables = operation.starts_with("enable");
+            if enables {
+                for key in deployed {
+                    f.disable(pair(key));
+                }
+            }
+            let source = local_source_at_agents(&f, aliased);
+            let before = f.rows();
+            let refused = |error: &CommandError| {
+                matches!(
+                    error,
+                    CommandError::DestinationRefused {
+                        reason: DestinationRefusal::LocalSource,
+                        ..
+                    }
+                )
+            };
+
+            let outcomes = match operation {
+                "deploy" => f.sync(&["pi"]),
+                "answer" => f.sync_answering(
+                    &["agents_skills"],
+                    vec![BatchOverride {
+                        skill_id: "alpha".into(),
+                        tool_key: "agents_skills".into(),
+                        decision: OverrideDecision::Overwrite,
+                        path: Some(f.at(AGENTS)),
+                    }],
+                ),
+                "enable folder" => f.enable(pair("agents_skills")).global,
+                _ => f.enable(whole_skill()).global,
+            };
+
+            let agents = outcomes.iter().find(|o| o.tool_key == "agents_skills");
+            assert!(
+                matches!(
+                    agents.map(|o| &o.status),
+                    Some(BatchTargetStatus::Failed { error }) if refused(error)
+                ),
+                "{case}: {outcomes:?}"
+            );
+            let kept = || {
+                let git = fs::read_to_string(source.join(".git").join("HEAD"));
+                git.is_ok_and(|head| head == "history")
+                    && source.symlink_metadata().unwrap().is_dir()
+            };
+            assert!(kept(), "{case}");
+            let mut after = before;
+            if operation == "enable skill" {
+                // Pi's own row is no move into the source: it is enabled where it is.
+                after[1].2 = SyncStatus::Synced;
+            }
+            assert_eq!(f.rows(), after, "{case}");
+            if enables {
+                continue;
+            }
+
+            let report = f.run();
+
+            assert!(
+                matches!(&report.moves[0].status, RedeployStatus::Failed { error } if refused(error)),
+                "{case}: {report:#?}"
+            );
+            assert!(kept() && f.present(PI), "{case}");
+            assert_eq!(f.rows(), after, "{case}");
+        }
+    }
+}
+
+/// Inside a larger source, the folder's own Deployment is refreshed as it always was
+/// while it is there. The same bytes in a folder of the operator's that took its place
+/// are the source's.
+#[test]
+fn a_deployment_inside_a_source_is_refreshed_only_while_it_is_ours() {
+    let f = unmoved(&["agents_skills", "pi"], &["agents_skills", "pi"]);
     let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
     skill.source_type = "local".into();
-    skill.source_ref = Some(source.to_string_lossy().into_owned());
+    skill.source_ref = Some(f.at(".agents").to_string_lossy().into_owned());
     f.store.upsert_skill(&skill).unwrap();
+    let synced = [("agents_skills", "synced".to_string())];
+    assert_eq!(told(&f.sync(&["pi"])), synced);
 
-    let report = f.run();
+    remove_entry(&f.at(AGENTS));
+    fs::create_dir_all(f.at(AGENTS).join(".git")).unwrap();
+    fs::copy(f.central().join("SKILL.md"), f.at(AGENTS).join("SKILL.md")).unwrap();
+    let before = f.rows();
+
+    let outcomes = f.sync(&["pi"]);
 
     assert!(
         matches!(
-            &report.moves[0].status,
-            RedeployStatus::Failed {
+            &outcomes[0].status,
+            BatchTargetStatus::Failed {
                 error: CommandError::DestinationRefused {
                     reason: DestinationRefusal::LocalSource,
                     ..
                 }
             }
         ),
-        "{report:#?}"
+        "{outcomes:?}"
     );
-    assert!(f.present(PI));
-    assert_eq!(f.rows(), f.at_rows(&[("pi", PI, SyncStatus::Synced)]));
+    assert!(f.at(AGENTS).join(".git").is_dir());
+    assert_eq!(f.rows(), before);
+}
+
+/// Where a source is cannot always be told (one recorded by a relative path, by an
+/// older version). A deploy into the place a move waits for is refused then, as the
+/// move is; any other deploy does not ask.
+#[test]
+fn a_source_that_cannot_be_placed_refuses_only_a_deploy_a_move_waits_for() {
+    for (deployed, waits) in [(&["pi"][..], true), (&[], false)] {
+        let f = unmoved(&["claude_code", "pi"], deployed);
+        let mut other = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+        other.id = "beta".into();
+        other.name = "beta".into();
+        other.source_type = "local".into();
+        other.source_ref = Some("no/such/folder/beta".into());
+        other.central_path = f.paths.central_dir.join("beta").to_string_lossy().into();
+        f.store.upsert_skill(&other).unwrap();
+        let before = f.rows();
+
+        let outcomes = f.sync(&["claude_code", "pi"]);
+
+        let claude = told(&outcomes).into_iter().find(|t| t.0 == "claude_code");
+        assert_eq!(claude, Some(("claude_code", "synced".to_string())));
+        let agents = outcomes.iter().find(|o| o.tool_key == "agents_skills");
+        match &agents.expect("the serving folder's row").status {
+            BatchTargetStatus::Synced { .. } => assert!(!waits),
+            BatchTargetStatus::Failed {
+                error:
+                    CommandError::DestinationRefused {
+                        reason: DestinationRefusal::UseUnknown,
+                        ..
+                    },
+            } => {
+                assert!(waits);
+                assert!(!f.present(AGENTS));
+                assert!(before.iter().all(|row| f.rows().contains(row)));
+                assert_eq!(
+                    f.rows().len(),
+                    before.len() + 1,
+                    "only Claude Code's is new"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// The skill's own source, a folder of the operator's with a history of its own, at the
+/// skill's place in `~/.agents/skills`; `aliased`, through a link of the operator's that
+/// stands for that folder. Where it is recorded.
+fn local_source_at_agents(f: &Fixture, aliased: bool) -> PathBuf {
+    let source = if aliased {
+        let mine = f._dir.path().join("mine");
+        fs::create_dir_all(&mine).unwrap();
+        let skills = f.at(".agents/skills");
+        if skills.is_dir() {
+            fs::remove_dir(&skills).unwrap();
+        }
+        fs::create_dir_all(skills.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&mine, &skills).unwrap();
+        mine.join("alpha")
+    } else {
+        f.at(AGENTS)
+    };
+    fs::create_dir_all(source.join(".git")).unwrap();
+    fs::write(source.join(".git").join("HEAD"), "history").unwrap();
+    fs::copy(f.central().join("SKILL.md"), source.join("SKILL.md")).unwrap();
+    let mut skill = f.store.get_skill_by_id("alpha").unwrap().unwrap();
+    skill.source_type = "local".into();
+    skill.source_ref = Some(source.to_string_lossy().into_owned());
+    f.store.upsert_skill(&skill).unwrap();
+    source
 }
 
 /// The chain rule: the operator made the skill's place in `~/.agents/skills` a link

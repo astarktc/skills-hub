@@ -384,7 +384,16 @@ fn enable_unlocked(
         DisableScope::SkillTool { skill_id, tool } => {
             let skill = require_skill(store, skill_id)?;
             let layout = settings::global_layout(placing, roots);
-            enable_pair(store, central_dir, &layout, &skill, tool, overrides, now)
+            enable_pair(
+                store,
+                central_dir,
+                roots,
+                &layout,
+                &skill,
+                tool,
+                overrides,
+                now,
+            )
         }
         DisableScope::Skill { skill_id } => {
             let skill = require_skill(store, skill_id)?;
@@ -411,9 +420,11 @@ fn enable_unlocked(
 /// is taken out of the store and planned for a first sync under its own key
 /// ([`take_disabled`]), as Enable always cleared and re-synced them; a folder
 /// with no disabled row is synced as an ordinary first sync.
+#[allow(clippy::too_many_arguments)]
 fn enable_pair(
     store: &SkillStore,
     central_dir: &Path,
+    roots: &HostRoots,
     layout: &Placement,
     skill: &SkillRecord,
     tool: &str,
@@ -443,6 +454,7 @@ fn enable_pair(
         global: first_sync_global(
             store,
             central_dir,
+            roots,
             layout,
             skill,
             FirstSync::Pair {
@@ -524,6 +536,7 @@ fn enable_skill(
             first_sync_global(
                 store,
                 central_dir,
+                roots,
                 &settings::global_layout(placing, roots),
                 skill,
                 FirstSync::Rows(&plan),
@@ -558,6 +571,7 @@ enum FirstSync<'a> {
 fn first_sync_global(
     store: &SkillStore,
     central_dir: &Path,
+    roots: &HostRoots,
     layout: &Placement,
     skill: &SkillRecord,
     what: FirstSync<'_>,
@@ -581,6 +595,7 @@ fn first_sync_global(
     };
     let outcomes = match what {
         FirstSync::Rows(plan) if !plan.is_empty() => first_sync_rows_unlocked(
+            roots,
             layout,
             store,
             central_dir,
@@ -591,6 +606,7 @@ fn first_sync_global(
             now,
         ),
         FirstSync::Pair { plan, .. } if !plan.is_empty() => first_sync_rows_unlocked(
+            roots,
             layout,
             store,
             central_dir,
@@ -602,6 +618,7 @@ fn first_sync_global(
         ),
         FirstSync::Rows(_) => Vec::new(),
         FirstSync::Pair { folder, .. } => sync_skills_to_folder_unlocked(
+            roots,
             layout,
             store,
             central_dir,
@@ -618,8 +635,9 @@ fn first_sync_global(
     // record afresh), under the id it had; the folder's one new row, standing in
     // for taken rows nothing installed reaches, gets that marker. Any other
     // failed row the batch recorded nothing for — a stale answer (its asked path
-    // is no longer the row's destination) or a name that is not one folder name,
-    // both refused before anything was touched — is restored exactly as it was
+    // is no longer the row's destination), a name that is not one folder name, or
+    // a place that is or may be a folder a skill was added from, all refused before
+    // anything was touched — is restored exactly as it was
     // taken: still `disabled`, same id, same path. Any other failure is the
     // batch's own `error` row.
     //
