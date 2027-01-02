@@ -1,4 +1,4 @@
-// The five fixture scenarios, selected with `?scenario=` (default `rich`).
+// The fixture scenarios, selected with `?scenario=` (default `rich`).
 //
 // - `rich`       the round-18 prototype roster (`.scratch/round18/prototypes/
 //                BRIEF.md`): 60 skills, 7 detected harnesses, 3 projects, mixed
@@ -10,6 +10,12 @@
 // - `failures`   failure-heavy: per-target errors, TARGET_EXISTS, skipped
 //                rows, Unlocatable skills, failing acquisitions, a missing
 //                project folder, and Disabled targets at both grains.
+// - `registry`   the rich library with the shared-folder preference on: detected and
+//                undetected folders, a reader-only harness that loads no duplicate,
+//                and one Deployment still in an old folder.
+// - `redeploy`   the first launch after the folder corrections: moves to offer.
+// - `harnesses`  the operator's machine as the folder-card prototype had it: the
+//                preference on, two shared folders on, eleven harnesses detected.
 //
 // Only states the real backend emits appear. In particular `stale` is
 // target drift of a copy-mode *project assignment* (reconcile), never
@@ -23,6 +29,8 @@ import {
   defaultSettings,
   fingerprint,
   globalRoot,
+  ownFolderOf,
+  servingFolderOf,
   makeProject,
   makeSkill,
   type FixtureLocalFolder,
@@ -36,6 +44,7 @@ import {
   projectFolderOf,
   toolByKey,
 } from "./model";
+import { READER_REGISTRY } from "./registry";
 
 /** The operator's detected Tools in every scenario (the brief's seven). */
 export const DETECTED_TOOLS = [
@@ -253,9 +262,10 @@ function onlineFrom(repos: FixtureRepo[]): OnlineSkillDto[] {
   );
 }
 
-function foreign(tool: string, name: string, content: string, linkTo?: string): ForeignDir {
+function foreign(harness: string, name: string, content: string, linkTo?: string): ForeignDir {
   return {
-    tool,
+    // In the folder it reads now: Codex's is `~/.agents/skills`.
+    tool: toolByKey(harness)?.correctedDir ? ownFolderOf(harness) : harness,
     name,
     fingerprint: fingerprint(content),
     linkTarget: linkTo ? `${globalRoot(linkTo)}/${name}` : null,
@@ -269,6 +279,7 @@ function baseState(scenario: ScenarioName, now: number): FixtureState {
     settings: defaultSettings(ALL),
     installedTools: [...DETECTED_TOOLS],
     seenTools: [...DETECTED_TOOLS],
+    detectedReaders: READER_REGISTRY.filter((reader) => reader.detected).map((reader) => reader.key),
     skills: [],
     projects: [],
     foreign: [],
@@ -439,23 +450,60 @@ function rich(now: number): FixtureState {
 // ---------------------------------------------------------------------------
 
 /**
- * The rich library on a machine that also has `~/.agents` (its folder read by
- * Zed and fx, detected reader-only members), OpenCode, WorkBuddy (no project
- * skills dir) and Codewhale. Cursor, Claude Code, Codex and Codewhale are
- * selected, so Cursor's and Codewhale's cross-read pairs warn;
- * `.agents/skills` is detected but off, so turning it on (auto-deploy on)
- * asks with the warning — fx reads Claude Code's and Codex's folders too, so
- * invocation by name breaks there; Goose is selected but not detected, so the
- * closed "Not detected" group says "1 selected". Kilo Code's one Deployment
- * is still in its old folder and was edited there: the launch offers the
- * move, whose ask is the edited-copy question.
+ * The rich library with the shared-folder preference on, on a machine that also has
+ * Zed and fx (they read `~/.agents/skills` and have no folder to deploy to), OpenCode,
+ * WorkBuddy (no project skills dir, its own folder) and Codewhale. Both shared folders
+ * are on, so fx can't invoke a skill by name and Cursor, Amp, OpenCode and Codewhale
+ * find each one twice. Hermes Agent's folder is on, though it is not detected: the closed
+ * "Not detected" group says so. Kilo Code's one Deployment is still in its old folder and
+ * was edited there: the launch offers the move to `~/.agents/skills`, whose ask is the
+ * edited-copy question.
  */
 function registry(now: number): FixtureState {
   const state: FixtureState = { ...rich(now), scenario: "registry" };
   state.installedTools = [...DETECTED_TOOLS, "agents_skills", "opencode", "workbuddy", "codewhale"];
   state.seenTools = [...state.installedTools];
-  state.settings = defaultSettings([...ALL, "opencode", "workbuddy", "codewhale", "goose", "kilo_code"]);
+  state.settings = defaultSettings([...ALL, "opencode", "workbuddy", "codewhale", "goose", "kilo_code", "hermes-agent"], {
+    prefer_shared_folders: true,
+  });
+  deployToServingFolders(state);
+  // Kilo Code alone had it.
+  const handoff = state.skills.find((skill) => skill.dto.name === "handoff");
+  if (handoff) handoff.dto.targets = handoff.dto.targets.filter((target) => target.tool !== "agents_skills");
   installKiloInItsOldFolder(state, (name) => name === "handoff");
+  return state;
+}
+
+/** Every global Deployment in the folder that serves its harness, one per folder: no move is left. */
+function deployToServingFolders(state: FixtureState) {
+  for (const { dto } of state.skills) {
+    const byFolder = new Map<string, (typeof dto.targets)[number]>();
+    for (const target of dto.targets) {
+      const folder = servingFolderOf(state.settings, target.tool);
+      if (!byFolder.has(folder))
+        byFolder.set(folder, { ...target, tool: folder, target_path: `${globalRoot(folder)}/${dto.name}` });
+    }
+    dto.targets = [...byFolder.values()];
+  }
+}
+
+// ---------------------------------------------------------------------------
+// harnesses — the folder-card prototype's data set (round 20 Q14)
+// ---------------------------------------------------------------------------
+
+/**
+ * The operator's machine: Claude Code, Codex and Pi selected, which is two shared
+ * folders. Cursor and Gemini CLI are served by the same `~/.agents/skills`, Cortex Code
+ * by `~/.claude/skills`; Deep Agents Code loads no link and Antigravity reads neither,
+ * so each has a folder of its own, off. Zed, Warp and fx read only.
+ */
+function harnesses(now: number): FixtureState {
+  const state: FixtureState = { ...rich(now), scenario: "harnesses" };
+  state.installedTools = ["claude_code", "codex", "pi", "cursor", "gemini_cli", "cortex_code", "deep_agents_code", "antigravity"];
+  state.seenTools = [...state.installedTools];
+  state.detectedReaders = ["warp", "zed", "fx"];
+  state.settings = defaultSettings(["claude_code", "codex", "pi"], { prefer_shared_folders: true });
+  deployToServingFolders(state);
   return state;
 }
 
@@ -564,6 +612,7 @@ function installKiloInItsOldFolder(state: FixtureState, only: (name: string) => 
   state.installedTools = [...state.installedTools, "kilo_code"];
   state.seenTools = [...state.installedTools];
   const moves: FixtureRedeployMove[] = [];
+  const folderKey = servingFolderOf(state.settings, "kilo_code");
   for (const skill of state.skills) {
     const claude = skill.dto.targets.find((target) => target.tool === "claude_code" && target.status === "synced");
     const name = skill.dto.name;
@@ -583,8 +632,8 @@ function installKiloInItsOldFolder(state: FixtureState, only: (name: string) => 
       skillId: skill.dto.id,
       tool: "kilo_code",
       from,
-      folderKey: "kilo_code",
-      to: `${HOME}/.kilo/skills/${name}`,
+      folderKey,
+      to: `${globalRoot(folderKey)}/${name}`,
       ...(name === "zod-schema-first" ? { occupied: true } : {}),
       ...(edited ? { edited: true } : {}),
     });
@@ -837,6 +886,7 @@ const BUILDERS: Record<ScenarioName, (now: number) => FixtureState> = {
   failures,
   registry,
   redeploy,
+  harnesses,
 };
 
 export function buildScenario(name: ScenarioName, now = Date.now()): FixtureState {

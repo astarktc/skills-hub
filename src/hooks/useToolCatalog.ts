@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ToolOption, ToolStatusDto } from "../components/skills/types";
+import { toCommandError } from "../commandError";
+import type { CommandError, GlobalFolderCatalog, ToolOption, ToolStatusDto } from "../components/skills/types";
 import { invokeTauri, isTauri } from "../lib/tauri";
 import type { TranslateFn } from "./useStatusReporter";
 
@@ -9,6 +10,14 @@ import type { TranslateFn } from "./useStatusReporter";
  * stored under them, so only their labels stay.
  */
 const RETIRED_HARNESSES = ["clawdbot", "moltbot"] as const;
+
+/**
+ * `status` with the harnesses `other` answered as newly detected too: the backend
+ * names each one once, in whichever read came first.
+ */
+function withNewlyInstalled(status: ToolStatusDto, other: ToolStatusDto): ToolStatusDto {
+  return { ...status, newly_installed: [...new Set([...other.newly_installed, ...status.newly_installed])] };
+}
 
 /**
  * The Tool catalog (CONTEXT term): which AI tools Skills Hub knows, which
@@ -22,11 +31,20 @@ const RETIRED_HARNESSES = ["clawdbot", "moltbot"] as const;
  * **project** tool status (`getProjectToolStatus`, the project-scoped tool
  * entries), loaded on demand and re-read whenever the project world asks,
  * so a tool installed meanwhile shows up in its configuration dialog.
+ *
+ * And the global **folder cards** (`getGlobalFolders`): one per Deployment
+ * folder, with who sees it, as the backend resolves them. Settings → Harnesses
+ * reads them as it opens and after every save (`refreshFolders`), always with
+ * the global tool status: a save can change which folder serves a harness
+ * (`ToolInfoDto.folder_key`), and both have to say the same.
  */
 export function useToolCatalog({ t }: { t: TranslateFn }) {
   const [toolStatus, setToolStatus] = useState<ToolStatusDto | null>(null);
   const [projectToolStatus, setProjectToolStatus] =
     useState<ToolStatusDto | null>(null);
+  const [folderCatalog, setFolderCatalog] = useState<GlobalFolderCatalog | null>(null);
+  /** Why the last read of the cards failed; they are then not shown, never shown stale. */
+  const [folderError, setFolderError] = useState<CommandError | null>(null);
 
   // The startup read happens once per catalog: the call records detection,
   // so a second read (StrictMode runs a mount effect twice in development)
@@ -39,7 +57,9 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
     const read = startupRead.current;
     void (async () => {
       try {
-        setToolStatus(await read);
+        const first = await read;
+        // A refresh that answered first is the newer one.
+        setToolStatus((current) => (current ? withNewlyInstalled(current, first) : first));
       } catch (err) {
         // Non-fatal; the app still works without detection.
         console.warn(err);
@@ -125,6 +145,32 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
     return out;
   }, [toolInfos]);
 
+  /**
+   * Re-read the folder cards and the global tool status, together. Answers the
+   * cards, or null when either read failed (`folderError` says why); never
+   * rejects. A read that a later one overtook answers, and shows nothing.
+   */
+  const lastRefresh = useRef(0);
+  const refreshFolders = useCallback(async (): Promise<GlobalFolderCatalog | null> => {
+    const refresh = ++lastRefresh.current;
+    const isLatest = () => lastRefresh.current === refresh;
+    try {
+      const [folders, status] = await Promise.all([invokeTauri("getGlobalFolders"), invokeTauri("getToolStatus")]);
+      if (isLatest()) {
+        setFolderCatalog(folders);
+        setFolderError(null);
+        setToolStatus((current) => (current ? withNewlyInstalled(status, current) : status));
+      }
+      return folders;
+    } catch (err) {
+      if (isLatest()) {
+        setFolderCatalog(null);
+        setFolderError(toCommandError(err));
+      }
+      return null;
+    }
+  }, []);
+
   /** Re-read the project tool entries; rejects when the read fails. */
   const loadProjectToolStatus = useCallback(async () => {
     const status = await invokeTauri("getProjectToolStatus");
@@ -142,10 +188,16 @@ export function useToolCatalog({ t }: { t: TranslateFn }) {
       sharedToolIdsByToolId,
       folderOf,
       isFolderDetected,
+      folderCatalog,
+      folderError,
+      refreshFolders,
       projectToolStatus,
       loadProjectToolStatus,
     }),
     [
+      folderCatalog,
+      folderError,
+      refreshFolders,
       folderOf,
       isFolderDetected,
       toolStatus,

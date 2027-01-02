@@ -4,7 +4,7 @@
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ToolInfoDto, ToolStatusDto } from "../components/skills/types";
+import type { GlobalFolderCatalog, ToolInfoDto, ToolStatusDto } from "../components/skills/types";
 
 vi.mock("../lib/tauri", () => ({
   isTauri: true,
@@ -207,5 +207,45 @@ describe("useToolCatalog", () => {
     expect(result.current.tools).toEqual([]);
     expect(result.current.installedToolIds).toEqual([]);
     warn.mockRestore();
+  });
+});
+
+describe("useToolCatalog folder cards", () => {
+  const FOLDERS: GlobalFolderCatalog = { selection: "configured", folders: [], seen_twice: [], own_folder_choices: [] };
+
+  it("re-reads the cards and who serves each harness together, and forgets no newly detected one", async () => {
+    let status = GLOBAL;
+    mockInvoke.mockImplementation((command) =>
+      Promise.resolve(command === "getGlobalFolders" ? FOLDERS : status),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
+    expect(result.current.folderCatalog).toBeNull();
+
+    // The backend answers a newly detected harness once; here Goose since the startup read.
+    status = { ...GLOBAL, tools: [{ ...toolInfo("cursor"), folder_key: "agents" }], newly_installed: ["goose"] };
+    await act(async () => {
+      await result.current.refreshFolders();
+    });
+    expect(result.current.folderCatalog).toBe(FOLDERS);
+    expect(result.current.folderOf("cursor")).toBe("agents");
+    expect(result.current.toolStatus?.newly_installed).toEqual(["cursor", "goose"]);
+  });
+
+  it("an older answer never replaces a newer one", async () => {
+    const answers: ((folders: GlobalFolderCatalog) => void)[] = [];
+    mockInvoke.mockImplementation((command) =>
+      command === "getGlobalFolders"
+        ? new Promise((resolve) => answers.push(resolve))
+        : Promise.resolve(GLOBAL),
+    );
+    const { result } = renderHook(() => useToolCatalog({ t }));
+    await act(async () => {
+      const reads = [result.current.refreshFolders(), result.current.refreshFolders()];
+      answers[1](FOLDERS);
+      answers[0]({ ...FOLDERS, selection: "corrupt" });
+      await Promise.all(reads);
+    });
+    expect(result.current.folderCatalog?.selection).toBe("configured");
   });
 });

@@ -343,9 +343,9 @@ export type StatusReporter = {
   /**
    * Resolves once no action runs (at once when none does): `true`, or
    * `false` when the reporter went away first. For an operator's answer that
-   * must follow a read the same gesture started — Settings → Harnesses saves
-   * the selection, which rescans the import plan, and its "Deploy now" (D48)
-   * waits for that scan instead of being refused by it. Nothing is queued:
+   * must follow a read that was already running — the launch offer's Move now,
+   * the own-folders ask in Settings → Harnesses — and waits for it instead of
+   * being refused by it. Nothing is queued:
    * the caller's `runAction` still meets the one-at-a-time rule.
    */
   whenIdle: () => Promise<boolean>;

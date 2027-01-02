@@ -7,11 +7,11 @@ use crate::core::settings::{
     apply_setting, effective_global_tool_targets, featured_skills_cache, git_cache_cleanup_days,
     git_cache_ttl_secs, github_token, load_settings, migrate_github_token_to_credential_store,
     migrate_selection_to_serving_folders, onboarding_scan_selection, placement_settings,
-    record_installed_tools, resolve_central_repo_path, set_featured_skills_cache, test_placement,
-    ui_zoom_level, SettingUpdate, SharedFolder, TokenMigration, DEFAULT_AUTO_SYNC_ENABLED,
-    DEFAULT_GIT_CACHE_CLEANUP_DAYS, DEFAULT_GIT_CACHE_TTL_SECS, DEFAULT_SCAN_SELECTED_TOOLS_ONLY,
-    DEFAULT_UI_ZOOM_LEVEL, GIT_CACHE_CLEANUP_DAYS_RANGE, GIT_CACHE_TTL_SECS_RANGE,
-    UI_ZOOM_LEVEL_RANGE,
+    record_installed_tools, resolve_central_repo_path, save_folder_selection,
+    set_featured_skills_cache, test_placement, ui_zoom_level, SettingUpdate, SharedFolder,
+    TokenMigration, DEFAULT_AUTO_SYNC_ENABLED, DEFAULT_GIT_CACHE_CLEANUP_DAYS,
+    DEFAULT_GIT_CACHE_TTL_SECS, DEFAULT_SCAN_SELECTED_TOOLS_ONLY, DEFAULT_UI_ZOOM_LEVEL,
+    GIT_CACHE_CLEANUP_DAYS_RANGE, GIT_CACHE_TTL_SECS_RANGE, UI_ZOOM_LEVEL_RANGE,
 };
 use crate::core::skill_store::{SkillRecord, SkillStore};
 
@@ -474,16 +474,8 @@ fn a_corrupt_old_selection_stays_a_refusal_until_saved() {
             other => panic!("expected SettingCorrupt, got {other:?}"),
         }
 
-        let saved = apply_setting(
-            &store,
-            &MemoryStore::new(),
-            &home,
-            SettingUpdate::GlobalToolConfig {
-                selected_tools: vec!["claude_code".to_string()],
-                scan_selected_only: true,
-            },
-        )
-        .unwrap();
+        save_folder_selection(&store, &["claude_code".to_string()]).unwrap();
+        let saved = load_settings(&store, &MemoryStore::new(), &home).unwrap();
         assert!(!saved.global_selected_tools_corrupt);
         assert_eq!(
             saved.global_selected_tools,
@@ -496,23 +488,15 @@ fn a_corrupt_old_selection_stays_a_refusal_until_saved() {
     }
 }
 
-/// A save stores the folders serving the named harnesses; a corrupt folder
+/// A save stores the folders it names, in their own row; a corrupt folder
 /// row refuses under its own key; an unknown folder key is pruned on read.
 #[test]
 fn the_folder_selection_is_saved_as_folder_keys() {
     crate::core::tool_adapters::test_overrides::kimi_on_amps_folder();
     let (dir, store) = store_of_own_folders();
     let home = dir.path().join("home");
-    apply_setting(
-        &store,
-        &MemoryStore::new(),
-        &home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: vec!["kimi_cli".to_string(), "amp".to_string(), "pi".to_string()],
-            scan_selected_only: false,
-        },
-    )
-    .unwrap();
+    raw(&store, "scan_selected_tools_only", "false");
+    save_folder_selection(&store, &["amp".to_string(), "pi".to_string()]).unwrap();
     assert_eq!(
         store
             .get_setting("global_selected_serving_folders_v3")
@@ -1397,16 +1381,7 @@ fn an_older_selection_selects_the_folders_serving_its_harnesses() {
                 assert_eq!(shown(), before, "{case}");
                 assert!(!migrate_selection_to_serving_folders(&store).unwrap());
 
-                apply_setting(
-                    &store,
-                    &MemoryStore::new(),
-                    dir.path(),
-                    SettingUpdate::GlobalToolConfig {
-                        selected_tools: before,
-                        scan_selected_only: true,
-                    },
-                )
-                .unwrap();
+                save_folder_selection(&store, &folders).unwrap();
                 assert_eq!(kept(SERVING).as_deref(), Some(expected), "{case}");
                 assert_eq!(kept(row).as_deref(), Some(stored), "{case}");
             }
@@ -1520,75 +1495,29 @@ fn apply_auto_sync_round_trips() {
     }
 }
 
+/// The import's scan setting is saved alone: whatever the folder selection is — never
+/// made, empty, made, unreadable — it stays exactly as it is stored.
 #[test]
-fn apply_global_tool_config_round_trips_and_keeps_empty_selection() {
-    let (dir, store) = store_of_own_folders();
-    let home = dir.path();
-
-    let selected = vec!["claude_code".to_string(), "cursor".to_string()];
-    let s = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: selected.clone(),
-            scan_selected_only: false,
-        },
-    )
-    .unwrap();
-    assert_eq!(s.global_selected_tools, Some(selected.clone()));
-    assert!(!s.scan_selected_tools_only);
-
-    // Empty selection is a deliberate choice, distinct from "never configured".
-    let s = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: vec![],
-            scan_selected_only: true,
-        },
-    )
-    .unwrap();
-    assert_eq!(s.global_selected_tools, Some(vec![]));
-    assert!(s.scan_selected_tools_only);
-}
-
-#[test]
-fn apply_global_tool_config_refuses_an_unknown_tool_key_and_leaves_the_row() {
-    let (dir, store) = store_of_own_folders();
-    let home = dir.path();
-    raw(&store, "global_selected_tools_v1", r#"["claude_code"]"#);
-
-    let err = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        home,
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: vec!["claude_code".to_string(), "ghost".to_string()],
-            scan_selected_only: true,
-        },
-    )
-    .expect_err("unknown key must be refused");
-    assert_eq!(
-        err.downcast_ref::<SignalError>(),
-        Some(&SignalError::UnknownTool {
-            tool: "ghost".to_string()
-        })
-    );
-    assert_eq!(
-        store
-            .get_setting("global_selected_tools_v1")
-            .unwrap()
-            .as_deref(),
-        Some(r#"["claude_code"]"#)
-    );
-    assert_eq!(
-        load_settings(&store, &MemoryStore::new(), home)
-            .unwrap()
-            .scan_selected_tools_only,
-        DEFAULT_SCAN_SELECTED_TOOLS_ONLY
-    );
+fn the_scan_setting_is_saved_without_touching_the_selection() {
+    const SELECTION: &str = "global_selected_serving_folders_v3";
+    for stored in [None, Some("[]"), Some(r#"["clawdbot","pi"]"#), Some("[1]")] {
+        let (dir, store) = make_store();
+        if let Some(stored) = stored {
+            raw(&store, SELECTION, stored);
+        }
+        for only in [false, true] {
+            let saved = apply_setting(
+                &store,
+                &MemoryStore::new(),
+                dir.path(),
+                SettingUpdate::ScanSelectedToolsOnly(only),
+            )
+            .unwrap();
+            assert_eq!(saved.scan_selected_tools_only, only);
+            assert_eq!(saved.global_selected_tools_corrupt, stored == Some("[1]"));
+            assert_eq!(store.get_setting(SELECTION).unwrap().as_deref(), stored);
+        }
+    }
 }
 
 /// The Library folder is not a generic setting: `update_setting` cannot
@@ -1734,46 +1663,9 @@ fn setting_update_deserializes_adjacently_tagged() {
         serde_json::from_str(r#"{"key":"git_cache_cleanup_days","value":12}"#).unwrap();
     assert!(matches!(u, SettingUpdate::GitCacheCleanupDays(12)));
 
-    let u: SettingUpdate = serde_json::from_str(
-        r#"{"key":"global_tool_config","value":{"selected_tools":["cursor"],"scan_selected_only":false}}"#,
-    )
-    .unwrap();
-    match u {
-        SettingUpdate::GlobalToolConfig {
-            selected_tools,
-            scan_selected_only,
-        } => {
-            assert_eq!(selected_tools, vec!["cursor".to_string()]);
-            assert!(!scan_selected_only);
-        }
-        other => panic!("unexpected {other:?}"),
-    }
-}
-
-/// A reader-only harness is never a selectable target: a saved selection
-/// naming one is refused like any key the registry cannot deploy to.
-#[test]
-fn apply_global_tool_config_refuses_a_reader_only_harness() {
-    let (dir, store) = make_store();
-    let reader = crate::core::tool_adapters::test_overrides::sample_reader();
-
-    let err = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        dir.path(),
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: vec![reader.key.to_string()],
-            scan_selected_only: false,
-        },
-    )
-    .expect_err("a reader-only harness is not a target");
-    assert_eq!(
-        err.downcast_ref::<SignalError>(),
-        Some(&SignalError::UnknownTool {
-            tool: reader.key.to_string()
-        })
-    );
-    assert_eq!(store.get_setting("global_selected_tools_v1").unwrap(), None);
+    let u: SettingUpdate =
+        serde_json::from_str(r#"{"key":"scan_selected_tools_only","value":false}"#).unwrap();
+    assert!(matches!(u, SettingUpdate::ScanSelectedToolsOnly(false)));
 }
 
 /// A selection saved while Clawdbot and MoltBot were harnesses of their own
@@ -1828,8 +1720,7 @@ fn the_folder_translation_leaves_a_retired_key_to_the_redeploy() {
     );
 }
 
-/// Saving the selection for another reason (the page sends back what it read, so
-/// `openclaw` for a stored `clawdbot`) leaves a retired key as it is stored:
+/// Saving the folders (the cards name `openclaw` for a stored `clawdbot`) leaves a retired key as it is stored:
 /// what is recorded under one waits for its successor, and re-keying is the
 /// redeploy's. Turning the harness off still takes it out, and a harness added
 /// beside it is saved.
@@ -1838,7 +1729,7 @@ fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
     let stored = "global_selected_serving_folders_v3";
     let older = "global_selected_folders_v2";
     for (row, before, change, after) in [
-        // Only the scan preference changes.
+        // The same folders.
         (stored, r#"["clawdbot","pi"]"#, None, r#"["clawdbot","pi"]"#),
         (
             stored,
@@ -1874,20 +1765,12 @@ fn a_save_that_keeps_a_retired_harness_on_keeps_its_stored_key() {
             .unwrap();
         let selected = change.map_or(read, |keys| keys.into_iter().map(str::to_string).collect());
 
-        let saved = apply_setting(
-            &store,
-            &MemoryStore::new(),
-            dir.path(),
-            SettingUpdate::GlobalToolConfig {
-                selected_tools: selected.clone(),
-                scan_selected_only: true,
-            },
-        )
-        .unwrap();
+        // With the preference off each of these has a folder of its own, under its key.
+        save_folder_selection(&store, &selected).unwrap();
+        let saved = load_settings(&store, &MemoryStore::new(), dir.path()).unwrap();
 
         assert_eq!(store.get_setting(stored).unwrap().as_deref(), Some(after));
         assert_eq!(saved.global_selected_tools, Some(selected), "{before}");
-        assert!(saved.scan_selected_tools_only);
     }
 }
 
@@ -1901,17 +1784,7 @@ fn a_selection_of_relabelled_harnesses_round_trips_under_their_stored_keys() {
         .map(|k| k.to_string())
         .collect();
 
-    let saved = apply_setting(
-        &store,
-        &MemoryStore::new(),
-        dir.path(),
-        SettingUpdate::GlobalToolConfig {
-            selected_tools: keys.clone(),
-            scan_selected_only: false,
-        },
-    )
-    .expect("stored keys are still registry keys");
-    assert_eq!(saved.global_selected_tools, Some(keys.clone()));
+    save_folder_selection(&store, &keys).expect("stored keys are still registry keys");
     assert_eq!(
         load_settings(&store, &MemoryStore::new(), dir.path())
             .unwrap()

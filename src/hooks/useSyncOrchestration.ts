@@ -3,8 +3,10 @@ import type {
   BatchSyncOverrideDto,
   BatchTargetOutcome,
   BatchSyncSkillDto,
+  AppSettings,
   DisableScope,
   EnableReport,
+  SharedFolder,
   SyncProgressDto,
   ToolStatusDto,
 } from "../components/skills/types";
@@ -72,15 +74,8 @@ function choicesOf(
   return answer.choices;
 }
 
-/** The saved harness configuration: the selection (null: never configured) and the scan scope. */
-type HarnessConfig = { selected: string[] | null; scanOnly: boolean };
-
-/**
- * How one harness-configuration save ended: `saved` (the backend's echo is
- * shown), `failed` (rolled back, the error shown) or `refused` (another
- * action held the slot — nothing changed, nothing was sent).
- */
-export type HarnessSaveResult = "saved" | "failed" | "refused";
+/** The two settings that say which global folder serves a harness, as saved. */
+export type PlacementChoice = { preferShared: boolean; bothFolders: SharedFolder };
 
 export type SyncPolicy = {
   overwrite?: boolean;
@@ -258,7 +253,6 @@ export type SyncOrchestrationDeps = {
     | "loading"
     | "notify"
     | "notifyError"
-    | "runAction"
     | "setActionMessage"
     | "setSuccessToastMessage"
   >;
@@ -295,7 +289,8 @@ function defaultSyncTargets(
 }
 
 /**
- * Sync world: the saved global tool selection, the two target sets (the
+ * Sync world: the saved global tool selection and folder settings as last
+ * saved (written by `useFolderSettings`, adopted here), the two target sets (the
  * Effective global target set and the Add modal's per-install deploy
  * targets), the auto-sync switch, and the one sync fan-out seam with its
  * overwrite and shared-dir asks. What tools exist is the Tool catalog's
@@ -315,7 +310,6 @@ export function useSyncOrchestration({
     loading,
     notify,
     notifyError,
-    runAction,
     setActionMessage,
   } = reporter;
   const { ask, offerDialog, closeDialog } = surface;
@@ -334,8 +328,9 @@ export function useSyncOrchestration({
     string[] | null
   >(null);
   const [scanSelectedToolsOnly, setScanSelectedToolsOnly] = useState(true);
+  const [placement, setPlacement] = useState<PlacementChoice | null>(null);
   /**
-   * Bumped on every saved tool configuration. The onboarding scan's scope is
+   * Bumped on every saved folder setting. The onboarding scan's scope is
    * resolved by the backend from that configuration, so a plan fetched
    * before a save no longer describes what an import would act on; the
    * add/import world reloads its plan when this changes.
@@ -421,12 +416,20 @@ export function useSyncOrchestration({
       .join(t("common.listSeparator"));
   }, [relevantNewlyInstalled, t, tools]);
 
-  // The saved harness configuration, read synchronously: the next save
-  // extends it, and D48 re-checks it after each await (render state lags).
-  // Written by the startup read, by an admitted save (optimistic) and by that
-  // save's settlement (the echo, or its rollback) — never by a render.
-  const configRef = useRef<HarnessConfig>({ selected: null, scanOnly: true });
-  const configSavedRef = useRef(false);
+  const shownSelection = useRef<string[] | null>(null);
+  /** Show the folder settings `settings` answers as the saved ones. */
+  const showFolderSettings = useCallback((settings: AppSettings) => {
+    shownSelection.current = settings.global_selected_tools;
+    setGlobalSelectedTools(settings.global_selected_tools);
+    setScanSelectedToolsOnly(settings.scan_selected_tools_only);
+    setPlacement((current) =>
+      current?.preferShared === settings.prefer_shared_folders && current.bothFolders === settings.both_folders
+        ? current
+        : { preferShared: settings.prefer_shared_folders, bothFolders: settings.both_folders },
+    );
+  }, []);
+  // A save that settled before the startup read answered is the newer one.
+  const savedSince = useRef(false);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -434,15 +437,7 @@ export function useSyncOrchestration({
       try {
         const settings = await invokeTauri("getSettings");
         setAutoSyncEnabled(settings.auto_sync_enabled);
-        // A save admitted before this read landed owns the configuration.
-        if (!configSavedRef.current) {
-          setGlobalSelectedTools(settings.global_selected_tools);
-          setScanSelectedToolsOnly(settings.scan_selected_tools_only);
-          configRef.current = {
-            selected: settings.global_selected_tools,
-            scanOnly: settings.scan_selected_tools_only,
-          };
-        }
+        if (!savedSince.current) showFolderSettings(settings);
         // A corrupt saved selection reads as "unconfigured" for display only:
         // every global sync refuses (SETTING_CORRUPT) until the operator
         // saves the selection again, so say so once, up front.
@@ -745,116 +740,22 @@ export function useSyncOrchestration({
     if (!loading) closeDialog("newTools");
   }, [closeDialog, loading]);
 
-  /** Show `config` as the saved configuration; the Add modal's deploy targets follow the selection exactly. */
-  const adoptConfig = useCallback(
-    (config: HarnessConfig) => {
-      configRef.current = config;
-      setGlobalSelectedTools(config.selected);
-      setScanSelectedToolsOnly(config.scanOnly);
-      const { selected } = config;
-      if (selected === null) {
-        setChosenSyncTargets(null);
-        return;
-      }
-      const targets: Record<string, boolean> = {};
-      for (const info of toolInfos) targets[info.key] = selected.includes(info.key);
-      setChosenSyncTargets(targets);
-    },
-    [toolInfos],
-  );
-
   /**
-   * Save the global harness configuration (Settings → Harnesses): the
-   * selection — the Effective global target set — and the scan scope, as
-   * each control changes (auto-save). It changes no deployment: turning a
-   * harness off removes nothing (Propagation keeps what is there current);
-   * turning one on deploys nothing by itself (D48 asks first).
-   *
-   * A save is a lifecycle mutation (D19, audit F1): `runAction` admits it
-   * before anything moves, so while it runs every other mutation is refused
-   * with its reason — and held on screen — never queued. Admitted, the UI
-   * moves at once; settled, it shows what the backend echoed it saved, or
-   * rolls back exactly this write (the configuration it was admitted over)
-   * and says why through `notifyError`. No write carries another's intent.
-   * `selected` as a function derives the selection from the saved one at
-   * admission.
+   * A folder setting was saved (Settings → Harnesses, `useFolderSettings`) and the
+   * backend answered `settings`: every reader of the selection follows it — the
+   * Effective global target set, and the Add modal's deploy targets, where the
+   * operator's own picks give way to a changed selection — and the onboarding plan,
+   * whose scope it is, is read again.
    */
-  const saveToolConfig = useCallback(
-    async (change: {
-      selected?: readonly string[] | ((saved: readonly string[]) => readonly string[]);
-      scanSelectedOnly?: boolean;
-    }): Promise<HarnessSaveResult> => {
-      let admitted = false;
-      const saved = await runAction(
-        { label: t("lifecycle.verbs.harnessSettings"), activity: t("activity.savingHarnesses") },
-        async (action) => {
-          admitted = true;
-          configSavedRef.current = true;
-          const before = configRef.current;
-          const base = before.selected ?? installedToolIds;
-          const selected = [...(typeof change.selected === "function" ? change.selected(base) : change.selected ?? base)];
-          const scanOnly = change.scanSelectedOnly ?? before.scanOnly;
-          adoptConfig({ selected, scanOnly });
-          try {
-            const echoed = await invokeTauri("updateSetting", {
-              key: "global_tool_config",
-              value: { selected_tools: selected, scan_selected_only: scanOnly },
-            });
-            adoptConfig({ selected: echoed.global_selected_tools, scanOnly: echoed.scan_selected_tools_only });
-          } catch (err) {
-            adoptConfig(before);
-            notifyError(err);
-            return action.fail(null);
-          }
-          // The onboarding plan's scope changed: the add/import world's read
-          // queues behind this action and runs once it releases the slot.
-          setScanScopeRevision((revision) => revision + 1);
-          return true;
-        },
-      );
-      return saved ? "saved" : admitted ? "failed" : "refused";
+  const adoptSettings = useCallback(
+    (settings: AppSettings) => {
+      const before = shownSelection.current;
+      savedSince.current = true;
+      showFolderSettings(settings);
+      if (settings.global_selected_tools?.join("\n") !== before?.join("\n")) setChosenSyncTargets(null);
+      setScanScopeRevision((revision) => revision + 1);
     },
-    [adoptConfig, installedToolIds, notifyError, runAction, t],
-  );
-
-  /** The saved selection now (null: never configured), for a check after an await. */
-  const readSavedSelection = useCallback((): readonly string[] | null => configRef.current.selected, []);
-
-  /**
-   * Turn one harness on or off in the saved selection (the first change
-   * turns "never configured — every detected harness" into an explicit
-   * list). The selection is stored as Deployment folders and read back as
-   * every harness each selected folder serves (`settings::harnesses_served_by`),
-   * so the change applies to the harness's whole folder — every catalog
-   * harness sharing its `folder_key` (the backend's answer, never derived
-   * from a path): switching one harness of a shared folder off turns the
-   * folder off, which a lone key removal could not (its sibling would bring
-   * the folder back). Registry order is kept; a saved key the catalog no
-   * longer lists stays at the end.
-   */
-  const setHarnessSelected = useCallback(
-    (toolId: string, selected: boolean): Promise<HarnessSaveResult> => {
-      const known = toolInfos.map((info) => info.key);
-      const folder = toolInfos.find((info) => info.key === toolId)?.folder_key;
-      const members =
-        folder === undefined
-          ? [toolId]
-          : toolInfos.filter((info) => info.folder_key === folder).map((info) => info.key);
-      return saveToolConfig({
-        selected: (current) => {
-          const wanted = new Set(current);
-          for (const key of members) {
-            if (selected) wanted.add(key);
-            else wanted.delete(key);
-          }
-          return [
-            ...known.filter((key) => wanted.has(key)),
-            ...current.filter((key) => wanted.has(key) && !known.includes(key)),
-          ];
-        },
-      });
-    },
-    [saveToolConfig, toolInfos],
+    [showFolderSettings],
   );
 
   const handleSyncTargetChange = useCallback(
@@ -906,9 +807,8 @@ export function useSyncOrchestration({
     requestOverwriteConfirmation,
     handleAutoSyncToggle,
     handleCloseNewTools,
-    saveToolConfig,
-    setHarnessSelected,
-    readSavedSelection,
+    placement,
+    adoptSettings,
     handleSyncTargetChange,
     enableTargetsFor,
   };

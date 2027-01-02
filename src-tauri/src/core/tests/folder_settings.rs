@@ -11,8 +11,7 @@ use crate::core::credentials::MemoryStore;
 use crate::core::redeploy;
 use crate::core::settings::test_placement;
 use crate::core::settings::{
-    apply_setting, effective_global_tool_targets, load_settings, onboarding_scan_selection,
-    placement_settings, SettingUpdate,
+    effective_global_tool_targets, load_settings, onboarding_scan_selection, placement_settings,
 };
 use crate::core::skill_store::settings_read_hook;
 use crate::core::tool_adapters::{mark_installed_in, test_overrides};
@@ -508,22 +507,12 @@ fn a_failed_save_leaves_the_preference_and_the_selection_as_they_were() {
 }
 
 /// An operation reads the preference and the selection under the guard it mutates
-/// under, so a save waits for it; the harness-keyed save writes the same selection.
+/// under, so a save waits for it.
 #[test]
 fn a_save_waits_for_the_mutation_in_flight() {
     let machine = Machine::new(&["pi"], Some("[]"));
     let saves: [&(dyn Fn() + Sync); 2] = [&|| machine.turn_off(&[]).unwrap(), &|| {
-        let update = SettingUpdate::GlobalToolConfig {
-            selected_tools: vec!["pi".into()],
-            scan_selected_only: true,
-        };
-        apply_setting(
-            &machine.store,
-            &MemoryStore::new(),
-            machine.dir.path(),
-            update,
-        )
-        .unwrap();
+        save_folder_selection(&machine.store, &["pi".into()]).unwrap();
     }];
     for save in saves {
         std::thread::scope(|scope| {

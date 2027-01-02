@@ -9,8 +9,17 @@ export type FixtureTool = {
   key: string;
   /** Global-scope label (`display_name`). */
   label: string;
-  /** Global skills dir, relative to home. */
+  /**
+   * The global skills dir its own rows are in, relative to home: the registry's
+   * (`skills_dir`), or the one it had until a correction (`correctedDir`).
+   */
   globalDir: string;
+  /**
+   * The registry's global skills dir now, for a harness corrected into a shared
+   * folder (Codex: `~/.agents/skills`). Its older rows stay in `globalDir` and
+   * keep its key (Rust `placement::former_folder`).
+   */
+  correctedDir?: string;
   /** Project skills dir, relative to the project root; `null` for a harness with none (no project scope). */
   projectDir: string | null;
   /** Absorbed into the AGENTS-standard virtual group at project scope. */
@@ -22,7 +31,7 @@ export type FixtureTool = {
 /**
  * A reader-only harness (`READER_ONLY_HARNESSES` in the registry): detected
  * and listed under the `.agents/skills` entry, never a target. `detected`
- * stands in for its detect dirs; `duplicates` snapshots its cross-read pairs
+ * is where a scenario starts from (`FixtureState.detectedReaders`); `duplicates` snapshots its cross-read pairs
  * as Rust resolves them with every harness installed (its deploy dir being
  * the `.agents/skills` entry's), like `DUPLICATE_READS`.
  */
@@ -73,7 +82,7 @@ export const TOOL_REGISTRY: readonly FixtureTool[] = [
   { key: "agents_skills", label: ".agents/skills", globalDir: ".agents/skills", projectDir: ".agents/skills", grouped: false },
   { key: "cursor", label: "Cursor", globalDir: ".cursor/skills", projectDir: ".agents/skills", grouped: true },
   { key: "claude_code", label: "Claude Code", globalDir: ".claude/skills", projectDir: ".claude/skills", grouped: false },
-  { key: "codex", label: "Codex", globalDir: ".codex/skills", projectDir: ".agents/skills", grouped: true },
+  { key: "codex", label: "Codex", globalDir: ".codex/skills", correctedDir: ".agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "opencode", label: "OpenCode", globalDir: ".config/opencode/skills", projectDir: ".agents/skills", grouped: true },
   { key: "antigravity", label: "Antigravity", globalDir: ".gemini/config/skills", projectDir: ".agents/skills", grouped: true },
   { key: "amp", label: "Amp", globalDir: ".config/agents/skills", projectDir: ".agents/skills", grouped: true },
@@ -94,20 +103,20 @@ export const TOOL_REGISTRY: readonly FixtureTool[] = [
   { key: "mistral_vibe", label: "Mistral Vibe", globalDir: ".vibe/skills", projectDir: ".vibe/skills", grouped: false },
   { key: "mux", label: "Xum", globalDir: ".xum/skills", projectDir: ".xum/skills", grouped: false },
   { key: "openclaude", label: "OpenClaude IDE", globalDir: ".openclaude/skills", projectDir: ".openclaude/skills", grouped: false },
-  { key: "openhands", label: "OpenHands", globalDir: ".openhands/skills", projectDir: ".agents/skills", grouped: true },
+  { key: "openhands", label: "OpenHands", globalDir: ".openhands/skills", correctedDir: ".agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "pi", label: "Pi", globalDir: ".pi/agent/skills", projectDir: ".pi/skills", grouped: false },
   { key: "qoder", label: "Qoder", globalDir: ".qoder/skills", projectDir: ".qoder/skills", grouped: false },
   { key: "qoderwork", label: "QoderWork", globalDir: ".qoderwork/skills", projectDir: ".qoderwork/skills", grouped: false },
   { key: "qwen_code", label: "Qwen Code", globalDir: ".qwen/skills", projectDir: ".qwen/skills", grouped: false },
   { key: "trae", label: "Trae", globalDir: ".trae/skills", projectDir: ".trae/skills", grouped: false },
   { key: "trae_cn", label: "Trae CN", globalDir: ".trae-cn/skills", projectDir: ".trae/skills", grouped: false },
-  { key: "zencoder", label: "Zencoder / Zenflow", globalDir: ".zencoder/skills", projectDir: ".agents/skills", grouped: true },
+  { key: "zencoder", label: "Zencoder / Zenflow", globalDir: ".zencoder/skills", correctedDir: ".agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "neovate", label: "Neovate", globalDir: ".neovate/skills", projectDir: ".neovate/skills", grouped: false },
   { key: "pochi", label: "Pochi", globalDir: ".pochi/skills", projectDir: ".pochi/skills", grouped: false },
   { key: "adal", label: "AdaL", globalDir: ".adal/skills", projectDir: ".adal/skills", grouped: false },
   { key: "kilo_code", label: "Kilo Code", globalDir: ".kilo/skills", projectDir: ".kilo/skills", grouped: false },
   { key: "roo_code", label: "Roo Code", globalDir: ".roo/skills", projectDir: ".roo/skills", grouped: false },
-  { key: "goose", label: "Goose", globalDir: ".config/goose/skills", projectDir: ".agents/skills", grouped: true },
+  { key: "goose", label: "Goose", globalDir: ".config/goose/skills", correctedDir: ".agents/skills", projectDir: ".agents/skills", grouped: true },
   { key: "gemini_cli", label: "Gemini CLI", globalDir: ".gemini/skills", projectDir: ".agents/skills", grouped: true },
   { key: "github_copilot", label: "GitHub Copilot", globalDir: ".copilot/skills", projectDir: ".agents/skills", grouped: true },
   { key: "droid", label: "Droid", globalDir: ".factory/skills", projectDir: ".factory/skills", grouped: false },
@@ -158,6 +167,7 @@ export const DUPLICATE_READS: Readonly<Record<string, { keys: readonly string[];
   codex: { keys: ["agents_skills"], behaviour: "shows_all" },
   opencode: { keys: ["agents_skills", "claude_code"], behaviour: "shows_all" },
   amp: { keys: ["agents_skills", "claude_code"], behaviour: "shadows" },
+  kimi_cli: { keys: ["agents_skills"], behaviour: "unknown" },
   augment: { keys: ["agents_skills", "claude_code"], behaviour: "shadows" },
   cline: { keys: ["agents_skills"], behaviour: "unknown" },
   command_code: { keys: ["agents_skills"], behaviour: "shadows" },
@@ -172,6 +182,7 @@ export const DUPLICATE_READS: Readonly<Record<string, { keys: readonly string[];
   zencoder: { keys: ["agents_skills"], behaviour: "unknown" },
   neovate: { keys: ["claude_code"], behaviour: "shadows" },
   pochi: { keys: ["agents_skills"], behaviour: "shadows" },
+  kilo_code: { keys: ["agents_skills"], behaviour: "unknown" },
   roo_code: { keys: ["agents_skills"], behaviour: "shadows" },
   goose: { keys: ["agents_skills", "claude_code"], behaviour: "unknown" },
   gemini_cli: { keys: ["agents_skills"], behaviour: "shadows" },
@@ -187,7 +198,7 @@ export const DUPLICATE_READS: Readonly<Record<string, { keys: readonly string[];
   poolside: { keys: ["agents_skills"], behaviour: "unknown" },
   dirac: { keys: ["agents_skills", "claude_code"], behaviour: "shadows" },
   code_studio: { keys: ["agents_skills", "claude_code", "github_copilot"], behaviour: "unknown" },
-  kimchi: { keys: ["agents_skills", "cursor", "codex", "pi", "gemini_cli", "github_copilot", "droid"], behaviour: "shadows" },
+  kimchi: { keys: ["pi"], behaviour: "shadows" },
   oh_my_pi: { keys: ["agents_skills", "claude_code", "codex", "opencode"], behaviour: "shadows" },
   // round 20 ticket 06 rows
   grok_build: { keys: ["agents_skills", "cursor", "claude_code"], behaviour: "shadows" },

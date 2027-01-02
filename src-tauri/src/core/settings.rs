@@ -29,12 +29,10 @@ use specta::Type;
 use super::credentials::{self, CredentialStore};
 use super::environment::HostRoots;
 use super::errors::SignalError;
-use super::mutation_guard;
 use super::placement::{self, InstalledSet, Placement, PlacementScope, ScopeKind};
 use super::skill_store::SkillStore;
 use super::tool_adapters::{
-    adapter_by_key, catalog_rows, current_key, installed_set_in, is_installed_in, is_retired_key,
-    ToolAdapter,
+    catalog_rows, current_key, installed_set_in, is_installed_in, is_retired_key, ToolAdapter,
 };
 
 mod folders;
@@ -427,10 +425,9 @@ pub enum SettingUpdate {
     /// Trimmed and written to the `CredentialStore`; blank clears the token.
     GithubToken(String),
     AutoSyncEnabled(bool),
-    GlobalToolConfig {
-        selected_tools: Vec<String>,
-        scan_selected_only: bool,
-    },
+    /// Whether Import scans only the harnesses a folder that is on serves. The folders
+    /// themselves are saved by [`save_folder_selection`] alone.
+    ScanSelectedToolsOnly(bool),
     /// Clamped into `UI_ZOOM_LEVEL_RANGE`; non-finite falls back to default.
     /// Typed `number` (not specta's `number | null` for `f64`): `null` would
     /// fail deserialization, so it is not a value the frontend may send.
@@ -748,36 +745,8 @@ pub fn apply_setting(
         SettingUpdate::AutoSyncEnabled(enabled) => {
             write_bool(store, keys::AUTO_SYNC_ENABLED, enabled)?;
         }
-        SettingUpdate::GlobalToolConfig {
-            selected_tools,
-            scan_selected_only,
-        } => {
-            // The UI only offers registry keys; the guard keeps the stored
-            // row honest for any other caller (round 12 D2).
-            if let Some(tool) = selected_tools
-                .iter()
-                .find(|key| adapter_by_key(key).is_none())
-            {
-                bail!(SignalError::UnknownTool { tool: tool.clone() });
-            }
-            // Stored as the folders serving the named harnesses, a retired key one
-            // stays under kept. Under the guard and at once, like every save of the
-            // selection (`folders`).
-            mutation_guard::serialized(|| {
-                let folders = FolderSettings::read(store)?;
-                let placing = &folders.placing;
-                let selected = selected_tools
-                    .iter()
-                    .flat_map(|harness| SelectionRow::Harnesses.folders(harness, placing))
-                    .fold(Vec::new(), add_once);
-                let (key, selection) =
-                    selection_row(&folders.keep_retired_keys(selected, placing))?;
-                let scan = if scan_selected_only { "true" } else { "false" };
-                store.write_settings(
-                    &[],
-                    &[(key, &selection), (keys::SCAN_SELECTED_TOOLS_ONLY, scan)],
-                )
-            })?;
+        SettingUpdate::ScanSelectedToolsOnly(only) => {
+            write_bool(store, keys::SCAN_SELECTED_TOOLS_ONLY, only)?;
         }
         SettingUpdate::UiZoomLevel(level) => {
             let effective = if level.is_finite() {

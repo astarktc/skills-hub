@@ -2631,10 +2631,12 @@ export type SettingUpdate =
 /**  Clamped into `GIT_CACHE_TTL_SECS_RANGE`. */
 { key: "git_cache_ttl_secs"; value: number } |
 /**  Trimmed and written to the `CredentialStore`; blank clears the token. */
-{ key: "github_token"; value: string } | { key: "auto_sync_enabled"; value: boolean } | { key: "global_tool_config"; value: {
-	selected_tools: string[],
-	scan_selected_only: boolean,
-} } |
+{ key: "github_token"; value: string } | { key: "auto_sync_enabled"; value: boolean } |
+/**
+ *  Whether Import scans only the harnesses a folder that is on serves. The folders
+ *  themselves are saved by [`save_folder_selection`] alone.
+ */
+{ key: "scan_selected_tools_only"; value: boolean } |
 /**
  *  Clamped into `UI_ZOOM_LEVEL_RANGE`; non-finite falls back to default.
  *  Typed `number` (not specta's `number | null` for `f64`): `null` would

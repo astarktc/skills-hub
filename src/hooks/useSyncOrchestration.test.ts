@@ -38,10 +38,9 @@ vi.mock("../lib/platform", () => ({
   },
 }));
 
-import { toast } from "sonner";
 import { invokeTauri, type CommandName } from "../lib/tauri";
 import { useSyncOrchestration } from "./useSyncOrchestration";
-import { ActionExit, useStatusReporter } from "./useStatusReporter";
+import { ActionExit } from "./useStatusReporter";
 import { useSurfaceState } from "./useSurfaceState";
 import { useToolCatalog } from "./useToolCatalog";
 
@@ -124,7 +123,7 @@ function stubBackend(overrides?: {
   status?: Partial<ToolStatusDto>;
   syncReport?: BatchTargetOutcome[];
 }) {
-  mockInvoke.mockImplementation((command, ...args) => {
+  mockInvoke.mockImplementation((command) => {
     switch (command) {
       case "getSettings":
         return Promise.resolve(appSettings(overrides?.config));
@@ -134,19 +133,8 @@ function stubBackend(overrides?: {
         return Promise.resolve(
           overrides?.syncReport ?? [],
         );
-      case "updateSetting": {
-        // The command answers the effective snapshot it saved.
-        const update = args[0] as { key: string; value: { selected_tools: string[]; scan_selected_only: boolean } };
-        return Promise.resolve(
-          update.key === "global_tool_config"
-            ? appSettings({
-                ...overrides?.config,
-                global_selected_tools: update.value.selected_tools,
-                scan_selected_tools_only: update.value.scan_selected_only,
-              })
-            : appSettings(overrides?.config),
-        );
-      }
+      case "updateSetting":
+        return Promise.resolve(appSettings(overrides?.config));
       default:
         return Promise.resolve(undefined);
     }
@@ -322,150 +310,49 @@ describe("useSyncOrchestration target defaulting", () => {
   });
 });
 
-/** A deferred promise: the test settles a backend call when it chooses. */
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-/** The sync world over the real lifecycle (one mutation at a time, D19). */
-function renderSyncWithLifecycle() {
-  return renderHook(() => {
-    const reporter = useStatusReporter(t);
-    const surface = useSurfaceState();
-    const catalog = useToolCatalog({ t });
-    const sync = useSyncOrchestration({ t, reporter, surface, catalog });
-    return { ...sync, reporter, toolStatus: catalog.toolStatus };
-  });
-}
-
-describe("useSyncOrchestration harness configuration (Settings → Harnesses)", () => {
-  const configWrites = () =>
-    mockInvoke.mock.calls.filter(([command, update]) => command === "updateSetting" && (update as { key: string }).key === "global_tool_config").map(([, update]) => (update as { value: unknown }).value);
-
-  it("turning a harness on writes the whole selection, starting from the detected set when none was saved", async () => {
-    stubBackend();
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
-
-    let saved = "";
-    await act(async () => {
-      saved = await result.current.setHarnessSelected("goose", true);
-    });
-    expect(saved).toBe("saved");
-    // Registry order, the never-configured default (every detected harness) made explicit.
-    expect(configWrites()).toEqual([{ selected_tools: ["claude", "pi", "cursor", "goose"], scan_selected_only: true }]);
-    expect(result.current.effectiveSyncTargetIds).toEqual(["claude", "pi", "cursor", "goose"]);
-    expect(result.current.readSavedSelection()).toEqual(["claude", "pi", "cursor", "goose"]);
-    // It deploys nothing by itself (D48 asks first).
-    expect(mockInvoke.mock.calls.some(([command]) => command === "syncSkillsToTools")).toBe(false);
-  });
-
-  it("the save is a lifecycle action: it holds the slot, and every other mutation is refused while it runs", async () => {
+// What `useFolderSettings` saved, as the backend answered it (its own tests cover the saves).
+describe("useSyncOrchestration adopting saved folder settings", () => {
+  it("every reader of the selection follows, and Import's scan is read again", async () => {
     stubBackend({ config: { global_selected_tools: ["claude"] } });
-    const { result } = renderSyncWithLifecycle();
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["claude"]));
-    const base = mockInvoke.getMockImplementation()!;
-    const write = deferred<AppSettings>();
-    mockInvoke.mockImplementation((command, ...args) => (command === "updateSetting" ? write.promise : base(command, ...args)));
-
-    let first: Promise<string> = Promise.resolve("");
-    await act(async () => {
-      first = result.current.setHarnessSelected("cursor", true);
-    });
-    // Held with the reason in words (the switches read `blockedReason`).
-    expect(result.current.reporter.pending?.label).toBe("lifecycle.verbs.harnessSettings");
-    expect(result.current.reporter.refusal).toEqual({ code: "MUTATION_RUNNING", running: "lifecycle.verbs.harnessSettings" });
-    // Optimistic only once admitted.
-    expect(result.current.globalSelectedTools).toEqual(["claude", "cursor"]);
-
-    await act(async () => {
-      write.resolve(appSettings({ global_selected_tools: ["claude", "cursor"] }));
-      await first;
-    });
-    expect(result.current.reporter.pending).toBeNull();
-  });
-
-  it("two rapid toggles, the first write failing: the second is refused (not queued) and the UI equals the persisted selection", async () => {
-    stubBackend({ config: { global_selected_tools: ["claude", "pi", "cursor"], scan_selected_tools_only: false } });
-    const { result } = renderSyncWithLifecycle();
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["claude", "pi", "cursor"]));
-    const persisted = { selected: ["claude", "pi", "cursor"] };
-    const base = mockInvoke.getMockImplementation()!;
-    const write = deferred<AppSettings>();
-    mockInvoke.mockImplementation((command, ...args) => {
-      if (command === "getSettings") return Promise.resolve(appSettings({ global_selected_tools: persisted.selected, scan_selected_tools_only: false }));
-      if (command === "updateSetting") return write.promise;
-      return base(command, ...args);
-    });
-
-    let first: Promise<string> = Promise.resolve("");
-    let second = "";
-    await act(async () => {
-      first = result.current.setHarnessSelected("cursor", false);
-    });
-    await act(async () => {
-      second = await result.current.setHarnessSelected("pi", false);
-    });
-    // Refused with the reason; never sent, never queued.
-    expect(second).toBe("refused");
-    expect(vi.mocked(toast.info)).toHaveBeenCalledWith(
-      'lifecycle.running {"action":"lifecycle.verbs.harnessSettings"}',
-      expect.anything(),
-    );
-    expect(configWrites()).toEqual([{ selected_tools: ["claude", "pi"], scan_selected_only: false }]);
-
-    let outcome = "";
-    await act(async () => {
-      write.reject({ code: "OTHER", message: "first write failed" });
-      outcome = await first;
-    });
-    expect(outcome).toBe("failed");
-    // The failed write's error, through the one failure dialect.
-    expect(vi.mocked(toast.error)).toHaveBeenCalledTimes(1);
-    // Rolled back to exactly what the backend holds; no write replays an intent.
-    expect(result.current.globalSelectedTools).toEqual(persisted.selected);
-    expect(result.current.effectiveSyncTargetIds).toEqual(persisted.selected);
-    expect(result.current.readSavedSelection()).toEqual(persisted.selected);
-    expect(configWrites()).toHaveLength(1);
-    expect(result.current.reporter.pending).toBeNull();
-  });
-
-  it("a successful save adopts the backend's echoed configuration", async () => {
-    stubBackend({ config: { global_selected_tools: ["claude"], scan_selected_tools_only: false } });
     const { result } = renderSync();
     await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["claude"]));
-    const base = mockInvoke.getMockImplementation()!;
-    // The backend normalises what it stores (here: drops an unknown key).
-    mockInvoke.mockImplementation((command, ...args) =>
-      command === "updateSetting"
-        ? Promise.resolve(appSettings({ global_selected_tools: ["claude"], scan_selected_tools_only: true }))
-        : base(command, ...args),
+    expect(result.current.scanScopeRevision).toBe(0);
+
+    act(() =>
+      result.current.adoptSettings(
+        appSettings({ global_selected_tools: ["cursor"], scan_selected_tools_only: false, both_folders: "claude" }),
+      ),
     );
-
-    await act(async () => {
-      await result.current.saveToolConfig({ selected: ["claude", "retired"], scanSelectedOnly: false });
-    });
-    expect(result.current.globalSelectedTools).toEqual(["claude"]);
-    expect(result.current.scanSelectedToolsOnly).toBe(true);
-    expect(result.current.syncTargets).toEqual({ claude: true, pi: false, cursor: false, goose: false });
-  });
-
-  it("the scan scope saves on its own, keeping the selection", async () => {
-    stubBackend({ config: { global_selected_tools: ["cursor"], scan_selected_tools_only: true } });
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["cursor"]));
-
-    await act(async () => {
-      await result.current.saveToolConfig({ scanSelectedOnly: false });
-    });
-    expect(configWrites()).toEqual([{ selected_tools: ["cursor"], scan_selected_only: false }]);
+    expect(result.current.effectiveSyncTargetIds).toEqual(["cursor"]);
+    expect(result.current.syncTargets).toEqual({ claude: false, pi: false, cursor: true, goose: false });
     expect(result.current.scanSelectedToolsOnly).toBe(false);
+    expect(result.current.placement).toEqual({ preferShared: true, bothFolders: "claude" });
+    expect(result.current.scanScopeRevision).toBe(1);
+  });
+
+  it("the Add dialog's picks give way to a changed selection, not to another setting", async () => {
+    stubBackend({ config: { global_selected_tools: ["claude", "pi"] } });
+    const { result } = renderSync();
+    await waitFor(() => expect(result.current.syncTargets.claude).toBe(true));
+    act(() => result.current.enableTargetsFor(["cursor"]));
+
+    act(() => result.current.adoptSettings(appSettings({ global_selected_tools: ["claude", "pi"], scan_selected_tools_only: false })));
+    expect(result.current.syncTargets.cursor).toBe(true);
+    act(() => result.current.adoptSettings(appSettings({ global_selected_tools: ["claude"] })));
+    expect(result.current.syncTargets).toMatchObject({ claude: true, pi: false, cursor: false });
+  });
+
+  it("a startup read that answers after a save changes nothing back", async () => {
+    stubBackend();
+    const base = mockInvoke.getMockImplementation()!;
+    let answer: (settings: AppSettings) => void = () => {};
+    mockInvoke.mockImplementation((command, ...args) =>
+      command === "getSettings" ? new Promise((resolve) => (answer = resolve)) : base(command, ...args),
+    );
+    const { result } = renderSync();
+    act(() => result.current.adoptSettings(appSettings({ global_selected_tools: ["cursor"] })));
+    await act(async () => answer(appSettings({ global_selected_tools: ["claude"] })));
+    expect(result.current.globalSelectedTools).toEqual(["cursor"]);
   });
 
   it("a failed auto-deploy toggle keeps the setting and says why through notifyError (#68)", async () => {
@@ -485,61 +372,6 @@ describe("useSyncOrchestration harness configuration (Settings → Harnesses)", 
     expect(result.current.autoSyncEnabled).toBe(before);
   });
 
-  it("a failed write rolls back only itself and says why through notifyError", async () => {
-    stubBackend({ config: { global_selected_tools: ["claude"] } });
-    const reporter = makeReporter();
-    const { result } = renderSync(reporter);
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["claude"]));
-    const base = mockInvoke.getMockImplementation()!;
-    mockInvoke.mockImplementation((command, ...args) =>
-      command === "updateSetting" ? Promise.reject({ code: "OTHER" }) : base(command, ...args),
-    );
-
-    let saved = "";
-    await act(async () => {
-      saved = await result.current.setHarnessSelected("cursor", true);
-    });
-    expect(saved).toBe("failed");
-    expect(reporter.notifyError).toHaveBeenCalledWith({ code: "OTHER" });
-    expect(result.current.globalSelectedTools).toEqual(["claude"]);
-    expect(result.current.scanScopeRevision).toBe(0);
-  });
-
-  it("save → scan → deploy: the import-plan read waits for the save to release the slot, and a deploy after it is admitted", async () => {
-    stubBackend({ config: { global_selected_tools: ["claude"] } });
-    const { result } = renderSyncWithLifecycle();
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["claude"]));
-    const base = mockInvoke.getMockImplementation()!;
-    const write = deferred<AppSettings>();
-    mockInvoke.mockImplementation((command, ...args) => (command === "updateSetting" ? write.promise : base(command, ...args)));
-
-    let save: Promise<string> = Promise.resolve("");
-    await act(async () => {
-      save = result.current.setHarnessSelected("cursor", true);
-    });
-    // The scan the add/import world starts on the revision bump is a read: it waits its turn.
-    const order: string[] = [];
-    let scan: Promise<unknown> = Promise.resolve();
-    await act(async () => {
-      scan = result.current.reporter.runAction({ read: true, label: "Scan" }, async () => {
-        order.push(`scan while pending=${String(result.current.reporter.pending?.label)}`);
-      });
-    });
-    expect(order).toEqual([]);
-    await act(async () => {
-      write.resolve(appSettings({ global_selected_tools: ["claude", "cursor"] }));
-      await save;
-      await scan;
-    });
-    expect(result.current.scanScopeRevision).toBe(1);
-    expect(order).toHaveLength(1);
-    let deployed = false;
-    await act(async () => {
-      expect(await result.current.reporter.whenIdle()).toBe(true);
-      deployed = (await result.current.reporter.runAction({ label: "Deploy" }, async () => true)) === true;
-    });
-    expect(deployed).toBe(true);
-  });
 });
 
 // Mirrors the backend rule (settings::effective_global_tool_targets):
@@ -583,35 +415,6 @@ describe("useSyncOrchestration effective sync targets", () => {
     expect(result.current.effectiveSyncTargetIds).toEqual([]);
   });
 
-  it("follows the selection saved in Settings → Harnesses", async () => {
-    stubBackend();
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
-
-    await act(async () => {
-      await result.current.saveToolConfig({ selected: ["claude"] });
-    });
-
-    expect(result.current.effectiveSyncTargetIds).toEqual(["claude"]);
-  });
-
-  it("bumps the scan-scope revision on every saved configuration", async () => {
-    // The onboarding plan's scope is resolved by the backend from the saved
-    // configuration; the add/import world reloads its plan on this signal.
-    stubBackend();
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
-    expect(result.current.scanScopeRevision).toBe(0);
-
-    await act(async () => {
-      await result.current.saveToolConfig({ selected: ["claude"], scanSelectedOnly: true });
-    });
-    expect(result.current.scanScopeRevision).toBe(1);
-    await act(async () => {
-      await result.current.saveToolConfig({ selected: ["claude"], scanSelectedOnly: false });
-    });
-    expect(result.current.scanScopeRevision).toBe(2);
-  });
 });
 
 describe("useSyncOrchestration shared-dir groups", () => {
@@ -1211,109 +1014,5 @@ describe("the one overwrite ask across producers (ticket 04)", () => {
       ["pi", "synced"],
     ]);
     expect(report.projects.items.map((item) => item.status.status)).toEqual(["synced"]);
-  });
-});
-
-// Round 20 t09 review finding 2: the saved selection is stored as Deployment
-// folders and read back as every harness each folder serves, so a change to
-// one harness of a shared folder must apply to the whole folder — or the
-// sibling still named in the selection brings the folder back on save.
-describe("useSyncOrchestration selection of a shared Deployment folder", () => {
-  // Amp and Kimi Code share `~/.config/agents/skills` (folder key `amp`);
-  // Cursor has a folder of its own.
-  const FOLDER_STATUS: ToolStatusDto = {
-    tools: [toolInfo("amp", ["amp", "kimi_cli"]), toolInfo("cursor"), toolInfo("kimi_cli", ["amp", "kimi_cli"])],
-    installed: ["amp", "cursor", "kimi_cli"],
-    newly_installed: [],
-  };
-  const folderOf = (key: string) => FOLDER_STATUS.tools.find((info) => info.key === key)?.folder_key;
-  // Rust `settings::SelectionRow::folders`: first-seen order, unknown keys dropped.
-  const foldersServing = (harnesses: readonly string[]) => [
-    ...new Set(harnesses.map(folderOf).filter((folder): folder is string => folder !== undefined)),
-  ];
-  // Rust `settings::harnesses_served_by`: folder by folder, registry order within.
-  const harnessesServedBy = (folders: readonly string[]) =>
-    folders.flatMap((folder) => FOLDER_STATUS.tools.filter((info) => info.folder_key === folder).map((info) => info.key));
-
-  /**
-   * The settings store as Rust keeps it: the folders serving the selected
-   * harnesses (`v2` here), and an older harness row translated on read until the
-   * first save writes them (a folder is on when any harness it serves was selected).
-   */
-  function stubFolderBackend(stored: { v1?: string[]; v2?: string[] }) {
-    const store = { ...stored };
-    const snapshot = () => {
-      const folders = store.v2 ?? (store.v1 ? foldersServing(store.v1) : null);
-      return appSettings({ global_selected_tools: folders === null ? null : harnessesServedBy(folders) });
-    };
-    mockInvoke.mockImplementation((command, ...args) => {
-      switch (command) {
-        case "getSettings":
-          return Promise.resolve(snapshot());
-        case "getToolStatus":
-          return Promise.resolve(FOLDER_STATUS);
-        case "updateSetting": {
-          const update = args[0] as { key: string; value: { selected_tools: string[] } };
-          if (update.key === "global_tool_config") store.v2 = foldersServing(update.value.selected_tools);
-          return Promise.resolve(snapshot());
-        }
-        default:
-          return Promise.resolve(undefined);
-      }
-    });
-    return store;
-  }
-
-  const starts = [
-    { when: "before the v1→v2 migration", stored: { v1: ["kimi_cli", "cursor"] } },
-    { when: "after the v1→v2 migration", stored: { v2: ["amp", "cursor"] } },
-  ];
-  for (const { when, stored } of starts) {
-    for (const member of ["amp", "kimi_cli"]) {
-      it(`switching ${member} off and on ${when} turns the whole folder off and on`, async () => {
-        const store = stubFolderBackend(stored);
-        const { result } = renderSync();
-        await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["amp", "kimi_cli", "cursor"]));
-
-        await act(async () => {
-          expect(await result.current.setHarnessSelected(member, false)).toBe("saved");
-        });
-        expect(store.v2).toEqual(["cursor"]);
-        expect(result.current.globalSelectedTools).toEqual(["cursor"]);
-        expect(result.current.syncTargets).toEqual({ amp: false, cursor: true, kimi_cli: false });
-
-        await act(async () => {
-          expect(await result.current.setHarnessSelected(member, true)).toBe("saved");
-        });
-        expect(store.v2).toEqual(["amp", "cursor"]);
-        expect(result.current.globalSelectedTools).toEqual(["amp", "kimi_cli", "cursor"]);
-        expect(result.current.syncTargets).toEqual({ amp: true, cursor: true, kimi_cli: true });
-      });
-    }
-  }
-
-  it("switching one member off from the never-configured default turns its folder off", async () => {
-    const store = stubFolderBackend({});
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.toolStatus).not.toBeNull());
-    expect(result.current.globalSelectedTools).toBeNull();
-
-    await act(async () => {
-      await result.current.setHarnessSelected("kimi_cli", false);
-    });
-    expect(store.v2).toEqual(["cursor"]);
-    expect(result.current.globalSelectedTools).toEqual(["cursor"]);
-  });
-
-  it("a harness of a folder of its own changes alone", async () => {
-    const store = stubFolderBackend({ v2: ["amp", "cursor"] });
-    const { result } = renderSync();
-    await waitFor(() => expect(result.current.globalSelectedTools).toEqual(["amp", "kimi_cli", "cursor"]));
-
-    await act(async () => {
-      await result.current.setHarnessSelected("cursor", false);
-    });
-    expect(store.v2).toEqual(["amp"]);
-    expect(result.current.globalSelectedTools).toEqual(["amp", "kimi_cli"]);
   });
 });
