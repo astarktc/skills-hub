@@ -1,6 +1,8 @@
 # Round 20 t12, pull request 2 — a write never doubles a Deployment that is waiting to move: review
 
-- **PR:** #36 (`t3/round20-t12-pr2-one-place-per-harness`), **open, not merged** (head `21a775ba`).
+- **PR:** #36 (`t3/round20-t12-pr2-one-place-per-harness`), **closed unmerged** 2027-01-02 (head `21a775ba`).
+  The operator accepted the replacement in ticket 12, § Pending moves. No extra review round. This record
+  describes the superseded approach; the old PR's three CI checks passed, including Windows.
 - **Implemented by:** Opus 5.6 (high). **Reviewed by:** GPT-6.3 Astra (high) each round and GPT-6.2 Sol (high) in
   the first, fresh readers, reading only (one filesystem probe in round 3).
 - **State, 2027-01-01:** one full review and two re-reviews are spent; three blockers are open, all reachable only
@@ -62,7 +64,10 @@ two changed table expectations follow the restated rule; every writer still asks
 The implementer's `npm run version:check && npm run check` passed on `21a775ba` (1,541 frontend tests; 1,371 Rust
 tests, 1 ignored; `rust:clippy:windows` clean). CI: see the ticket.
 
-## Carried to later pull requests
+## Original carry list (superseded by ticket 12's 2027-01-02 disposition)
+
+Do not widen `any_harness_moves` or predict missing names. The M1 and M2 predictions and M3 reservation disappear
+with the check. Keep the M3 outcome: an independent deployment must not invalidate an otherwise valid answer.
 
 - **Switch-on:** N5 (folder or harness decided by identity; `enable(pair("pi"))` with only a disabled `codex` row);
   remove the preference gate on the failed-removal claim fix (`skill_disable.rs` ~661: the loss exists in

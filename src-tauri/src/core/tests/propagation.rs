@@ -931,6 +931,7 @@ fn a_first_sync_collision_records_no_sharer_and_its_overwrite_retry_matches_prop
 
     let layout = crate::core::settings::global_placement(&f.store, &f.paths.roots).unwrap();
     let retry = sync_skills_to_tools_unlocked(
+        &f.paths.roots,
         &layout,
         &f.store,
         &central_repo_of(&f.store),

@@ -650,7 +650,7 @@ export type DestinationRefusal =
  *  The new place is, holds, leads to or lies in the folder a skill was added
  *  from (`resolved`, a `local` skill's source): the operator's own, so nothing
  *  is written there, taken over as a Deployment, or replaced. Raised by the
- *  redeploy.
+ *  redeploy, and by a global deploy to the place one of its moves waits for.
  */
 "localSource" |
 /**
@@ -663,7 +663,8 @@ export type DestinationRefusal =
  *  What is at `resolved` (a recorded Deployment, a local source, or the new
  *  place itself) could not be read, so whether writing at the new place would
  *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
- *  said to be in the way. Raised by the redeploy.
+ *  said to be in the way. Raised by the redeploy, and about a local source by a
+ *  global deploy to the place one of its moves waits for.
  */
 "useUnknown" |
 /**

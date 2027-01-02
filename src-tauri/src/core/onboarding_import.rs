@@ -408,6 +408,7 @@ fn replace_with_managed_unlocked(
         overrides: Vec::new(),
     };
     let mut targets = sync_skills_to_tools_unlocked(
+        &paths.roots,
         &layout,
         store,
         &paths.central_dir,
@@ -641,6 +642,7 @@ fn sync_imported_unlocked(
         overrides: Vec::new(),
     };
     let mut targets = sync_skills_to_tools_unlocked(
+        &paths.roots,
         layout,
         store,
         &paths.central_dir,

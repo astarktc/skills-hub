@@ -389,11 +389,12 @@ The operator keeps one skill Library and deploys it to many harnesses. Three thi
 - **Wave A released as v1.3.4** (`ed8e442`, 2026-11-06). Next: the Wave B grill in this effort.
 - 2026-11-06: Wave B grilled (below, Q1–Q31), prototype verdict C, spec body written, tickets 09–17 opened.
 - 2026-11-07: **1.3.5 released** (`28252e75`). It contains tickets 09, 18, 19 and 10, and the final-review fix (PR #25).
-  Next: 1.4.0, which is tickets 11–16, then 17.
+  For the remaining 1.4.0 release gates see `issues/17-release-1.4.0.md`.
 
 # Wave B — redeploy, shared folders, link vs copy (grilled 2026-11-06)
 
-Status: ready-for-agent (tickets `issues/09`–`17`, breakdown approved 2026-11-06)
+Status: in progress. See `../BACKLOG.md` for order and § While a move is pending for the 2027-01-02
+clarification of the original grill log.
 
 Ships as **1.4.0** (operator 2026-11-06, Q1 + Q29). Absorbs BACKLOG **#108** (with **#87** as its project leg), **#109**,
 **#84**, **#116** and **#70**. #85/#86 and #93 go to the release after (Q23). Grilled against the registry facts as built
@@ -605,8 +606,8 @@ who sees it.
   - It is always an operator action with a confirmation and a report.
   - Registry corrections are found at launch and offered.
 - **Deployment folders.** A Deployment is a folder; harnesses are its readers.
-  - With the shared-folder preference on (the default), each harness is served by exactly one folder: `.agents`,
-    `.claude` or its own.
+  - With the shared-folder preference on (the default), placement chooses one intended folder for each harness:
+    `.agents`, `.claude` or its own. This describes the settled layout, not every copy a harness can see.
   - The Harnesses pane, the Add dialog, the inspector, the deploy ask and the project tools modal all show
     **folder cards**: one switch per folder written, harness names first, and every installed harness that sees the
     folder listed before anything is flipped.
@@ -658,7 +659,8 @@ who sees it.
 #### Shared-folder preference and folder cards
 
 20. As the operator, I want a Settings switch "Use shared folders when a harness can read them" (on by default), so
-    that each harness gets each skill from exactly one folder.
+    that once the move finishes I manage one Deployment per intended folder. I can keep using skills and deploy
+    to the new folder while a move is pending, even if a harness temporarily sees the skill twice.
 21. As the operator, I want a dropdown "When a harness reads both shared folders, use .agents / .claude", so that
     harnesses that read both get the folder I prefer.
 22. As the operator, I want a harness whose shared reads are conditional, opt-in, absent or unknown to keep its own
@@ -778,6 +780,19 @@ who sees it.
   folder from a path, the same rule as `shared_with`.
 - Placement is backend-only. The catalog commands expose its results; every write path asks placement and never
   re-derives a folder.
+
+#### While a move is pending (operator clarification, 2027-01-02)
+
+- **One Deployment per intended folder is the end state.** A pending move is not a lock. For example, after
+  declining Pi's move, deploying to `.agents` may leave both copies working. Ordinary operations (including Enable,
+  Retry and Propagation) neither predict nor prevent temporary duplicates. They do not perform the migration.
+- **Keep the evidence for both places.** Do not overwrite a record if that would forget an old artifact; an
+  unreadable path is not an absent one. Preserve explicit Disable, the scope of each action and each row's own
+  ownership evidence. An unanswered question grants no permission and loses no claim. A retry acts on the place
+  shown or refuses a stale answer. No change to file, source or removal protections.
+- **Redeploy owns cleanup.** Offer the remaining moves, verify the new Deployment before removing the old one,
+  resume interrupted work and report anything left. Show actual consequences by reader (Q20/Q31), not a universal
+  restriction: e.g. fx cannot invoke an ambiguous name; Cortex Code flags a conflict.
 
 #### Deployment rows are per folder
 
@@ -949,6 +964,8 @@ who sees it.
 - **Redeploy (core integration tests, temp roots, Tool and Project dirs outside the central dir):**
   - every report status;
   - deploy-first ordering (the old copy is present until the new one is recorded);
+  - decline → ordinary deploy to the intended folder → both places still recorded and usable → explicit Redeploy
+    adopts the destination and safely cleans up the old place; a second run has no move left;
   - adopt-identical;
   - Keep over a differing occupant;
   - edited copy deleted / left;

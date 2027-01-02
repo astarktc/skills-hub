@@ -44,7 +44,12 @@ The implementer's `npm run version:check && npm run check` passed on `5616df89` 
 tests, 1 ignored; `rust:clippy:windows` clean) after one run that failed Windows clippy on an unused import. CI passed
 all three jobs on `eed0e7a1`; the merged tree is that commit's.
 
-## Must be closed before the preference is switched on
+## Original switch-on findings (disposition updated 2027-01-02)
+
+Ticket 12's pending-move criteria supersede the duplicate-prevention requirement in 1 and 6. Retain Enable scope
+and unreadable-path protection (2, 4); for 5 verify Retry's actual result and account for the old row until the
+Redeploy, rather than suppressing the write. Import (3, 7) belongs to ticket 22. Cards and their actions (8–10,
+12) belong to 12–13; 11 is a measurement question under BACKLOG #131, not a switch-on condition.
 
 From the reviews (preference on only):
 1. Skill-grain Enable taking two disabled rows writes both copies; the hold must account for the first-sync plan

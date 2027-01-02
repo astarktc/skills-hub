@@ -410,6 +410,7 @@ fn planned(adapter: &'static ToolAdapter, root: &Path, installed: bool) -> Plann
             installed.then_some(adapter.key()),
         ),
         arrivals: Vec::new(),
+        by_identity: false,
     }
 }
 

@@ -1680,7 +1680,13 @@ fn execute(
     }
     // The place this move is about to claim for a row, whatever it goes on to do
     // there (write, adopt, re-record): never one of the operator's sources.
-    if let Some(source) = touches_local_source(ctx, skill, &planned.dest, planned.claims())? {
+    if let Some(source) = touches_local_source(
+        ctx.store,
+        ctx.roots,
+        library_of(skill),
+        &planned.dest,
+        planned.claims(),
+    )? {
         settle_missing_old(
             ctx,
             &planned.scope,
@@ -2569,8 +2575,8 @@ enum Touch {
 /// one that leads nowhere now). It **holds** it when the folder there, or the one
 /// a link there leads to, contains it. It **lies in** it when the folder the entry
 /// is in does, wherever the entry itself leads, or when a link there leads into it
-/// — except a link to `skill`'s own Library copy, which is no folder of the operator's even in a source that
-/// holds the Library. Lying in a larger source forbids only [`Touch::New`]: a
+/// — except a link to `library`, the moving skill's own Library copy, which is no
+/// folder of the operator's even in a source that holds the Library. Lying in a larger source forbids only [`Touch::New`]: a
 /// Deployment recorded there before the run stays ours.
 ///
 /// Every comparison is physical: aliases and, on a volume that ignores it, case
@@ -2582,12 +2588,13 @@ enum Touch {
 /// now ([`LocalSource::unlocated`]): it can forbid `touch`, never clear it. Both
 /// only when no source is known to forbid it.
 fn touches_local_source(
-    ctx: &Ctx<'_>,
-    skill: &SkillRecord,
+    store: &SkillStore,
+    roots: &HostRoots,
+    library: &Path,
     entry: &Path,
     touch: Touch,
 ) -> Result<Option<Blocking>> {
-    let sources = local_sources(ctx)?;
+    let sources = local_sources(store, roots)?;
     if sources.is_empty() {
         return Ok(None);
     }
@@ -2605,7 +2612,7 @@ fn touches_local_source(
             Some(there) if there.link => {
                 if claiming {
                     let to = Place::observed(entry)?;
-                    let library = Place::observed(Path::new(&skill.central_path))?;
+                    let library = Place::observed(library)?;
                     (!to.same(&library)).then_some(to)
                 } else {
                     None
@@ -2652,12 +2659,38 @@ fn touches_local_source(
 /// Refuse the write `planned` is about to make at its new place, or beside it,
 /// when a local source forbids it ([`touches_local_source`]).
 fn refuse_writing_in_a_source(ctx: &Ctx<'_>, planned: &Planned) -> Result<()> {
-    match touches_local_source(ctx, &planned.skill, &planned.dest, Touch::New)? {
-        Some(source) => Err(source
-            .refusal(&planned.dest, DestinationRefusal::LocalSource)
-            .into()),
+    refuse_taking_a_source(
+        ctx.store,
+        ctx.roots,
+        library_of(&planned.skill),
+        &planned.dest,
+        false,
+    )
+}
+
+/// The local-source rule ([`touches_local_source`]) as an admission: refuse to write at
+/// `dest` the skill whose Library copy is `library`, when a source forbids it or whether
+/// one does cannot be told. `ours`: what is there now is the row's own Deployment, so
+/// only a source it is, or holds, forbids writing it again. Also what a global deploy asks
+/// before it writes at the place a move waits for (`core::global_sync`): the two never
+/// disagree about that place.
+pub(crate) fn refuse_taking_a_source(
+    store: &SkillStore,
+    roots: &HostRoots,
+    library: &Path,
+    dest: &Path,
+    ours: bool,
+) -> Result<()> {
+    let touch = if ours { Touch::Recorded } else { Touch::New };
+    match touches_local_source(store, roots, library, dest, touch)? {
+        Some(source) => Err(source.refusal(dest, DestinationRefusal::LocalSource).into()),
         None => Ok(()),
     }
+}
+
+/// The Library copy of `skill`.
+fn library_of(skill: &SkillRecord) -> &Path {
+    Path::new(&skill.central_path)
 }
 
 /// A folder a `local` skill was added from.
@@ -2728,20 +2761,19 @@ impl LocalSource {
 
 /// Every folder a `local` skill (any, not only the moving one) was added from, as
 /// [`LocalSource::read`] reads the record: none is left out for how it is spelled.
-fn local_sources(ctx: &Ctx<'_>) -> Result<Vec<LocalSource>> {
+fn local_sources(store: &SkillStore, roots: &HostRoots) -> Result<Vec<LocalSource>> {
     // Where a relative path leads from is where the OS resolves one for Update's
     // read: the folder the process runs in, which core neither chooses nor asks the
     // environment for. Resolved as a path, so that each step from it is a real
     // folder's.
     let here = Path::new(".").canonicalize().ok();
-    Ok(ctx
-        .store
+    Ok(store
         .list_skills()?
         .into_iter()
         .filter(|skill| skill.source_type == "local")
         .filter_map(|skill| Some((skill.name, skill.source_ref?)))
         .flat_map(|(skill, recorded)| {
-            LocalSource::read(&skill, &recorded, &ctx.roots.home, here.as_deref())
+            LocalSource::read(&skill, &recorded, &roots.home, here.as_deref())
         })
         .collect())
 }
@@ -2760,7 +2792,13 @@ enum Removal {
 /// The local source that keeps a redeploy from removing, or asking about, `path`,
 /// which a row recorded before ([`touches_local_source`]).
 fn source_keeps(ctx: &Ctx<'_>, skill: &SkillRecord, path: &Path) -> Result<Option<Blocking>> {
-    touches_local_source(ctx, skill, path, Touch::Recorded)
+    touches_local_source(
+        ctx.store,
+        ctx.roots,
+        library_of(skill),
+        path,
+        Touch::Recorded,
+    )
 }
 
 /// Remove `path`, an artifact of `skill` a redeploy superseded or staged, under
