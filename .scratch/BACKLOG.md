@@ -59,12 +59,13 @@ code before scheduling.)
   OpenClaw's project folder is a plain `skills/`, so a skills repository registered as a project can have a local
   skill's source at the assignment's destination. Assign and re-sync raise `TARGET_EXISTS` and own nothing, but an
   answered Overwrite replaces the source (`project_sync.rs` ~:324, ~:788, ~:1167; `sync_engine.rs` ~:381). Ticket 11
-  refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`). PR #37 (`9ec8a733`) extends that protection
-  to global batch writes at a shared destination a Deployment is waiting to move into, including Enable. Also: a recorded local source that no longer exists cannot be matched by identity, so a
+  refuses this in the redeploy (`DESTINATION_REFUSED` `localSource`). PRs #37 and #39 (`e734e33a`) extend that
+  protection to global batch writes into `.agents` and `.claude`, including Enable and answered overwrites,
+  regardless of any pending move. Also: a recorded local source that no longer exists cannot be matched by identity, so a
   write can land at exactly its path. Since ticket 11 merged, Re-point and Add store a typed relative folder by its
   full path, and the redeploy refuses to move anything while a local skill's source is recorded by a path that is not
-  absolute. Still unchecked: project sync, global writes outside the pending-move case (including Import's
-  overwrite retry there) and Propagation answers. Original reading at `cfac7623`, not run; PR #37 reproduced
+  absolute. Still unchecked: project sync, global writes to other folders (including Import's overwrite retry
+  there) and Propagation answers. Original reading at `cfac7623`, not run; PR #37 reproduced
   silent replacement of a same-content source in the pending-move case. Source: ticket 11 fix round 1 report;
   `reviews/round20-t11-redeploy-projects-review.md`.
 - **#135 Two small upgrade and housekeeping gaps found by ticket 11.** (1) Nothing refreshes a project's managed
@@ -95,7 +96,8 @@ code before scheduling.)
   link already checks as ours; resolve each distinct holder path once (`removal_fence.rs` ~:195). Also here: P project
   views requested at once compete for one try-lock (`useProjectState.ts` ~:597), read, not observed. The workloads,
   counts, timings and what would disprove the idea: `reviews/round20-pre-11-15-read-only-studies.md` § S3. Write the
-  refusal tests first.
+  refusal tests first. Also measure the repeated local-source reads on global shared-folder writes introduced by
+  PR #39 (`global_sync::run_planned` → `redeploy::refuse_taking_a_source`); no timing evidence yet.
 - **#132 Untested core behaviours in refresh / update / propagation, and two tests that cannot fail for what they
   name.** `propagation.rs` test `a_missing_central_source_fails_every_row_as_report_data` stays green with
   Propagation's own missing-source guard removed (repair: a copy-only harness, assert the stale copy survives; with

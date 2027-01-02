@@ -75,3 +75,8 @@ the operator can follow on his own machine.
   - **Smoke list candidates:** decline the launch offer, then find the waiting Deployments in a project's matrix and
     run the move from Settings → Harnesses; open the offer, change something (unmount a project's volume), accept:
     nothing runs and the new offer opens.
+- 2027-01-02: PR #39 (`e734e33a`) extends the relative-source caveat to global deploys to `.agents/skills` and
+  `.claude/skills` (including direct Claude Code deployment with the preference off). The refusal names the skill
+  to re-point. Include it in the release notes. A 1.3.6 decline used counts; the new fingerprint can prompt once
+  again. When updating AGENTS.md, account for old rows retained in former folders after the four global corrections
+  (`placement::former_folder`; unlike a new deployment, Enable of an old row can still write there).

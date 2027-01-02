@@ -17,7 +17,7 @@ existing ones.
 
 ## Acceptance criteria
 
-- [x] **Pending moves (PR #37, `9ec8a733`; production preference still off).**
+- [x] **Pending moves (PR #37, `9ec8a733`).**
   - Allow ordinary deploys while an old Deployment waits. Prove both places stay accounted for until the explicit
     Redeploy adopts the new place and safely removes the old one. Do not predict duplicates, reserve future paths or
     make Propagation wait for migration. A write that would orphan a recorded artifact still waits, even when the
@@ -26,19 +26,18 @@ existing ones.
     row. An unanswered overwrite preserves the previous claim, including after a failed removal, preference on or
     off. Preserve path-bound answers and report what the retry actually settled. Test these through the existing
     core operations with temporary roots and frontend report folds/hooks, not a model of potential duplicates.
-- [ ] **The serving rule in placement (Q15/Q16).**
+- [x] **The serving rule in placement (Q15/Q16, PRs #35 and #39).**
   - Reads `.agents` by default and not `.claude` → `.agents`.
   - Reads `.claude` and not `.agents` → `.claude`.
   - Reads both → the both-folders choice (default `.agents`).
   - Anything else → its own folder.
   - Preference off → its own folder.
   - Table tests cover every branch, plus a snapshot of the operator's machine (Claude Code, Codex, Pi → two cards).
-- [ ] **Settings.**
-  - `prefer_shared_folders` (default on) and the both-folders choice are typed `AppSettings` fields.
-  - Save each through its own typed command, never `update_setting`. Saving the preference, dropdown or a card
-    selection leaves existing deployments and their files untouched. No project access required.
-  - Existing installs start with the preference on. The launch check (10) offers the move (Q17). Declining never
-    turns the preference off.
+- [x] **Settings on upgrade (PR #39, `e734e33a`).** `prefer_shared_folders` (default on) and the both-folders
+      choice are typed `AppSettings` fields. Existing installs start with the preference on. The launch check (10)
+      offers the move (Q17). Declining never turns the preference off.
+- [ ] **Save** each through its own typed command, never `update_setting`. Saving the preference, dropdown or a
+      card selection leaves existing deployments and their files untouched. No project access required.
 - [ ] **Turning the preference off (Q30).** The confirmation lists every installed harness currently served by an on
       folder, all ticked. Unticking keeps that harness's own-folder card off. Save the resulting selection without
       redistributing skills. On Apply, preview the current shared skills going to each confirmed destination, not an
@@ -71,7 +70,7 @@ existing ones.
       preview → confirm → apply; Q30's all-ticked default; i18n coverage.
 - [ ] **Fixture.** The `registry` scenario shows cards, and a new scenario carries the prototype's data set (the
       operator's machine plus Cursor, Gemini CLI, Cortex Code, fx, Deep Agents Code, Antigravity, Zed and Warp).
-- [ ] **CONTEXT.md** gains **Shared-folder preference**, **both-folders choice**, **Served harness** / **reader**.
+- [x] **CONTEXT.md** gains **Shared-folder preference**, **both-folders choice**, **Served harness** / **reader**.
 - BACKLOG #109 and #116 left the queue when this ticket opened.
 - [ ] `npm run version:check && npm run check` is green.
 
@@ -252,5 +251,9 @@ existing ones.
   Deployment writes to a pending shared destination use the Redeploy's physical local-source check. For the
   cards step: `errors.destinationRefused.localSource` and the relative-source remedy still speak only of Move;
   make the action clear when a deploy or Enable was refused. Review and tests:
-  `../../reviews/round20-t12-pending-moves-review.md`. Next: the upgrade and settings work, not a release.
+  `../../reviews/round20-t12-pending-moves-review.md`.
+- 2027-01-02: **PR #39 merged** (`e734e33a`): Q12 global corrections, Q15–17, Q26, Sol 103 and the shared
+  source refusal wording are in. `../../reviews/round20-t12-upgrade-review.md` records the two fix rounds and
+  tests. Next: Save for future deployments, then separately scoped Apply and the cards under PR #38's contract.
+  The fixture still needs the new registry and placement behaviour. No settings writes for the two new fields yet.
 
