@@ -262,24 +262,42 @@ impl From<ToolCatalogEntry> for ToolInfoDto {
     }
 }
 
+/// The global harness catalog. Each harness is named in `newly_installed` once: by the
+/// first read with `record_detected`, which the app makes at startup to announce them. Any
+/// later read leaves it off, names none and records nothing, so a harness installed while
+/// the app runs is still new to the next launch.
 #[tauri::command]
 #[specta::specta]
-pub async fn get_tool_status(store: State<'_, SkillStore>) -> Result<ToolStatusDto, CommandError> {
+pub async fn get_tool_status(
+    store: State<'_, SkillStore>,
+    record_detected: bool,
+) -> Result<ToolStatusDto, CommandError> {
     let store = store.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let roots = HostRoots::resolve()?;
-        let entries = global_tool_entries(&roots, &placement_settings(&store)?);
-        let installed = installed_keys(&entries);
-        let newly_installed = record_installed_tools(&store, &installed)?;
-        Ok::<_, anyhow::Error>(ToolStatusDto {
-            tools: entries.into_iter().map(ToolInfoDto::from).collect(),
-            installed,
-            newly_installed,
-        })
+        tool_status(&store, &HostRoots::resolve()?, record_detected)
     })
     .await
     .map_err(CommandError::internal)?
     .map_err(CommandError::from_anyhow)
+}
+
+fn tool_status(
+    store: &SkillStore,
+    roots: &HostRoots,
+    record_detected: bool,
+) -> anyhow::Result<ToolStatusDto> {
+    let entries = global_tool_entries(roots, &placement_settings(store)?);
+    let installed = installed_keys(&entries);
+    let newly_installed = if record_detected {
+        record_installed_tools(store, &installed)?
+    } else {
+        Vec::new()
+    };
+    Ok(ToolStatusDto {
+        tools: entries.into_iter().map(ToolInfoDto::from).collect(),
+        installed,
+        newly_installed,
+    })
 }
 
 #[tauri::command]

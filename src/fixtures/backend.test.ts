@@ -159,7 +159,7 @@ function expectRecordedHashes(state: FixtureState) {
 describe("rich", () => {
   it("is the prototype roster: 60 skills, 7 detected tools, 3 projects", async () => {
     const { handlers } = backendFor("rich");
-    const status: ToolStatusDto = await handlers.getToolStatus();
+    const status: ToolStatusDto = await handlers.getToolStatus(true);
     expect(status.installed.sort()).toEqual([...DETECTED_TOOLS].sort());
     expect(status.newly_installed).toEqual([]);
     expect(await handlers.getManagedSkills()).toHaveLength(60);
@@ -170,7 +170,7 @@ describe("rich", () => {
   // fixture-driven check sees Deep Agents Code deploy as a copy (the one `supports_symlink: false` row).
   it("carries each harness's link-vs-copy capability", async () => {
     const { handlers } = backendFor("rich");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const copyOnly = status.tools.filter((tool) => tool.placement?.supports_symlink === false).map((tool) => tool.key);
     expect(copyOnly).toEqual(["deep_agents_code"]);
   });
@@ -180,7 +180,7 @@ describe("rich", () => {
   // installed keys, and are absorbed into the project group's roster.
   it("lists reader-only harnesses under the .agents/skills entry, never as targets", async () => {
     const { handlers } = backendFor("rich");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const agents = status.tools.find((tool) => tool.key === "agents_skills");
     expect(agents?.readers.map((reader) => [reader.key, reader.installed])).toEqual([
       ["warp", false],
@@ -572,8 +572,10 @@ describe("first-run and empty", () => {
   it("first-run reports every Tool newly detected once, with a plan to import", async () => {
     const { handlers } = backendFor("first-run");
     expect((await handlers.getSettings()).global_selected_tools).toBeNull();
-    expect((await handlers.getToolStatus()).newly_installed).toHaveLength(DETECTED_TOOLS.length);
-    expect((await handlers.getToolStatus()).newly_installed).toEqual([]);
+    // A read that records nothing uses none of them up.
+    expect((await handlers.getToolStatus(false)).newly_installed).toEqual([]);
+    expect((await handlers.getToolStatus(true)).newly_installed).toHaveLength(DETECTED_TOOLS.length);
+    expect((await handlers.getToolStatus(true)).newly_installed).toEqual([]);
     const plan = await handlers.getOnboardingPlan();
     expect(plan.groups.length).toBeGreaterThanOrEqual(10);
     expect(plan.groups.some((g) => g.has_conflict)).toBe(true);
@@ -2172,7 +2174,7 @@ describe("ticket 17: Projects — a missing folder, Sync this, the kept row, a s
 describe("registry", () => {
   it("shows detected and undetected harnesses, a reader-only member and a row without a project dir", async () => {
     const { handlers } = backendFor("registry");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     expect(status.tools.some((tool) => tool.installed)).toBe(true);
     expect(status.tools.some((tool) => !tool.installed)).toBe(true);
     const agents = status.tools.find((tool) => tool.key === "agents_skills")!;
@@ -2202,7 +2204,7 @@ describe("registry", () => {
   // on its reader entry; an undetected one carries none.
   it("answers fx's pairs on its reader entry, and none for an undetected reader", async () => {
     const { handlers } = backendFor("registry");
-    const status = await handlers.getToolStatus();
+    const status = await handlers.getToolStatus(true);
     const readers = status.tools.find((tool) => tool.key === "agents_skills")!.readers;
     expect(readers.find((reader) => reader.key === "fx")?.duplicate_readers).toEqual({
       keys: ["claude_code", "codex", "opencode"],
@@ -2278,7 +2280,7 @@ describe("folder settings", () => {
     expect(onFolders(own)).toEqual(["agents_skills", "claude_code", "pi"]);
     expect(own.own_folder_choices).toEqual([]);
     expect(own.seen_twice.map((line) => line.harness)).toContain("pi");
-    expect((await handlers.getToolStatus()).tools.find((tool) => tool.key === "pi")?.folder_key).toBe("pi");
+    expect((await handlers.getToolStatus(true)).tools.find((tool) => tool.key === "pi")?.folder_key).toBe("pi");
 
     await handlers.saveSharedFolderPreference({ preference: "on" });
     expect(onFolders(await handlers.getGlobalFolders())).toEqual(["agents_skills", "claude_code"]);
@@ -2294,6 +2296,72 @@ describe("folder settings", () => {
     expect(onFolders(catalog)).toEqual(["agents_skills"]);
     expect(cardOf(catalog, "claude_code").served).toEqual(["cursor", "claude_code", "cortex_code"]);
     expect(cardOf(catalog, "agents_skills").readers).toEqual(["cursor"]);
+  });
+
+  // Rust `turning_the_preference_on_carries_each_folder_to_the_one_that_serves_it`: Goose
+  // has `~/.agents/skills` of its own and reads both, and is not detected here.
+  it("turning sharing back on turns on no folder a harness of a kept one could also read", async () => {
+    const { handlers } = backendFor("harnesses");
+    await handlers.saveFolderSelection(["agents_skills"]);
+    await handlers.saveBothFolders("claude");
+    const asked = (await handlers.getGlobalFolders()).own_folder_choices;
+    await handlers.saveSharedFolderPreference({ preference: "off", answers: asked.map(({ harness }) => ({ harness, on: true })) });
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    expect(onFolders(await handlers.getGlobalFolders())).toEqual(["agents_skills"]);
+  });
+
+  it("what has to move follows the saved placement, and moves only when asked", async () => {
+    const { handlers, state } = backendFor("rich");
+    const preview = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const places = () => state.skills.map((skill) => skill.dto.targets.map((target) => target.target_path));
+    const before = places();
+    const none = await preview();
+    expect(none.global.moves).toBe(0);
+
+    await handlers.saveSharedFolderPreference({ preference: "on" });
+    const pending = await preview();
+    // One per skill, however many of its harnesses `~/.agents/skills` serves now.
+    const apart = before.filter((paths) => paths.some((path) => !/\/\.(agents|claude)\/skills\//.test(path)));
+    expect(apart.length).toBeGreaterThan(50);
+    expect(pending.global).toEqual({ moves: apart.length, records: 0, blocked: 0 });
+    expect([...pending.harnesses].sort()).toEqual(["amp", "cursor", "gemini_cli", "kimi_cli", "pi"]);
+    expect(pending.fingerprint).not.toBe(none.fingerprint);
+    expect(places()).toEqual(before);
+
+    const { report, preview: left } = await handlers.redeployDeployments(
+      { request: "offered", fingerprint: pending.fingerprint },
+      sink<RedeployProgress>().channel,
+    );
+    expect(report.moves).toHaveLength(apart.length);
+    expect(new Set(report.moves.map((move) => move.status.status))).toEqual(new Set(["moved"]));
+    expect(left.global.moves).toBe(0);
+    const tools = new Set(state.skills.flatMap((skill) => skill.dto.targets.map((target) => target.tool)));
+    expect([...tools].sort()).toEqual(["agents_skills", "claude_code"]);
+
+    // And back: what is in a shared folder is in Codex's own, so nothing has to leave it.
+    await handlers.saveSharedFolderPreference({
+      preference: "off",
+      answers: (await handlers.getGlobalFolders()).own_folder_choices.map(({ harness }) => ({ harness, on: true })),
+    });
+    expect((await preview()).global.moves).toBe(0);
+  });
+
+  it("registry: Kilo's Deployment goes where the placement in force says, its edited copy still asked about", async () => {
+    const { handlers } = backendFor("registry");
+    const offer = async () => (await handlers.getRedeployLaunchCheck()).preview;
+    const shared = await offer();
+    await handlers.saveSharedFolderPreference({
+      preference: "off",
+      answers: (await handlers.getGlobalFolders()).own_folder_choices.map(({ harness }) => ({ harness, on: true })),
+    });
+    const own = await offer();
+    expect(own.global.moves).toBe(1);
+    // The offer made before the save is not this one.
+    const run = (fingerprint: string) => handlers.redeployDeployments({ request: "offered", fingerprint }, sink<RedeployProgress>().channel);
+    await expect(run(shared.fingerprint)).rejects.toMatchObject({ code: "REDEPLOY_PREVIEW_CHANGED" });
+    const { report } = await run(own.fingerprint);
+    expect(report.moves.map((move) => [move.folder_key, move.path])).toEqual([["kilo_code", `${globalRoot("kilo_code")}/handoff`]]);
+    expect(report.edited_copies.map((copy) => copy.path)).toEqual([expect.stringContaining("/.kilocode/skills/handoff")]);
   });
 
   it("a deploy goes to the folder that serves the harness now", async () => {
@@ -2335,7 +2403,8 @@ describe("folder settings", () => {
     await handlers.saveFolderSelection(["agents_skills", "claude_code", "deep_agents_code"]);
     const catalog = await handlers.getGlobalFolders();
     expect(catalog.seen_twice.map((line) => line.harness)).toEqual(["cursor", "opencode", "amp", "codewhale", "fx"]);
-    expect(state.redeploy.moves.map((move) => move.to)).toEqual([`${globalRoot("agents_skills")}/handoff`]);
+    const { report } = await handlers.redeployDeployments(await offered(handlers), sink<RedeployProgress>().channel);
+    expect(report.moves.map((move) => move.path)).toEqual([`${globalRoot("agents_skills")}/handoff`]);
   });
 });
 
@@ -2344,7 +2413,7 @@ describe("fixture parity with Rust (#90)", () => {
   // never a shared skills dir sibling.
   it("cross-read pairs name installed harnesses only, never a shared-dir sibling", async () => {
     const { handlers, state } = backendFor("rich");
-    let status = await handlers.getToolStatus();
+    let status = await handlers.getToolStatus(true);
     const of = (key: string) => status.tools.find((tool) => tool.key === key)!.duplicate_readers;
     expect(of("cursor")).toEqual({ keys: ["claude_code", "codex"], behaviour: "shows_all" });
     expect(of("amp")).toEqual({ keys: ["claude_code"], behaviour: "shadows" });
@@ -2354,7 +2423,7 @@ describe("fixture parity with Rust (#90)", () => {
 
     state.installedTools = state.installedTools.filter((key) => key !== "claude_code");
     state.installedTools.push("crush", "agents_skills");
-    status = await handlers.getToolStatus();
+    status = await handlers.getToolStatus(true);
     expect(of("cursor")).toEqual({ keys: ["agents_skills", "codex"], behaviour: "shows_all" });
     expect(of("crush")).toEqual({ keys: ["agents_skills", "amp", "kimi_cli"], behaviour: "unknown" });
     expect(status.tools.every((tool) => tool.duplicate_readers?.keys.every((key) => key !== tool.key) ?? true)).toBe(true);
@@ -2690,7 +2759,8 @@ describe("fixture redeploy", () => {
 
   it("moves a project's assignments in the same run, skips a missing project once and re-keys what is left", async () => {
     const { handlers, state } = backendFor("redeploy");
-    state.redeploy.moves = state.redeploy.moves.filter((m) => m.projectId !== undefined);
+    // The global rows gone, and with them their moves.
+    for (const { dto } of state.skills) dto.targets = dto.targets.filter((target) => target.tool !== "kilo_code");
     const hub = () => state.projects.find((p) => p.id === "prj-skills-hub")!;
     const goose = hub().assignments.find((a) => a.tool === "goose")!;
 
@@ -2906,7 +2976,7 @@ describe("fixture redeploy", () => {
   it("a Deployment its Disable still holds is no work, and stays as recorded", async () => {
     const { handlers, state } = globalOnly();
     const [move] = state.redeploy.moves;
-    state.redeploy.moves = [move];
+    state.skills = state.skills.filter((skill) => skill.dto.id === move.skillId);
     state.skills.find((s) => s.dto.id === move.skillId)!.dto.disabled_at = 1;
     const blocked = { moves: 0, records: 0, blocked: 1 };
     expect((await handlers.getRedeployLaunchCheck()).preview).toMatchObject({ global: blocked, harnesses: [], record_harnesses: [], fingerprint: "" });

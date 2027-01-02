@@ -88,7 +88,13 @@ export const commands = {
 	 *  re-reads its own views. Streams progress. Not cancellable.
 	 */
 	redeployDeployments: (request: RedeployRequest, onProgress: Channel<RedeployProgress>) => __TAURI_INVOKE<RedeployResultDto>("redeploy_deployments", { request, onProgress }),
-	getToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_tool_status"),
+	/**
+	 *  The global harness catalog. Each harness is named in `newly_installed` once: by the
+	 *  first read with `record_detected`, which the app makes at startup to announce them. Any
+	 *  later read leaves it off, names none and records nothing, so a harness installed while
+	 *  the app runs is still new to the next launch.
+	 */
+	getToolStatus: (recordDetected: boolean) => __TAURI_INVOKE<ToolStatusDto>("get_tool_status", { recordDetected }),
 	getProjectToolStatus: () => __TAURI_INVOKE<ToolStatusDto>("get_project_tool_status"),
 	/**
 	 *  Clean Now: clear every git cache entry nobody is using. An entry an

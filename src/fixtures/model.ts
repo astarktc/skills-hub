@@ -157,6 +157,8 @@ export type FixtureRedeployMove = {
   from: string;
   folderKey: string;
   to: string;
+  /** The skill's other rows that end up in the same folder, and collapse into this one. */
+  joined?: { rowId: string; tool: string; from: string }[];
   /** A different folder stands at the new place: the first run asks. */
   occupied?: boolean;
   /** What that folder is and holds; another value once it was swapped or edited. */
@@ -177,7 +179,11 @@ export type FixtureRedeployMove = {
   oldContent?: string;
 };
 
-/** The redeploy's pending work: moves still to make, edited copies awaiting an answer. */
+/**
+ * The redeploy's pending work: moves still to make, edited copies awaiting an answer. A
+ * scenario states its projects' moves, and the global ones it has more to say about; the
+ * backend finds every other global one from the rows and the folder settings.
+ */
 export type FixtureRedeploy = {
   moves: FixtureRedeployMove[];
   awaiting: FixtureRedeployMove[];
