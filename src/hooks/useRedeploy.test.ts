@@ -243,9 +243,12 @@ describe("useRedeploy launch check", () => {
     expect(offerDialog).not.toHaveBeenCalled();
   });
 
-  // Here one 1.3.6 remembered, by its counts: as many Deployments are not the same ones.
-  it("offers other work although an earlier offer was declined", async () => {
-    redeployOfferDeclinedPreference.write(JSON.stringify([2, 0, 1, 0, 0, 0, ["codex", "kilo_code"], []]));
+  // As many Deployments of the same harnesses are not the same ones: every count is alike.
+  it.each([
+    ["by its fingerprint", "work-declined-before"],
+    ["by its counts, as 1.3.6 remembered one", JSON.stringify([2, 0, 1, 0, 0, 0, ["codex", "kilo_code"], []])],
+  ])("offers other work although an earlier offer was declined: %s", async (_how, declined) => {
+    redeployOfferDeclinedPreference.write(declined);
     stubBackend({ check: { finished: null, preview: PREVIEW }, runs: [] });
     const { offerDialog } = render();
 

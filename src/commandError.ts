@@ -115,6 +115,7 @@ const DESTINATION_REFUSAL_KEYS: Record<DestinationRefusal, string> = {
   usedByDeployment: "errors.destinationRefused.usedByDeployment",
   useUnknown: "errors.destinationRefused.useUnknown",
   projectDeployment: "errors.destinationRefused.projectDeployment",
+  recordedDeployment: "errors.destinationRefused.recordedDeployment",
 };
 
 // Exhaustive over the generated reason union: a new refusal fails the build

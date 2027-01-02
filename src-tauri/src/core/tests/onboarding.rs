@@ -2,7 +2,7 @@ use crate::core::environment::HostRoots;
 use std::fs;
 use std::path::Path;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::{build_onboarding_plan_in_home, OnboardingPlan, OnboardingScanScope};
 use crate::core::skill_discovery::InvalidManifestReason;
@@ -13,13 +13,11 @@ fn plan_in(
     home: &Path,
     scope: &OnboardingScanScope,
     exclude_root: Option<&Path>,
-    exclude_managed_targets: Option<&HashSet<String>>,
 ) -> anyhow::Result<OnboardingPlan> {
     build_onboarding_plan_in_home(
         &HostRoots::under_home(home),
         scope,
         exclude_root,
-        exclude_managed_targets,
         &Default::default(),
         &HashMap::new(),
     )
@@ -43,7 +41,7 @@ fn groups_by_name_and_detects_conflicts_by_fingerprint() {
     installed_with_skill(home.path(), "cursor", "foo", b"cursor");
     installed_with_skill(home.path(), "opencode", "foo", b"opencode");
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
     assert_eq!(plan.copy_count, 2);
     assert_eq!(plan.groups.len(), 1);
@@ -68,7 +66,7 @@ fn installed_scope_skips_a_skills_only_footprint() {
     )
     .unwrap();
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 1);
     assert_eq!(plan.copy_count, 1);
     assert_eq!(plan.groups[0].variants[0].tool, "cursor");
@@ -83,7 +81,7 @@ fn selected_scope_scans_exactly_the_selection() {
     // Selected but absent: scans to nothing, still counted as visited.
     let scope = OnboardingScanScope::Selected(vec!["opencode".into(), "claude_code".into()]);
 
-    let plan = plan_in(home.path(), &scope, None, None).unwrap();
+    let plan = plan_in(home.path(), &scope, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 2);
     assert_eq!(plan.copy_count, 1);
     assert_eq!(plan.groups.len(), 1);
@@ -106,7 +104,7 @@ fn selected_scope_does_not_require_detection() {
     .unwrap();
     let scope = OnboardingScanScope::Selected(vec!["kiro_cli".into()]);
 
-    let plan = plan_in(home.path(), &scope, None, None).unwrap();
+    let plan = plan_in(home.path(), &scope, None).unwrap();
     assert_eq!(plan.total_tools_scanned, 1);
     assert_eq!(plan.copy_count, 1);
 }
@@ -128,34 +126,7 @@ fn excludes_central_repo_path() {
     let link_path = home.path().join(".cursor/skills/skill-a");
     symlink(central.join("skill-a"), &link_path).unwrap();
 
-    let plan = plan_in(
-        home.path(),
-        &OnboardingScanScope::Installed,
-        Some(&central),
-        None,
-    )
-    .unwrap();
-    assert_eq!(plan.copy_count, 0);
-}
-
-#[test]
-fn excludes_managed_skill_targets() {
-    let home = tempfile::tempdir().unwrap();
-
-    installed_with_skill(home.path(), "cursor", "foo", b"cursor");
-
-    let mut exclude = std::collections::HashSet::new();
-    exclude.insert(super::normalize_path_for_key(
-        &home.path().join(".cursor/skills/foo"),
-    ));
-
-    let plan = plan_in(
-        home.path(),
-        &OnboardingScanScope::Installed,
-        None,
-        Some(&exclude),
-    )
-    .unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, Some(&central)).unwrap();
     assert_eq!(plan.copy_count, 0);
 }
 
@@ -171,7 +142,7 @@ fn invalid_manifests_are_listed_apart_from_the_groups() {
     let bare = home.path().join(".cursor/skills/scratch");
     fs::create_dir_all(&bare).unwrap();
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None).unwrap();
 
     assert_eq!(plan.group_count, 1);
     assert_eq!(plan.copy_count, 1);
@@ -201,7 +172,7 @@ fn plan_counts_groups_and_copies_separately() {
     installed_with_skill(home.path(), "claude_code", "foo", b"other");
     installed_with_skill(home.path(), "claude_code", "bar", b"bar");
 
-    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None, None).unwrap();
+    let plan = plan_in(home.path(), &OnboardingScanScope::Installed, None).unwrap();
 
     assert_eq!(plan.group_count, 2);
     assert_eq!(plan.copy_count, 4);
@@ -220,7 +191,6 @@ fn a_group_whose_name_is_managed_carries_the_flag_and_the_skill_id() {
     let plan = build_onboarding_plan_in_home(
         &HostRoots::under_home(home.path()),
         &OnboardingScanScope::Installed,
-        None,
         None,
         &Default::default(),
         &managed,
@@ -403,4 +373,66 @@ fn a_deployed_copy_is_not_offered_to_a_harness_sharing_its_folder() {
 
     let names: Vec<&str> = plan.groups.iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["theirs"]);
+}
+
+/// One folder several harnesses deploy to holds one copy, however many of them are
+/// scanned: counted once, with every harness it was found for. So is an entry refused
+/// for its manifest. An aliased folder is the same folder.
+#[test]
+fn one_copy_is_counted_once_for_every_harness_it_is_found_for() {
+    let every_reader: Vec<String> = [
+        "agents_skills",
+        "codex",
+        "openhands",
+        "zencoder",
+        "goose",
+        "pi",
+    ]
+    .map(String::from)
+    .into();
+    for (scope, scanned, also) in [
+        (OnboardingScanScope::Installed, 3, vec!["codex"]),
+        (
+            OnboardingScanScope::Selected(every_reader),
+            6,
+            vec!["codex", "openhands", "zencoder", "goose"],
+        ),
+    ] {
+        for aliased in [false, true].into_iter().filter(|a| !a || cfg!(unix)) {
+            let home = tempfile::tempdir().unwrap();
+            installed_with_skill(home.path(), "codex", "theirs", b"v1");
+            let shared = home.path().join(".agents/skills");
+            fs::create_dir_all(shared.join("broken")).unwrap();
+            let pi = adapter_by_key("pi").unwrap();
+            mark_installed_in(&HostRoots::under_home(home.path()), pi);
+            #[cfg(unix)]
+            if aliased {
+                let own = home.path().join(pi.skills_dir.rel);
+                fs::create_dir_all(own.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(&shared, &own).unwrap();
+            }
+
+            let plan = plan_in(home.path(), &scope, None).unwrap();
+
+            let mut also = also.clone();
+            if aliased {
+                also.push("pi");
+                also.sort_by_key(|key| {
+                    crate::core::tool_adapters::default_tool_adapters()
+                        .iter()
+                        .position(|adapter| adapter.key() == *key)
+                });
+            }
+            assert_eq!(plan.total_tools_scanned, scanned);
+            assert_eq!((plan.group_count, plan.copy_count), (1, 1), "{plan:?}");
+            let [only] = &plan.groups[0].variants[..] else {
+                panic!("one copy: {plan:?}");
+            };
+            assert_eq!(only.path, shared.join("theirs"));
+            assert_eq!(only.tool, "agents_skills");
+            assert_eq!(only.also_in, also);
+            assert!(!plan.groups[0].has_conflict);
+            assert_eq!(plan.invalid.len(), 1, "{:?}", plan.invalid);
+        }
+    }
 }

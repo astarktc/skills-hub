@@ -203,7 +203,7 @@ export function useRedeploy({
   }, [preview, runOffer]);
 
   /**
-   * The offer's Move now: close it, then run what it `shown` — once the startup
+   * The offer's Move now: close it, then run the work it showed — once the startup
    * reads (the harness scan, the import plan) have settled, so the answer is never
    * refused by a read the operator did not start.
    */
@@ -216,7 +216,7 @@ export function useRedeploy({
     [dismissDialog, runOffer, whenIdle],
   );
 
-  /** The offer's Not now: remember the work it `shown`; the line keeps it. */
+  /** The offer's Not now: remember the work it showed; the line keeps it. */
   const declineOffer = useCallback(
     (shown: RedeployPreview) => {
       redeployOfferDeclinedPreference.write(shown.fingerprint);

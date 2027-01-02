@@ -473,6 +473,15 @@ pub fn own_folder(scope: ScopeKind, key: &str) -> Option<&'static str> {
         .or(Some(adapter.key()))
 }
 
+/// Whether the global folder keyed `key` is one of the two shared ones the serving
+/// rule gives harnesses whose folder it is not: where the operator may keep skills of
+/// their own, and where a deploy can go for a harness that never had it there.
+pub(crate) fn is_shared_folder(key: &str) -> bool {
+    [ToolId::AgentsStandard, ToolId::ClaudeCode]
+        .iter()
+        .any(|shared| shared.as_key() == key)
+}
+
 /// The folder a stored row describes: [`own_folder`] of its key, or the key
 /// itself when the registry does not know it (an unknown key stays tolerated
 /// and stands for itself) or when the harness's rows were left in the folder it had

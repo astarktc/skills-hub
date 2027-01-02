@@ -166,6 +166,7 @@ export const GROUP_FATE_KEY: Readonly<Record<GroupFate, string>> = {
 export type ReviewCopy = {
   path: string;
   tool: string;
+  /** The harnesses whose folder it is in, labelled and joined. */
   toolLabel: string;
   description: string | null;
   modifiedAt: number | null;
@@ -251,6 +252,8 @@ export type ReviewContext = {
 
 const labelOf = (labels: Labels, tool: string) => labels[tool] ?? tool;
 const unique = (values: readonly string[]) => [...new Set(values)];
+/** Every scanned harness whose folder holds the copy: several can share one. */
+const toolsOf = (variant: OnboardingVariant) => [variant.tool, ...variant.also_in];
 
 /** The review of a plan under the operator's choices. */
 /**
@@ -282,11 +285,11 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
         : chosen ? "chosenLeft" : "leftInPlace";
 
   for (const group of plan.groups) {
-    const harnesses = unique(group.variants.map((variant) => labelOf(labels, variant.tool)));
+    const harnesses = unique(group.variants.flatMap(toolsOf).map((tool) => labelOf(labels, tool)));
     const base = (variant: OnboardingVariant) => ({
       path: variant.path,
       tool: variant.tool,
-      toolLabel: labelOf(labels, variant.tool),
+      toolLabel: toolsOf(variant).map((tool) => labelOf(labels, tool)).join(t("common.listSeparator")),
       description: variant.description,
       modifiedAt: variant.modified_at,
       linkTarget: variant.is_link ? variant.link_target : null,
@@ -319,7 +322,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
       const chosen = variant.path === chosenPath;
       if (checked && same) {
         identical += 1;
-        identicalHarnesses.push(labelOf(labels, variant.tool));
+        identicalHarnesses.push(...toolsOf(variant).map((tool) => labelOf(labels, tool)));
       }
       const fate: CopyFate | null = !checked
         ? null
@@ -327,7 +330,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
           ? originalFate(chosen)
           : removeOthers
             ? "removed"
-            : autoDeploy && deployTools.includes(variant.tool)
+            : autoDeploy && toolsOf(variant).some((tool) => deployTools.includes(tool))
               ? "askFirst"
               : "leftInPlace";
       return { ...base(variant), sameAsManaged: null, chosen, fate };
@@ -375,7 +378,7 @@ export function importReviewModel(plan: OnboardingPlan, choices: ImportChoices, 
     counts: {
       skills: plan.group_count,
       copies: plan.copy_count,
-      harnesses: unique(plan.groups.flatMap((group) => group.variants.map((variant) => variant.tool))).length,
+      harnesses: unique(plan.groups.flatMap((group) => group.variants.flatMap(toolsOf))).length,
       invalid: plan.invalid.length,
     },
     importRows,

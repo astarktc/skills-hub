@@ -2678,8 +2678,8 @@ fn refuse_writing_in_a_source(ctx: &Ctx<'_>, planned: &Planned) -> Result<()> {
 /// `dest` the skill whose Library copy is `library`, when a source forbids it or whether
 /// one does cannot be told. `ours`: what is there now is the row's own Deployment, so
 /// only a source it is, or holds, forbids writing it again. Also what a global deploy asks
-/// before it writes at the place a move waits for (`core::global_sync`): the two never
-/// disagree about that place.
+/// before it writes in a shared folder (`core::global_sync`): the two never disagree
+/// about a place there.
 pub(crate) fn refuse_taking_a_source(
     store: &SkillStore,
     roots: &HostRoots,

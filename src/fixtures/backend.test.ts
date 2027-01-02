@@ -929,7 +929,7 @@ describe("S2/S3: onboarding import goes through the global sync batch", () => {
     expect(byTool.amp).toMatchObject({ status: "skipped", error: { code: "TOOL_NOT_WRITABLE" } });
     // The unwritable shared original survives and stays discoverable, for both.
     const after = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "commit-message");
-    expect(after?.variants.map((v) => v.tool)).toEqual(["amp", "kimi_cli"]);
+    expect(after?.variants.map((v) => [v.tool, v.also_in])).toEqual([["amp", ["kimi_cli"]]]);
   });
 
   it("reports a divergent sibling in a target's way once, as its TARGET_EXISTS row (ticket 04 review F4)", async () => {
@@ -2254,17 +2254,17 @@ describe("fixture parity with Rust (#90)", () => {
     expect((await handlers.getProjectToolStatus()).tools.every((tool) => tool.duplicate_readers === null)).toBe(true);
   });
 
-  it("the onboarding plan reports every harness on a shared skills dir, one variant each (Rust has no path dedupe)", async () => {
+  it("the onboarding plan lists a folder in a shared skills dir once, with every harness it was found for", async () => {
     const { handlers } = backendFor("first-run");
     const plan = await handlers.getOnboardingPlan();
     const ego = plan.groups.find((g) => g.name === "ego-browser")!;
     const shared = `${globalRoot("amp")}/ego-browser`;
     expect(globalRoot("kimi_cli")).toBe(globalRoot("amp"));
-    expect(ego.variants.filter((v) => v.path === shared).map((v) => v.tool)).toEqual(["amp", "kimi_cli"]);
+    expect(ego.variants.filter((v) => v.path === shared).map((v) => [v.tool, v.also_in])).toEqual([["amp", ["kimi_cli"]]]);
     expect(plan.copy_count).toBe(plan.groups.reduce((n, g) => n + g.variants.length, 0));
   });
 
-  it("removing a conflict's other copies settles a shared path once and reports it per harness (Rust `remove_divergent_copies`)", async () => {
+  it("removing a conflict's other copies settles and reports a shared path once (Rust `remove_divergent_copies`)", async () => {
     const { state, handlers } = backendFor("first-run");
     state.foreign.push({ tool: "amp", name: "handoff", fingerprint: "a fork in the shared dir", linkTarget: null });
     const group = (await handlers.getOnboardingPlan()).groups.find((g) => g.name === "handoff")!;
@@ -2279,7 +2279,6 @@ describe("fixture parity with Rust (#90)", () => {
     const removed = status.originals.filter((o) => o.status.status === "removed").map((o) => [o.tool, o.path]);
     expect(removed).toEqual([
       ["amp", `${globalRoot("amp")}/handoff`],
-      ["kimi_cli", `${globalRoot("amp")}/handoff`],
       ["pi", `${globalRoot("pi")}/handoff`],
     ]);
     expect(state.foreign.some((f) => f.name === "handoff" && f.tool !== "claude_code")).toBe(false);

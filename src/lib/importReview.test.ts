@@ -27,6 +27,7 @@ const labels = { claude_code: "Claude Code", cursor: "Cursor", pi: "Pi", codex: 
 
 const variant = (tool: string, name: string, overrides: Partial<OnboardingVariant> = {}): OnboardingVariant => ({
   tool,
+  also_in: [],
   name,
   path: `/h/${tool}/${name}`,
   fingerprint: `${name}-body`,
@@ -68,6 +69,41 @@ const PLAN: OnboardingPlan = {
 
 const model = (choices: ImportChoices, autoDeploy: boolean, deployTools: string[] = ["claude_code", "cursor"]) =>
   importReviewModel(PLAN, choices, { t, toolLabelById: labels, autoDeploy, deployTools });
+
+// Codex and .agents/skills are one folder: one copy, for both harnesses.
+describe("a copy in a folder several harnesses share", () => {
+  const plan: OnboardingPlan = {
+    ...PLAN,
+    group_count: 1,
+    copy_count: 2,
+    groups: [
+      group("pdf", [
+        variant("agents_skills", "pdf", { fingerprint: "a", also_in: ["codex"] }),
+        variant("pi", "pdf", { fingerprint: "b" }),
+      ]),
+    ],
+    invalid: [],
+  };
+  const review = (path: string, autoDeploy: boolean) =>
+    importReviewModel(
+      plan,
+      { ...defaultChoices(plan), selected: { pdf: true }, variant: { pdf: path } },
+      { t, toolLabelById: { ...labels, agents_skills: ".agents/skills" }, autoDeploy, deployTools: ["codex"] },
+    );
+
+  it("is counted and acted on once, and names every harness", () => {
+    const shared = review("/h/agents_skills/pdf", false);
+    expect(shared.counts).toMatchObject({ copies: 2, harnesses: 3 });
+    expect(shared.policy.identical).toBe(1);
+    expect(shared.policy.identicalHarnesses).toEqual([".agents/skills", labels.codex]);
+    const [row] = shared.importRows;
+    expect(row.copies.map((copy) => copy.toolLabel)).toEqual([`.agents/skills, ${labels.codex}`, labels.pi]);
+  });
+
+  it("is asked about when a deploy reaches it through any of them", () => {
+    expect(review("/h/pi/pdf", true).importRows[0].copies.map((copy) => copy.fate)).toEqual(["askFirst", "chosenLinked"]);
+  });
+});
 
 describe("discoveryInvitation (#98)", () => {
   it("invites a review of the discovered skills, counting the invalid manifests beside them", () => {

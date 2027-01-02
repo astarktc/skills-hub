@@ -1167,6 +1167,7 @@ describe("useAddSkillFlow import flow", () => {
     overrides: Partial<OnboardingVariant> = {},
   ): OnboardingVariant => ({
     tool,
+    also_in: [],
     name,
     path: `/home/.${tool}/skills/${name}`,
     fingerprint: null,

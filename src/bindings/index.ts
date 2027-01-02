@@ -661,7 +661,7 @@ export type DestinationRefusal =
  *  The new place is, holds, leads to or lies in the folder a skill was added
  *  from (`resolved`, a `local` skill's source): the operator's own, so nothing
  *  is written there, taken over as a Deployment, or replaced. Raised by the
- *  redeploy, and by a global deploy to the place one of its moves waits for.
+ *  redeploy, and by a global deploy to a shared folder.
  */
 "localSource" |
 /**
@@ -675,7 +675,7 @@ export type DestinationRefusal =
  *  place itself) could not be read, so whether writing at the new place would
  *  change or take a Deployment or the operator's source is not known: refused rather than guessed, and never
  *  said to be in the way. Raised by the redeploy, and about a local source by a
- *  global deploy to the place one of its moves waits for.
+ *  global deploy to a shared folder.
  */
 "useUnknown" |
 /**
@@ -684,7 +684,13 @@ export type DestinationRefusal =
  *  there is the project's, so Import neither deploys over it nor removes it.
  *  Raised by Onboarding import.
  */
-"projectDeployment";
+"projectDeployment" |
+/**
+ *  Another skill's live global Deployment is recorded at the place (`resolved`), or
+ *  is the entry there under another path: Import neither deploys over it nor
+ *  removes it. Raised by Onboarding import.
+ */
+"recordedDeployment";
 
 /**
  *  What the operator asked to disable or enable. Crosses the wire as itself:
@@ -906,10 +912,11 @@ targets: BatchTargetOutcome[];
  */
 forced_tools: string[];
 /**
- *  Originals settled, per Tool: every variant still present when
- *  auto-sync is off (removed, left in place or kept divergent); only
- *  the divergent siblings (kept in place) when auto-sync is on — the
- *  identical ones are the `targets`.
+ *  Originals settled, one per copy: every variant still present when
+ *  auto-sync is off (removed, left in place or kept divergent). When it is on,
+ *  the divergent siblings (kept in place) and an identical one in a folder that
+ *  serves none of its Tools, which no target took over (`LeftInPlace`); the
+ *  other identical ones are the `targets`.
  */
 originals: OriginalOutcome[] } |
 /**
@@ -1506,7 +1513,10 @@ export type OnboardingPlan = {
 	total_tools_scanned: number,
 	/**  Name-groups ("skills") in `groups`. */
 	group_count: number,
-	/**  Copies across every group: one per (Tool, directory) variant. */
+	/**
+	 *  Copies across every group: one per folder on disk, however many scanned
+	 *  Tools it is found for (`total_tools_scanned` counts those).
+	 */
 	copy_count: number,
 	/**  Sorted by name. */
 	groups: OnboardingGroup[],
@@ -1540,7 +1550,13 @@ export type OnboardingSelectionDto = {
 };
 
 export type OnboardingVariant = {
+	/**  The harness it was found for: the first one scanned, in registry order. */
 	tool: string,
+	/**
+	 *  The other scanned harnesses whose folder it is in too (several deploy to
+	 *  `~/.agents/skills`, or a folder is a link to another's): one copy, one variant.
+	 */
+	also_in: string[],
 	name: string,
 	path: string,
 	fingerprint: string | null,

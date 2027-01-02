@@ -457,37 +457,78 @@ fn a_row_left_by_a_correction_into_a_shared_folder_waits_beside_it() {
     }
 }
 
-/// The place a corrected row waits for is held to the local-source rule like any: the
-/// folder the skill was added from is never taken by a deploy there, identical as it
-/// is, and the row that waits is left alone.
+/// The local-source rule at a shared folder, whether or not anything waits to move
+/// there: an upgrade redirects deploys to it (a corrected folder, the preference, a
+/// selection translated to it), and the folder a skill was added from is never taken,
+/// identical as it is. Not by a first deploy, an answered one or an Enable, with the
+/// harness that was selected gone or here, and nothing is recorded for it. With Codex's
+/// old Deployment still waiting, that one is left alone too.
 #[test]
-fn a_deploy_where_a_corrected_row_belongs_never_takes_a_local_source() {
-    for shared in [false, true] {
-        let f = deployed_by_1_3_6(&["codex"], &["codex"]);
-        test_placement::prefer_shared_folders(&f.store, shared);
-        let source = local_source_at_agents(&f, false);
-        let before = f.rows();
+fn a_shared_folder_never_loses_a_local_source_to_a_redirected_deploy() {
+    // (selected by 1.3.6, installed, the preference, already deployed, the source's place)
+    let cases: [(&str, &[&str], bool, bool, &str); 6] = [
+        ("codex", &["codex"], true, false, AGENTS),
+        ("codex", &["codex"], false, false, AGENTS),
+        ("codex", &["pi"], true, false, AGENTS),
+        ("neovate", &["claude_code"], true, false, CLAUDE),
+        ("codex", &["codex"], true, true, AGENTS),
+        ("codex", &["codex"], false, true, AGENTS),
+    ];
+    for (selected, installed, shared, waits, place) in cases {
+        for aliased in [false, true].into_iter().filter(|a| !a || cfg!(unix)) {
+            let deployed: &[&str] = if waits { &[selected] } else { &[] };
+            let f = deployed_by_1_3_6(installed, deployed);
+            test_placement::prefer_shared_folders(&f.store, shared);
+            let stored = format!("[\"{selected}\"]");
+            f.store
+                .write_settings(&[], &[("global_selected_folders_v2", stored.as_str())])
+                .unwrap();
+            migrate_selection_to_serving_folders(&f.store).unwrap();
+            let targets = effective_global_tool_targets(&f.store, &f.paths.roots).unwrap();
+            let folder = if place == CLAUDE {
+                "claude_code"
+            } else {
+                "agents_skills"
+            };
+            assert_eq!(targets, [folder]);
+            let source = local_source_at(&f, place, aliased);
+            let before = f.rows();
+            let answer = BatchOverride {
+                skill_id: "alpha".into(),
+                tool_key: folder.into(),
+                decision: OverrideDecision::Overwrite,
+                path: Some(f.at(place)),
+            };
 
-        let outcomes = f.sync(&["codex"]);
-
-        assert!(
-            matches!(
-                &outcomes[..],
-                [BatchTargetOutcome {
-                    status: BatchTargetStatus::Failed {
-                        error: CommandError::DestinationRefused {
-                            reason: DestinationRefusal::LocalSource,
+            for (operation, outcomes) in [
+                ("deploy", f.sync(&[folder])),
+                ("answer", f.sync_answering(&[folder], vec![answer])),
+                ("enable", f.enable(pair(folder)).global),
+            ] {
+                let case =
+                    format!("{operation} {selected} {installed:?} {shared} {waits} {aliased}");
+                assert!(
+                    matches!(
+                        &outcomes[..],
+                        [BatchTargetOutcome {
+                            status: BatchTargetStatus::Failed {
+                                error: CommandError::DestinationRefused {
+                                    reason: DestinationRefusal::LocalSource,
+                                    ..
+                                },
+                            },
                             ..
-                        },
-                    },
-                    ..
-                }]
-            ),
-            "{shared}: {outcomes:?}"
-        );
-        assert!(source.join(".git").join("HEAD").is_file(), "{shared}");
-        assert_eq!(f.rows(), before, "{shared}");
-        assert!(f.present(CODEX), "{shared}");
+                        }]
+                    ),
+                    "{case}: {outcomes:?}"
+                );
+                let head = fs::read_to_string(source.join(".git").join("HEAD"));
+                assert_eq!(head.unwrap(), "history", "{case}");
+                assert!(source.symlink_metadata().unwrap().is_dir(), "{case}");
+                assert_eq!(f.rows(), before, "{case}");
+            }
+            assert_eq!(f.present(CODEX), waits);
+        }
     }
 }
 
@@ -1123,7 +1164,7 @@ fn the_serving_folder_never_loses_a_local_source_to_a_deploy_or_the_move() {
                     f.disable(pair(key));
                 }
             }
-            let source = local_source_at_agents(&f, aliased);
+            let source = local_source_at(&f, AGENTS, aliased);
             let before = f.rows();
             let refused = |error: &CommandError| {
                 matches!(
@@ -1223,12 +1264,12 @@ fn a_deployment_inside_a_source_is_refreshed_only_while_it_is_ours() {
 }
 
 /// Where a source is cannot always be told (one recorded by a relative path, by an
-/// older version). A deploy into the place a move waits for is refused then, as the
-/// move is; any other deploy does not ask.
+/// older version). A deploy to a shared folder is refused then, as the redeploy's move
+/// there is: the source may be that place. A harness's own folder is not asked about.
 #[test]
-fn a_source_that_cannot_be_placed_refuses_only_a_deploy_a_move_waits_for() {
-    for (deployed, waits) in [(&["pi"][..], true), (&[], false)] {
-        let f = unmoved(&["claude_code", "pi"], deployed);
+fn a_source_that_cannot_be_placed_refuses_only_a_deploy_to_a_shared_folder() {
+    for deployed in [&["pi"][..], &[]] {
+        let f = unmoved(&["antigravity", "claude_code", "pi"], deployed);
         let mut other = f.store.get_skill_by_id("alpha").unwrap().unwrap();
         other.id = "beta".into();
         other.name = "beta".into();
@@ -1238,42 +1279,40 @@ fn a_source_that_cannot_be_placed_refuses_only_a_deploy_a_move_waits_for() {
         f.store.upsert_skill(&other).unwrap();
         let before = f.rows();
 
-        let outcomes = f.sync(&["claude_code", "pi"]);
+        let outcomes = f.sync(&["antigravity", "claude_code", "pi"]);
 
-        let claude = told(&outcomes).into_iter().find(|t| t.0 == "claude_code");
-        assert_eq!(claude, Some(("claude_code", "synced".to_string())));
-        let agents = outcomes.iter().find(|o| o.tool_key == "agents_skills");
-        match &agents.expect("the serving folder's row").status {
-            BatchTargetStatus::Synced { .. } => assert!(!waits),
-            BatchTargetStatus::Failed {
-                error:
-                    CommandError::DestinationRefused {
+        for outcome in &outcomes {
+            let refused = matches!(
+                &outcome.status,
+                BatchTargetStatus::Failed {
+                    error: CommandError::DestinationRefused {
                         reason: DestinationRefusal::UseUnknown,
+                        relative_source_of: Some(skill),
                         ..
                     },
-            } => {
-                assert!(waits);
-                assert!(!f.present(AGENTS));
-                assert!(before.iter().all(|row| f.rows().contains(row)));
-                assert_eq!(
-                    f.rows().len(),
-                    before.len() + 1,
-                    "only Claude Code's is new"
-                );
-            }
-            other => panic!("{other:?}"),
+                } if skill == "beta"
+            );
+            assert_eq!(refused, outcome.tool_key != "antigravity", "{outcome:?}");
         }
+        assert_eq!(outcomes.len(), 3);
+        assert!(!f.present(AGENTS) && !f.present(CLAUDE));
+        assert!(before.iter().all(|row| f.rows().contains(row)));
+        assert_eq!(
+            f.rows().len(),
+            before.len() + 1,
+            "only Antigravity's is new"
+        );
     }
 }
 
 /// The skill's own source, a folder of the operator's with a history of its own, at the
-/// skill's place in `~/.agents/skills`; `aliased`, through a link of the operator's that
+/// skill's `place` in a shared folder; `aliased`, through a link of the operator's that
 /// stands for that folder. Where it is recorded.
-fn local_source_at_agents(f: &Fixture, aliased: bool) -> PathBuf {
+fn local_source_at(f: &Fixture, place: &str, aliased: bool) -> PathBuf {
     let source = if aliased {
         let mine = f._dir.path().join("mine");
         fs::create_dir_all(&mine).unwrap();
-        let skills = f.at(".agents/skills");
+        let skills = f.at(place).parent().unwrap().to_path_buf();
         if skills.is_dir() {
             fs::remove_dir(&skills).unwrap();
         }
@@ -1282,7 +1321,7 @@ fn local_source_at_agents(f: &Fixture, aliased: bool) -> PathBuf {
         std::os::unix::fs::symlink(&mine, &skills).unwrap();
         mine.join("alpha")
     } else {
-        f.at(AGENTS)
+        f.at(place)
     };
     fs::create_dir_all(source.join(".git")).unwrap();
     fs::write(source.join(".git").join("HEAD"), "history").unwrap();
